@@ -14,10 +14,11 @@ services:
     ports:
       - "127.0.0.1:${HR_DATA_PORT:-27018}:27017"
     environment:
-      # Local-only credentials. Setting them turns on access control, without which every
-      # connection has full privileges and the role tests would prove nothing.
+      # Setting a root user turns on access control, without which every connection has full
+      # privileges and the role tests would prove nothing. The password has no default: each
+      # checkout generates its own into .env.data (git-ignored) on the first `npm run data:start`.
       MONGODB_INITDB_ROOT_USERNAME: ${MONGODB_ROOT_USERNAME:-root}
-      MONGODB_INITDB_ROOT_PASSWORD: ${MONGODB_ROOT_PASSWORD:-local-root-password}
+      MONGODB_INITDB_ROOT_PASSWORD: ${MONGODB_ROOT_PASSWORD:?Run npm run data:start, which creates .env.data with a root password}
       DO_NOT_TRACK: "1"
     volumes:
       - data:/data/db

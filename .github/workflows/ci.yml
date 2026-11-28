@@ -93,5 +93,7 @@ jobs:
       # The same compose.yaml and pinned image as local runs; returns once the container is healthy.
       - run: npm run data:start
       - run: npm run test:data
+      # compose.yaml needs the generated root password even to read logs; the script only checks the
+      # file and never prints it.
       - if: failure()
-        run: docker compose logs --no-color
+        run: node scripts/data-env.mjs && docker compose --env-file .env.data logs --no-color
