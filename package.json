@@ -44,7 +44,7 @@
     "eslint": "9.39.5",
     "eslint-config-next": "16.4.6",
     "prettier": "3.9.10",
-    "supabase": "2.122.0",
+    "supabase": "3.4.0",
     "typescript": "5.9.3",
     "vitest": "5.0.5"
   }
