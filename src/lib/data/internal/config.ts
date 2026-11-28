@@ -1,3 +1,5 @@
+import { MongoClient, type MongoClientOptions } from "mongodb";
+
 export type DataConfig = {
   url: string;
   database: string;
@@ -28,6 +30,58 @@ export function readDataConfig(env: Record<string, string | undefined> = process
   if (!isValidDatabaseName(database)) {
     throw new Error("MONGODB_DATABASE must be 1 to 64 letters, digits, hyphens or underscores.");
   }
+  // Fails here, when the configuration is read, rather than at the first query.
+  checkedClient(url);
 
   return { url, database };
+}
+
+const localHosts = new Set(["127.0.0.1", "localhost"]);
+
+export const insecureTransportMessage =
+  "MongoDB connections to a non-local host must use TLS with certificate and hostname checks: " +
+  "add tls=true or use a mongodb+srv URL.";
+
+/**
+ * Refuses a client that would reach a non-local host without TLS, or with certificate or hostname
+ * checks turned off. It reads the options the driver parsed, so the driver's own rules apply: option
+ * names in any case, percent-encoding, srv defaults and options overriding the URL.
+ *
+ * Local means every host is exactly 127.0.0.1 or localhost. Anything else fails closed: other
+ * loopback spellings such as [::1], Unix sockets, srv URLs and seed lists mixing local and remote
+ * hosts. The message names no host and repeats nothing from the URL, so it cannot carry credentials.
+ */
+export function requireSecureTransport(client: MongoClient): void {
+  const options = client.options;
+  const local =
+    !options.srvHost &&
+    options.hosts.length > 0 &&
+    options.hosts.every(
+      (host) => !host.socketPath && localHosts.has((host.host ?? "").toLowerCase()),
+    );
+  if (local) return;
+
+  const verified =
+    options.tls === true &&
+    options.tlsInsecure !== true &&
+    options.rejectUnauthorized !== false &&
+    // The driver installs a replacement only when hostname checks are turned off.
+    options.checkServerIdentity === undefined;
+  if (!verified) throw new Error(insecureTransportMessage);
+}
+
+/**
+ * Constructs a client, which parses the URL without connecting, and checks its transport. A URL the
+ * driver cannot parse is reported without the driver's message, which may quote the URL and so its
+ * credentials.
+ */
+export function checkedClient(url: string, options: MongoClientOptions = {}): MongoClient {
+  let client: MongoClient;
+  try {
+    client = new MongoClient(url, options);
+  } catch {
+    throw new Error("The MongoDB connection string or its options could not be parsed.");
+  }
+  requireSecureTransport(client);
+  return client;
 }
