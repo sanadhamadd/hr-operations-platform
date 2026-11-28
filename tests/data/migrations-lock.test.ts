@@ -57,11 +57,15 @@ describe("the migration lock lease", () => {
       [
         migration(1, calls, async () => {
           const other = await db.connectAdmin();
+          // Settled at once into a value, so its expected rejection is never left unhandled.
           second = applyMigrations(other, [migration(1, [])], {
             ...timing,
             lockTimeoutMs: 600,
             lockPollMs: 50,
-          });
+          }).then(
+            () => "applied",
+            (error: unknown) => error,
+          );
           await sleep(1_000);
         }),
       ],
@@ -69,7 +73,7 @@ describe("the migration lock lease", () => {
     );
 
     await expect(first).resolves.toEqual({ applied: [1] });
-    await expect(second).rejects.toThrow(/holds the lock/);
+    expect(String(await second)).toMatch(/holds the lock/);
     expect(await recordedIds(root)).toEqual([1]);
     expect(await lockOf(root)).toBeNull();
   });
