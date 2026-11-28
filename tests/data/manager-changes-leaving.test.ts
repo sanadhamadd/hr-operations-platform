@@ -346,3 +346,68 @@ describe("two people becoming the root at once (Hunter M2)", () => {
     expect(await currentRoots()).toBe(2);
   });
 });
+
+describe("a terminated person returning (Hunter T3b2 M1)", () => {
+  async function terminate(person: Document, change: Document = {}) {
+    await root
+      .collection(collections.people)
+      .updateOne(
+        { _id: person._id as never },
+        { $set: { employmentStatus: "terminated", leftOn: new Date("2026-06-30"), ...change } },
+      );
+  }
+  const rehire = (person: Document, changes: Document = {}) =>
+    service.updatePerson(hr.user, String(person._id), 1, {
+      employmentStatus: "active",
+      ...changes,
+    });
+
+  it("is refused without a manager while the organisation has a root", async () => {
+    await terminate(successor.person, { managerId: null });
+    await expect(rehire(successor.person)).rejects.toMatchObject({ code: "invalid_reference" });
+    expect(await currentRoots()).toBe(1);
+  });
+
+  it("is refused when their old manager is no longer a valid manager", async () => {
+    await terminate(reports[0].person);
+    await terminate(lead.person);
+    await expect(rehire(reports[0].person)).rejects.toMatchObject({ code: "invalid_reference" });
+  });
+
+  it("is refused when their old manager now reports to them", async () => {
+    await terminate(lead.person);
+    // A state the service never writes itself: the old manager placed below the leaver.
+    await root
+      .collection(collections.people)
+      .updateOne({ _id: successor.person._id as never }, { $set: { managerId: lead.person._id } });
+    await root
+      .collection(collections.people)
+      .updateOne({ _id: lead.person._id as never }, { $set: { managerId: successor.person._id } });
+    await expect(rehire(lead.person)).rejects.toMatchObject({ code: "invalid_reference" });
+  });
+
+  it("returns under a valid manager and touches the reporting-lines guard", async () => {
+    await terminate(successor.person);
+    const before = await guard();
+    await expect(rehire(successor.person)).resolves.toEqual({ version: 2 });
+    expect(await personNow(successor.person)).not.toHaveProperty("leftOn");
+    expect(await guard()).toBe(before + 1);
+  });
+});
+
+describe("one request id per operation (A's note)", () => {
+  it("gives a disable's membership event and its report moves the same request id", async () => {
+    await service.disable(hr.user, lead.userId, 1, { reassignTo: String(successor.person._id) });
+    const events = await root
+      .collection(collections.auditEvents)
+      .find({
+        $or: [
+          { "target.id": lead.userId },
+          { "target.id": { $in: reports.map((report) => report.person._id) } },
+        ],
+      })
+      .toArray();
+    expect(events).toHaveLength(3);
+    expect(new Set(events.map((event) => event.requestId)).size).toBe(1);
+  });
+});

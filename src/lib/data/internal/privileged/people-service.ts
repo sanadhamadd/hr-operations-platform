@@ -281,6 +281,33 @@ async function checkReportingLine(
 }
 
 /**
+ * Checks a terminated person becoming current again: the organisation's rules apply to them as
+ * if they were placed anew. Without a manager they would be a second root; with one, the manager
+ * must be valid and the chain above must not lead back to them.
+ */
+async function checkReturn(
+  tx: Tx,
+  person: Record<string, unknown>,
+  managerId: ObjectId | null,
+): Promise<void> {
+  if (managerId === null) {
+    if ((await countRoots(tx, person._id)) > 0) {
+      fail("invalid_reference", "A returning person needs a manager: the organisation has a root.");
+    }
+    return;
+  }
+  await assertValidManager(tx, managerId);
+  let cursor: unknown = managerId;
+  for (let step = 0; cursor != null; step += 1) {
+    if (step >= maxReportingDepth) fail("invalid_reference", "The reporting chain is too deep.");
+    if (sameId(cursor, person._id))
+      fail("invalid_reference", "This would create a reporting cycle.");
+    cursor = (await tx.people.findOne({ _id: cursor }, { projection: { managerId: 1 } }))
+      ?.managerId;
+  }
+}
+
+/**
  * For a change that ends someone's place as a manager: terminating them, disabling their
  * membership or demoting them to employee. Their current direct reports move to `reassignTo` in
  * the same transaction; without it the change is refused while they have reports.
@@ -594,10 +621,16 @@ function buildPeopleService(
 
         const managerChanges =
           has(changes, "managerId") && !sameId(changes.managerId, person.managerId);
-        if (managerChanges) await checkReportingLine(tx, person, changes.managerId ?? null);
         const leaving = person.employmentStatus !== "terminated" && status === "terminated";
+        const returning = person.employmentStatus === "terminated" && status !== "terminated";
+        if (returning) {
+          const managerId = has(changes, "managerId") ? changes.managerId : person.managerId;
+          await checkReturn(tx, person, (managerId as ObjectId | null | undefined) ?? null);
+        } else if (managerChanges) {
+          await checkReportingLine(tx, person, changes.managerId ?? null);
+        }
         await testHooks.beforeGuard?.();
-        if (managerChanges || leaving) {
+        if (managerChanges || leaving || returning) {
           await touchOnce(tx, ["reportingLines"]);
           await testHooks.afterGuard?.();
         }
@@ -640,6 +673,7 @@ function buildPeopleService(
         testHooks.attempt?.();
         const actor = await loadActor(tx, user);
         const before = role === "employee" ? await tx.memberships.findOne({ _id: userId }) : null;
+        const requestId = randomUUID();
         const result = await changeMembership(
           tx,
           actor,
@@ -647,12 +681,12 @@ function buildPeopleService(
           expectedVersion,
           { role },
           "membership.role",
-          randomUUID(),
+          requestId,
           testHooks,
         );
         if (result.unchanged) fail("invalid_input", "The membership already has this role.");
         // The reports are handed over after the membership change, using its state from before.
-        await leaveManagement(tx, actor, before, options.reassignTo);
+        await leaveManagement(tx, actor, before, options.reassignTo, requestId);
         return { version: result.version };
       });
     },
@@ -764,6 +798,8 @@ function buildPeopleService(
       const result = await transact(async (tx) => {
         const actor = await loadActor(tx, user);
         const before = await tx.memberships.findOne({ _id: userId });
+        // The membership event and any report moves are one operation with one request id.
+        const requestId = randomUUID();
         const changed = await changeMembership(
           tx,
           actor,
@@ -771,10 +807,12 @@ function buildPeopleService(
           expectedVersion,
           { status: "disabled" },
           "membership.status",
-          randomUUID(),
+          requestId,
         );
         // The reports are handed over after the membership change, using its state from before.
-        if (!changed.unchanged) await leaveManagement(tx, actor, before, options.reassignTo);
+        if (!changed.unchanged) {
+          await leaveManagement(tx, actor, before, options.reassignTo, requestId);
+        }
         return changed;
       });
       try {
@@ -887,6 +925,7 @@ async function leaveManagement(
   actor: Actor,
   membership: Record<string, unknown> | null,
   reassignTo: string | undefined,
+  requestId: string,
 ): Promise<void> {
   if (membership?.status !== "active" || !["manager", "hr"].includes(String(membership.role))) {
     return;
@@ -894,7 +933,7 @@ async function leaveManagement(
   const person = await tx.people.findOne({ _id: membership.personId });
   if (!person) return;
   await touchOnce(tx, ["reportingLines"]);
-  await reassignReports(tx, actor, person, reassignTo, randomUUID(), false);
+  await reassignReports(tx, actor, person, reassignTo, requestId, false);
 }
 
 /**
