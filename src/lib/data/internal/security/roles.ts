@@ -24,23 +24,48 @@ export type RoleSpec = { name: string; grants: readonly Grant[] };
 export type Privilege = { resource: { db: string; collection: string }; actions: string[] };
 
 /**
- * The application role only reads people and organisation data: no writes, deletes, schema or
- * index changes, migration bookkeeping, example data or other databases. Writes to people go
- * through a separate privileged role; later roles (that writer, the change-stream worker, the
- * insert-only audit grant) are further entries here.
+ * The application role reads people, organisation, membership and audit data, and may append audit
+ * events. It cannot write anything else, update or remove audit history, touch the organisation
+ * guards, change schema or indexes, or reach the migration records, example data or other
+ * databases. People and memberships change only through the people admin role.
  */
 export const appRole: RoleSpec = {
   name: "hrApp",
-  grants: [collections.departments, collections.locations, collections.people].map(
-    (collection): Grant => ({ collection, actions: ["find"] }),
-  ),
+  grants: [
+    { collection: collections.auditEvents, actions: ["find", "insert"] },
+    ...[
+      collections.departments,
+      collections.locations,
+      collections.people,
+      collections.memberships,
+    ].map((collection): Grant => ({ collection, actions: ["find"] })),
+  ],
+};
+
+/**
+ * The privileged writer of people and memberships, used only by the people service. It may append
+ * audit events but never update or remove them, and it may update the organisation guards but not
+ * insert them, so a guard can never be created by an upsert: guards come only from the migration.
+ * It removes nothing anywhere; leavers are anonymised, not deleted.
+ */
+export const peopleAdminRole: RoleSpec = {
+  name: "hrPeopleAdmin",
+  grants: [
+    { collection: collections.people, actions: ["find", "insert", "update"] },
+    { collection: collections.memberships, actions: ["find", "insert", "update"] },
+    { collection: collections.auditEvents, actions: ["insert"] },
+    { collection: collections.departments, actions: ["find"] },
+    { collection: collections.locations, actions: ["find"] },
+    { collection: collections.orgGuards, actions: ["find", "update"] },
+  ],
 };
 
 /**
  * The migration role changes schema and indexes and keeps the migration records. It reads the
  * application collections, people included, only so that a tightened validator can be checked
  * against existing documents before it is kept; without that read a migration could leave invalid
- * documents behind unnoticed. It cannot write them, and it cannot manage users or roles.
+ * documents behind unnoticed. Its only write to application data is inserting the organisation
+ * guards when they are seeded. It cannot manage users or roles.
  */
 export const adminRole: RoleSpec = {
   name: "hrAdmin",
@@ -61,11 +86,14 @@ export const adminRole: RoleSpec = {
       collection: collections.schemaMigrationLocks,
       actions: ["find", "insert", "update", "remove"],
     },
-    ...applicationCollections.map((collection): Grant => ({ collection, actions: ["find"] })),
+    ...applicationCollections.map((collection): Grant => ({
+      collection,
+      actions: collection === collections.orgGuards ? ["find", "insert"] : ["find"],
+    })),
   ],
 };
 
-export const roleSpecs: readonly RoleSpec[] = [appRole, adminRole];
+export const roleSpecs: readonly RoleSpec[] = [appRole, peopleAdminRole, adminRole];
 
 /** The privileges a role spec grants in `database`, in MongoDB's own format, sorted. */
 export function privilegesFor(database: string, spec: RoleSpec): Privilege[] {
