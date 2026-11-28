@@ -49,6 +49,15 @@ describe("the application connection", () => {
   it("is created once per process for the same settings", () => {
     expect(getDatabase()).toBe(getDatabase());
   });
+
+  it("is cached under a hash, never under the URL with its password", () => {
+    getDatabase();
+    const cache = (globalThis as { hrOperationsDataConnections?: Map<string, unknown> })
+      .hrOperationsDataConnections;
+    const keys = [...(cache?.keys() ?? [])];
+    expect(keys.length).toBeGreaterThan(0);
+    for (const key of keys) expect(key).toMatch(/^[0-9a-f]{64}$/);
+  });
 });
 
 describe("resolveCapabilities", () => {

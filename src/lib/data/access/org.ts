@@ -9,7 +9,7 @@ import "server-only";
 
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
-import { assertCapabilities, type Capabilities } from "../internal/policy";
+import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
 
 /*
  * Departments and locations: reference data every signed-in member may read, for directories,
@@ -24,10 +24,12 @@ const limit = 500;
 
 export async function listDepartments(caps: Capabilities): Promise<Department[]> {
   assertCapabilities(caps);
-  const rows = await getDatabase()
-    .collection(collections.departments)
-    .find({}, { projection: { code: 1, name: 1 }, sort: { name: 1 }, limit })
-    .toArray();
+  const rows = await readAccessData(() =>
+    getDatabase()
+      .collection(collections.departments)
+      .find({}, { projection: { code: 1, name: 1 }, sort: { name: 1 }, limit })
+      .toArray(),
+  );
   return rows.map((row) => ({
     id: String(row._id),
     code: String(row.code),
@@ -37,10 +39,12 @@ export async function listDepartments(caps: Capabilities): Promise<Department[]>
 
 export async function listLocations(caps: Capabilities): Promise<Location[]> {
   assertCapabilities(caps);
-  const rows = await getDatabase()
-    .collection(collections.locations)
-    .find({}, { projection: { code: 1, name: 1, timeZone: 1 }, sort: { name: 1 }, limit })
-    .toArray();
+  const rows = await readAccessData(() =>
+    getDatabase()
+      .collection(collections.locations)
+      .find({}, { projection: { code: 1, name: 1, timeZone: 1 }, sort: { name: 1 }, limit })
+      .toArray(),
+  );
   return rows.map((row) => ({
     id: String(row._id),
     code: String(row.code),

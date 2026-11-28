@@ -7,6 +7,8 @@
 
 import "server-only";
 
+import { createHash } from "node:crypto";
+
 import type { Db, MongoClient } from "mongodb";
 
 import { readDataConfig } from "./config";
@@ -16,7 +18,8 @@ type Connection = { client: MongoClient; db: Db };
 
 // Kept on globalThis so that development reloads reuse one connection pool instead of opening a
 // new one for every reloaded module. Keyed by the raw settings, so a different URL or database (a
-// test worker running another file) never reuses a connection meant for something else.
+// test worker running another file) never reuses a connection meant for something else. The key is
+// a hash, so the URL's password is never kept as a map key.
 const shared = globalThis as typeof globalThis & {
   hrOperationsDataConnections?: Map<string, Connection>;
 };
@@ -29,7 +32,9 @@ const shared = globalThis as typeof globalThis & {
  * not on every call: checking parses the connection string with the driver, which is not free.
  */
 export function getDatabase(env: Record<string, string | undefined> = process.env): Db {
-  const key = `${env.MONGODB_URL ?? ""}\n${env.MONGODB_DATABASE ?? ""}`;
+  const key = createHash("sha256")
+    .update(`${env.MONGODB_URL ?? ""}\n${env.MONGODB_DATABASE ?? ""}`)
+    .digest("hex");
   const connections = (shared.hrOperationsDataConnections ??= new Map());
 
   let connection = connections.get(key);

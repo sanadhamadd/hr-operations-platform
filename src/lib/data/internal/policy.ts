@@ -86,13 +86,19 @@ type PersonRecord = {
   anonymisedAt?: unknown;
 };
 
-async function read<T>(work: () => Promise<T>): Promise<T> {
+/**
+ * Runs a read of the access records, including getting the database itself (a missing or refused
+ * configuration), and reports any failure as DataUnavailable, so callers refuse rather than allow.
+ */
+export async function readAccessData<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch {
     throw new DataUnavailable();
   }
 }
+
+const read = readAccessData;
 
 /**
  * Resolves the capabilities of the account Supabase verified. `authUserId` must come from the
@@ -103,7 +109,7 @@ export async function resolveCapabilities(authUserId: string): Promise<Capabilit
     throw new AccessDenied("invalid-identity");
   }
 
-  const db = getDatabase();
+  const db = await read(async () => getDatabase());
   const membership = await read(() =>
     db.collection<MembershipRecord>(collections.memberships).findOne({ _id: authUserId }),
   );

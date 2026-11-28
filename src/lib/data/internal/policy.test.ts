@@ -8,12 +8,13 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The policy module is server-only; outside Next.js the marker package would throw.
 vi.mock("server-only", () => ({}));
 
-const { actingUserFor, audienceOf, resolveCapabilities, AccessDenied } = await import("./policy");
+const { actingUserFor, audienceOf, resolveCapabilities, AccessDenied, DataUnavailable } =
+  await import("./policy");
 type Capabilities = import("./policy").Capabilities;
 
 const root = process.cwd();
@@ -32,28 +33,79 @@ function sourceFiles(directory: string): string[] {
 const withoutComments = (source: string) =>
   source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 
-/** Calls of actingUser(, not counting its definition or actingUserFor(. */
-const actingUserCalls = (source: string) => {
-  const code = withoutComments(source);
-  return (
-    [...code.matchAll(/(?<![\w.])actingUser\s*\(/g)].length -
-    [...code.matchAll(/function\s+actingUser\s*\(/g)].length
-  );
-};
+/**
+ * Every code reference to actingUser, however it is reached: a direct or namespace call, an aliased
+ * or destructured import, a dynamic import or require, or a quoted property name. actingUserFor,
+ * the ActingUser type and actingUserBrand are other names and do not count.
+ */
+const actingUserReferences = (source: string) =>
+  [...withoutComments(source).matchAll(/\bactingUser\b|["'`]actingUser["'`]/g)].length;
+
+/** Static imports and re-exports, dynamic import() and require() of the people service module. */
+const peopleServiceLoads = (source: string) =>
+  [
+    ...withoutComments(source).matchAll(
+      /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)["'`][^"'`]*privileged\/people-service(?:\.ts)?["'`]/g,
+    ),
+  ].length;
+
+const applicationFiles = () => sourceFiles(join(root, "src"));
+const read = (file: string) => readFileSync(join(root, file), "utf8");
 
 describe("the acting user for the people service", () => {
-  it("recognises a call, but not the definition or actingUserFor", () => {
-    expect(actingUserCalls("const user = actingUser({ userId });")).toBe(1);
-    expect(actingUserCalls("export function actingUser(viewer) {}")).toBe(0);
-    expect(actingUserCalls("const user = actingUserFor(caps);")).toBe(0);
-    expect(actingUserCalls("/** Only actingUser() makes one. */")).toBe(0);
+  it.each([
+    ["a direct call", "const user = actingUser({ userId });"],
+    ["a namespace call", "const user = svc.actingUser({ userId });"],
+    ["an aliased import", 'import { actingUser as make } from "./people-service";'],
+    ["a destructured dynamic import", 'const { actingUser: make } = await import("./p");'],
+    [
+      "a property of a dynamic import",
+      'const make = (await import("./people-service")).actingUser;',
+    ],
+    ["a property of require", 'const make = require("./people-service").actingUser;'],
+    ["a quoted property name", 'const make = service["actingUser"];'],
+  ])("recognises %s", (_case, source) => {
+    expect(actingUserReferences(source)).toBeGreaterThan(0);
   });
 
-  it("is built only by the policy module, from resolved capabilities", () => {
-    const callers = sourceFiles(join(root, "src")).filter(
-      (file) => actingUserCalls(readFileSync(join(root, file), "utf8")) > 0,
+  it.each([
+    ["actingUserFor", "const user = actingUserFor(caps);"],
+    ["the ActingUser type", "type T = ActingUser;"],
+    ["the brand", "declare const actingUserBrand: unique symbol;"],
+    ["a comment", "/** Only actingUser() makes one. */"],
+  ])("does not count %s", (_case, source) => {
+    expect(actingUserReferences(source)).toBe(0);
+  });
+
+  it.each([
+    'import { createPeopleService } from "./privileged/people-service";',
+    'export * from "../internal/privileged/people-service.ts";',
+    'const service = await import("@/lib/data/internal/privileged/people-service");',
+    "const service = require(`./privileged/people-service`);",
+  ])("recognises a load of the people service module: %s", (source) => {
+    expect(peopleServiceLoads(source)).toBe(1);
+  });
+
+  it("is named only where it is defined and in the policy module", () => {
+    const naming = applicationFiles().filter((file) => actingUserReferences(read(file)) > 0);
+    expect(naming).toEqual([
+      "src/lib/data/internal/policy.ts",
+      "src/lib/data/internal/privileged/people-service.ts",
+    ]);
+    // The definition only: the people service never builds an acting user itself.
+    expect(actingUserReferences(read("src/lib/data/internal/privileged/people-service.ts"))).toBe(
+      1,
     );
-    expect(callers).toEqual(["src/lib/data/internal/policy.ts"]);
+  });
+
+  it("comes from a module that only the policy module and the access modules load", () => {
+    const loaders = applicationFiles().filter((file) => peopleServiceLoads(read(file)) > 0);
+    expect(
+      loaders.filter(
+        (file) =>
+          file !== "src/lib/data/internal/policy.ts" && !file.startsWith("src/lib/data/access/"),
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -85,5 +137,25 @@ describe("capabilities", () => {
     const forged = Object.freeze({ departmentId: "d1", locationId: "l1" }) as Capabilities;
     expect(() => audienceOf(forged)).toThrow(/Resolved capabilities/);
     expect(() => actingUserFor(forged)).toThrow(/Resolved capabilities/);
+  });
+});
+
+describe("when the database settings are missing or refused", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["missing", {}],
+    [
+      "a remote host without TLS",
+      { MONGODB_URL: "mongodb://db.example.com/", MONGODB_DATABASE: "hr" },
+    ],
+  ])("refuses access as unavailable when they are %s", async (_case, env) => {
+    vi.stubEnv("MONGODB_URL", (env as Record<string, string>).MONGODB_URL ?? "");
+    vi.stubEnv("MONGODB_DATABASE", (env as Record<string, string>).MONGODB_DATABASE ?? "");
+    await expect(
+      resolveCapabilities("00000000-0000-4000-8000-000000000001"),
+    ).rejects.toBeInstanceOf(DataUnavailable);
   });
 });
