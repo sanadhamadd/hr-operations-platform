@@ -1,0 +1,9 @@
+import { exampleItemsMigration } from "./0001-example-items";
+import type { Migration } from "./types";
+
+export { applyMigrations, type ApplyOptions, type ApplyResult } from "./runner";
+export { ensureCollection, ensureIndexes } from "./helpers";
+export { MigrationError, type Migration } from "./types";
+
+/** Every migration, in id order. Append only. */
+export const migrations: readonly Migration[] = [exampleItemsMigration];

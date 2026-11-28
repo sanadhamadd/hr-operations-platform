@@ -14,6 +14,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "vitest run --config vitest.integration.config.mts",
+    "test:data": "vitest run --config vitest.data.config.mts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "supabase:start": "supabase start -x studio,realtime,storage-api,imgproxy,edge-runtime,logflare,vector,supavisor,postgres-meta",
@@ -22,11 +23,14 @@
     "db:stop": "supabase stop",
     "db:migrate": "supabase migration up --local",
     "db:test": "supabase test db",
+    "data:start": "docker compose down --volumes --remove-orphans && docker compose up --detach --wait --wait-timeout 180",
+    "data:stop": "docker compose down --volumes --remove-orphans",
     "auth:provision": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env.local src/lib/auth/provisioning.ts"
   },
   "dependencies": {
     "@supabase/ssr": "0.12.7",
     "@supabase/supabase-js": "2.118.0",
+    "mongodb": "7.9.1",
     "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",

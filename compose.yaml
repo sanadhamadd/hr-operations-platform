@@ -1,0 +1,28 @@
+# Local MongoDB for development and the data tests: a single-node replica set with MongoDB Search,
+# so transactions, change streams and vector search run against a real server.
+#
+# HR_DATA_PORT and HR_DATA_SUFFIX let a developer run a private copy next to the shared one
+# (for example HR_DATA_PORT=27038 HR_DATA_SUFFIX=-b). With the defaults, every checkout addresses
+# the same project and port, so `npm run data:start` replaces any copy that is already running.
+name: hr-operations-platform-data${HR_DATA_SUFFIX:-}
+
+services:
+  mongodb:
+    # Pinned by tag and digest. The image defines its own health check, which also waits for the
+    # search process, so none is declared here.
+    image: mongodb/mongodb-atlas-local:8.0.38-20261124T121746Z@sha256:7320595f400f078dd2535732e4e046b5a32d84fdc66cd483e210e6fc02aeddaa
+    ports:
+      - "127.0.0.1:${HR_DATA_PORT:-27018}:27017"
+    environment:
+      # Local-only credentials. Setting them turns on access control, without which every
+      # connection has full privileges and the role tests would prove nothing.
+      MONGODB_INITDB_ROOT_USERNAME: ${MONGODB_ROOT_USERNAME:-root}
+      MONGODB_INITDB_ROOT_PASSWORD: ${MONGODB_ROOT_PASSWORD:-local-root-password}
+      DO_NOT_TRACK: "1"
+    volumes:
+      - data:/data/db
+      - config:/data/configdb
+
+volumes:
+  data:
+  config:
