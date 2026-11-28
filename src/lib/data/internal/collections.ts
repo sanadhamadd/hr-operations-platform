@@ -18,6 +18,18 @@ export const collections = {
    * spread every department and team query across all shards.
    */
   people: "people",
+  /** One per account, keyed by the Supabase user id. Future shard key: { _id: "hashed" }; reads are single-account lookups. */
+  memberships: "memberships",
+  /**
+   * Append-only history. Future shard key: { "target.type": 1, "target.id": 1, at: 1 }, so one
+   * entity's history stays on one shard and writes spread across entities.
+   */
+  auditEvents: "auditEvents",
+  /**
+   * One document per organisation-wide invariant. Never sharded: a handful of documents, and every
+   * guarded transaction writes one of them, which is what makes concurrent changes conflict.
+   */
+  orgGuards: "orgGuards",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -28,4 +40,10 @@ export const applicationCollections: readonly string[] = [
   collections.departments,
   collections.locations,
   collections.people,
+  collections.memberships,
+  collections.auditEvents,
+  collections.orgGuards,
 ];
+
+/** The organisation-wide invariants, each guarded by one orgGuards document seeded by migration. */
+export const orgGuardIds = ["activePeopleManagers", "reportingLines"] as const;
