@@ -192,7 +192,7 @@ npm run supabase:start     # requires Docker
 npm run db:migrate
 cp .env.example .env.local # then fill in the keys shown by `npm run supabase:status`
 npm run data:start         # local MongoDB, with a generated root password
-npm run data:setup         # MongoDB roles, users (passwords from .env.local) and migrations
+npm run data:setup         # MongoDB roles, users and migrations; connection strings into .env.local
 npm run auth:provision -- create jordan.lee@example.com employee
 npm run auth:provision -- create sam.rivera@example.com hr
 npm run dev

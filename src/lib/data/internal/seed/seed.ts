@@ -33,23 +33,29 @@ export function assertLocalTarget(url: string, env: Record<string, string | unde
   if (env.NODE_ENV === "production") {
     throw new SeedRefused("The seed never runs with NODE_ENV=production.");
   }
-  // Parsed by the driver, as requireSecureTransport does, so every spelling of the hosts counts.
+  if (!isLocalUrl(url)) {
+    throw new SeedRefused("The seed runs only against a MongoDB on localhost or 127.0.0.1.");
+  }
+}
+
+/**
+ * Whether every host of `url` is exactly localhost or 127.0.0.1, as the driver parses it (as
+ * requireSecureTransport does, so every spelling of the hosts counts). Unparsable is not local.
+ */
+export function isLocalUrl(url: string): boolean {
   let options: MongoClient["options"] | undefined;
   try {
     options = new MongoClient(url).options;
   } catch {
-    options = undefined;
+    return false;
   }
-  const local =
-    options !== undefined &&
+  return (
     !options.srvHost &&
     options.hosts.length > 0 &&
     options.hosts.every(
       (host) => !host.socketPath && localHosts.has((host.host ?? "").toLowerCase()),
-    );
-  if (!local) {
-    throw new SeedRefused("The seed runs only against a MongoDB on localhost or 127.0.0.1.");
-  }
+    )
+  );
 }
 
 /** The same id on every run, so a rerun finds the records it made. */
@@ -81,16 +87,28 @@ export async function seedOrganisation(
       session.withTransaction(
         async () => {
           if (Date.now() >= deadline) throw new SeedRefused("The seed ran past its time limit.");
+          // The attempt closes at the limit or when it settles; after that every seed write
+          // refuses, so an abandoned attempt cannot write outside the transaction.
+          let open = true;
+          const assertOpen = () => {
+            if (!open) throw new SeedRefused("The seed ran past its time limit.");
+          };
           let timer: ReturnType<typeof setTimeout> | undefined;
           const expiry = new Promise<never>((_, reject) => {
             timer = setTimeout(
-              () => reject(new SeedRefused("The seed ran past its time limit.")),
+              () => {
+                open = false;
+                reject(new SeedRefused("The seed ran past its time limit."));
+              },
               Math.max(0, deadline - Date.now()),
             );
           });
+          const running = seedIn(client.db(database), session, assertOpen);
+          running.catch(() => {});
           try {
-            return await Promise.race([seedIn(client.db(database), session), expiry]);
+            return await Promise.race([running, expiry]);
           } finally {
+            open = false;
             clearTimeout(timer);
           }
         },
@@ -106,9 +124,16 @@ export async function seedOrganisation(
   }
 }
 
-async function insertMissing(db: Db, session: ClientSession, name: string, documents: object[]) {
+async function insertMissing(
+  db: Db,
+  session: ClientSession,
+  name: string,
+  documents: object[],
+  assertOpen: () => void,
+) {
   let inserted = 0;
   for (const document of documents) {
+    assertOpen();
     const { upsertedCount } = await db
       .collection(name)
       .updateOne(
@@ -129,7 +154,11 @@ async function assertMigrated(db: Db): Promise<void> {
   }
 }
 
-async function seedIn(db: Db, session: ClientSession): Promise<SeedResult> {
+async function seedIn(
+  db: Db,
+  session: ClientSession,
+  assertOpen: () => void = () => {},
+): Promise<SeedResult> {
   const now = new Date();
   const tracked = { createdAt: now, updatedAt: now, version: 1 };
   let inserted = 0;
@@ -144,6 +173,7 @@ async function seedIn(db: Db, session: ClientSession): Promise<SeedResult> {
       parentId: null,
       ...tracked,
     })),
+    assertOpen,
   );
   inserted += await insertMissing(
     db,
@@ -154,6 +184,7 @@ async function seedIn(db: Db, session: ClientSession): Promise<SeedResult> {
       ...location,
       ...tracked,
     })),
+    assertOpen,
   );
   inserted += await insertMissing(
     db,
@@ -172,6 +203,7 @@ async function seedIn(db: Db, session: ClientSession): Promise<SeedResult> {
       managerId: person.manager === null ? null : stableId("person", person.manager),
       ...tracked,
     })),
+    assertOpen,
   );
 
   // A demo reset may have wiped the guards; transactions that touch them fail while one is missing.
@@ -180,10 +212,12 @@ async function seedIn(db: Db, session: ClientSession): Promise<SeedResult> {
     session,
     collections.orgGuards,
     orgGuardIds.map((id) => ({ _id: id, version: 1, updatedAt: now })),
+    assertOpen,
   );
 
   // Touched like every reporting-line change in the people service, so a concurrent manager
   // change conflicts with this transaction instead of committing on a stale read.
+  assertOpen();
   await db
     .collection<{ _id: string; version: number; updatedAt: Date }>(collections.orgGuards)
     .updateOne(
@@ -192,6 +226,7 @@ async function seedIn(db: Db, session: ClientSession): Promise<SeedResult> {
       { session },
     );
 
+  assertOpen();
   await checkOrganisation(db, session);
   return { inserted, guardsRestored };
 }

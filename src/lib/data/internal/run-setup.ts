@@ -7,99 +7,153 @@
 
 /*
  * `npm run data:setup`: prepares a MongoDB database for the application. It creates or updates
- * the custom roles and their users and applies the migrations, and is safe to run again. The
- * users' passwords come from the environment; nothing secret is printed.
+ * the custom roles and their users and applies the migrations, and is safe to run again.
+ *
+ * The three users' passwords live in .env.data beside the root password: generated on the first
+ * run, never in .env or .env.local, which Next.js loads into the application. Only the two
+ * connection strings the application needs are written to .env.local. Nothing secret is printed.
  */
 import { randomBytes } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { rootUrlFrom } from "./seed/root-url.ts";
+import { isLocalUrl } from "./seed/seed.ts";
 
-// The setup modules import each other without file extensions, as the bundler resolves them.
-// Plain Node does not, so a relative import that does not resolve is retried as .ts, then as a
-// folder's index.ts.
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    try {
-      return nextResolve(specifier, context);
-    } catch (error) {
-      if (!specifier.startsWith(".") || /\.[cm]?[jt]s$/.test(specifier)) throw error;
-      try {
-        return nextResolve(`${specifier}.ts`, context);
-      } catch {
-        return nextResolve(`${specifier}/index.ts`, context);
-      }
-    }
-  },
-});
-
-const passwordVariables = {
+export const passwordKeys = {
   appPassword: "MONGODB_APP_PASSWORD",
   peopleAdminPassword: "MONGODB_PEOPLE_ADMIN_PASSWORD",
   adminPassword: "MONGODB_ADMIN_PASSWORD",
 } as const;
 
-/** The setup options from the environment, refusing any missing value. */
-export function setupOptionsFrom(env: Record<string, string | undefined>) {
-  const missing: string[] = Object.values(passwordVariables).filter((name) => !env[name]);
-  if (!env.MONGODB_DATABASE) missing.unshift("MONGODB_DATABASE");
-  if (missing.length > 0) {
-    throw new Error(`Set ${missing.join(", ")} before running data:setup.`);
+type Passwords = Record<keyof typeof passwordKeys, string>;
+const secret = () => randomBytes(24).toString("base64url");
+
+const readKey = (text: string, key: string) => new RegExp(`^${key}=(.+)$`, "m").exec(text)?.[1];
+
+/**
+ * The users' passwords from `file`, adding any that is missing as a fresh random value. The file
+ * stays readable by its owner only.
+ */
+export function passwordsIn(file: string): Passwords {
+  let text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const passwords = {} as Passwords;
+  for (const [field, key] of Object.entries(passwordKeys) as [keyof Passwords, string][]) {
+    let value = readKey(text, key);
+    if (!value) {
+      value = secret();
+      text = `${text}${text && !text.endsWith("\n") ? "\n" : ""}${key}=${value}\n`;
+    }
+    passwords[field] = value;
   }
+  writeFileSync(file, text, { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return passwords;
+}
+
+/** Refuses production, and a remote root URL unless the caller says so explicitly. */
+export function assertSetupTarget(
+  rootUrl: string,
+  env: Record<string, string | undefined>,
+  allowRemote: boolean,
+): void {
+  if (env.NODE_ENV === "production") {
+    throw new Error("data:setup does not run with NODE_ENV=production.");
+  }
+  if (!allowRemote && !isLocalUrl(rootUrl)) {
+    throw new Error(
+      "data:setup prepares the local container only; pass --allow-remote to set up another server.",
+    );
+  }
+}
+
+/** The application's two connection strings for the given passwords. */
+export function appConnection(database: string, passwords: Passwords, port: string) {
+  const url = (user: string, password: string) =>
+    `mongodb://${user}:${encodeURIComponent(password)}@127.0.0.1:${port}/?directConnection=true&authSource=${database}`;
   return {
-    rootUrl: rootUrlFrom(env),
-    database: env.MONGODB_DATABASE!,
-    appPassword: env[passwordVariables.appPassword]!,
-    peopleAdminPassword: env[passwordVariables.peopleAdminPassword]!,
-    adminPassword: env[passwordVariables.adminPassword]!,
+    appUrl: url("hr-app", passwords.appPassword),
+    peopleAdminUrl: url("hr-people-admin", passwords.peopleAdminPassword),
+    database,
   };
+}
+
+/** Sets MONGODB_URL and MONGODB_PEOPLE_ADMIN_URL in an env file, keeping every other line. */
+export function writeAppUrls(file: string, connection: ReturnType<typeof appConnection>): void {
+  const lines = {
+    MONGODB_URL: connection.appUrl,
+    MONGODB_PEOPLE_ADMIN_URL: connection.peopleAdminUrl,
+    MONGODB_DATABASE: connection.database,
+  };
+  let text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  for (const [key, value] of Object.entries(lines)) {
+    const line = `${key}=${value}`;
+    const pattern = new RegExp(`^${key}=.*$`, "m");
+    text = pattern.test(text)
+      ? text.replace(pattern, () => line)
+      : `${text}${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`;
+  }
+  writeFileSync(file, text, { mode: 0o600 });
 }
 
 /**
- * For test suites (`data:setup -- --generate-into <file>`): fresh random passwords instead of the
- * environment's, and the application's connection settings written to `file` (owner-only), so
- * the caller never handles the setup passwords themselves.
+ * The setup modules import each other without file extensions, as the bundler resolves them.
+ * Plain Node does not, so for the command line a relative import that does not resolve is retried
+ * as .ts, then as a folder's index.ts.
  */
-function generatedEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
-  const secret = () => randomBytes(18).toString("base64url");
-  return {
-    ...env,
-    [passwordVariables.appPassword]: secret(),
-    [passwordVariables.peopleAdminPassword]: secret(),
-    [passwordVariables.adminPassword]: secret(),
-  };
+function resolveExtensionlessImports(): void {
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      try {
+        return nextResolve(specifier, context);
+      } catch (error) {
+        if (!specifier.startsWith(".") || /\.[cm]?[jt]s$/.test(specifier)) throw error;
+        try {
+          return nextResolve(`${specifier}.ts`, context);
+        } catch {
+          return nextResolve(`${specifier}/index.ts`, context);
+        }
+      }
+    },
+  });
 }
 
-function writeAppSettings(
-  file: string,
-  options: ReturnType<typeof setupOptionsFrom>,
-  port: string,
-) {
-  const url = (user: string, password: string) =>
-    `mongodb://${user}:${encodeURIComponent(password)}@127.0.0.1:${port}/?directConnection=true&authSource=${options.database}`;
-  // Neutral names: the caller decides which environment variables they become.
-  const settings = {
-    appUrl: url("hr-app", options.appPassword),
-    peopleAdminUrl: url("hr-people-admin", options.peopleAdminPassword),
-    database: options.database,
-  };
-  writeFileSync(file, JSON.stringify(settings), { mode: 0o600 });
-}
+const isEntryPoint =
+  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-if (import.meta.main) {
+if (isEntryPoint) {
   try {
-    const generateAt = process.argv.indexOf("--generate-into");
+    const argument = (name: string) => process.argv.indexOf(name);
+    const generateAt = argument("--generate-into");
     const generateInto = generateAt >= 0 ? process.argv[generateAt + 1] : undefined;
     if (generateAt >= 0 && !generateInto) throw new Error("--generate-into needs a file path.");
-    const env = generateInto ? generatedEnv(process.env) : process.env;
-    const options = setupOptionsFrom(env);
+
+    const env = process.env;
+    const database = env.MONGODB_DATABASE || "hr_operations";
+    const rootUrl = rootUrlFrom(env);
+    assertSetupTarget(rootUrl, env, argument("--allow-remote") >= 0);
+
+    // Test suites get throwaway passwords; a developer's live in .env.data.
+    const passwords = generateInto
+      ? { appPassword: secret(), peopleAdminPassword: secret(), adminPassword: secret() }
+      : passwordsIn(join(process.cwd(), ".env.data"));
+
+    resolveExtensionlessImports();
     const { setUpDatabase } = await import("./setup.ts");
-    const { applied } = await setUpDatabase(options);
-    if (generateInto) writeAppSettings(generateInto, options, env.HR_DATA_PORT || "27018");
+    const { applied } = await setUpDatabase({ rootUrl, database, ...passwords });
+    const connection = appConnection(database, passwords, env.HR_DATA_PORT || "27018");
+
+    if (generateInto) {
+      writeFileSync(generateInto, JSON.stringify(connection), { mode: 0o600 });
+    } else {
+      writeAppUrls(join(process.cwd(), ".env.local"), connection);
+    }
     console.log(
-      `Set up ${options.database}: roles and users up to date, ` +
-        `${applied.length ? `migrations ${applied.join(", ")} applied` : "no pending migrations"}.`,
+      `Set up ${database}: roles and users up to date, ` +
+        `${applied.length ? `migrations ${applied.join(", ")} applied` : "no pending migrations"}` +
+        `${generateInto ? "." : "; the application's connection strings are in .env.local."}`,
     );
   } catch (error) {
     console.error(`Setup did not run: ${error instanceof Error ? error.message : "unknown error"}`);

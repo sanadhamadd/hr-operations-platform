@@ -5,32 +5,69 @@
  * See AI_POLICY.md.
  */
 
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
-import { setupOptionsFrom } from "@/lib/data/internal/run-setup";
+import {
+  appConnection,
+  assertSetupTarget,
+  passwordKeys,
+  passwordsIn,
+  writeAppUrls,
+} from "@/lib/data/internal/run-setup";
 
-describe("data:setup's settings", () => {
-  const complete = {
-    MONGODB_ROOT_URL: "mongodb://root:secret@127.0.0.1:27018/?directConnection=true",
-    MONGODB_DATABASE: "hr_operations",
-    MONGODB_APP_PASSWORD: "app-password-value",
-    MONGODB_PEOPLE_ADMIN_PASSWORD: "people-admin-password-value",
-    MONGODB_ADMIN_PASSWORD: "admin-password-value",
-  };
+const file = (name: string) => join(mkdtempSync(join(tmpdir(), "hr-setup-")), name);
 
-  it("takes the database and every user's password from the environment", () => {
-    expect(setupOptionsFrom(complete)).toEqual({
-      rootUrl: complete.MONGODB_ROOT_URL,
-      database: "hr_operations",
-      appPassword: "app-password-value",
-      peopleAdminPassword: "people-admin-password-value",
-      adminPassword: "admin-password-value",
-    });
+describe("data:setup's passwords", () => {
+  it("are generated into the file once, owner-only, and kept on later runs", () => {
+    const path = file(".env.data");
+    writeFileSync(path, "MONGODB_ROOT_PASSWORD=root-password-value-long-enough\n");
+
+    const first = passwordsIn(path);
+    const second = passwordsIn(path);
+
+    expect(second).toEqual(first);
+    expect(Object.values(first).every((value) => value.length >= 30)).toBe(true);
+    const text = readFileSync(path, "utf8");
+    expect(text).toContain("MONGODB_ROOT_PASSWORD=root-password-value-long-enough");
+    for (const key of Object.values(passwordKeys)) {
+      expect(text.match(new RegExp(`^${key}=`, "gm"))).toHaveLength(1);
+    }
+    expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
-  it("names every missing value, and no password", () => {
-    expect(() =>
-      setupOptionsFrom({ ...complete, MONGODB_DATABASE: "", MONGODB_ADMIN_PASSWORD: "" }),
-    ).toThrow("Set MONGODB_DATABASE, MONGODB_ADMIN_PASSWORD before running data:setup.");
+  it("go only into .env.data; .env.local gets the application's connection strings", () => {
+    const path = file(".env.local");
+    writeFileSync(path, "SUPABASE_URL=http://127.0.0.1:54321\nMONGODB_URL=old\n");
+    const passwords = { appPassword: "a1", peopleAdminPassword: "p1", adminPassword: "m1" };
+
+    writeAppUrls(path, appConnection("hr_operations", passwords, "27018"));
+
+    const text = readFileSync(path, "utf8");
+    expect(text).toContain("SUPABASE_URL=http://127.0.0.1:54321");
+    expect(text).toMatch(/^MONGODB_URL=mongodb:\/\/hr-app:a1@127\.0\.0\.1:27018\/\?/m);
+    expect(text).toMatch(/^MONGODB_PEOPLE_ADMIN_URL=mongodb:\/\/hr-people-admin:p1@/m);
+    expect(text).not.toContain("MONGODB_URL=old");
+    // The migration user's password is never written where the application reads it.
+    expect(text).not.toContain("m1");
+    expect(text).not.toMatch(/PASSWORD=/);
+  });
+});
+
+describe("data:setup's target", () => {
+  const local = "mongodb://root:secret@127.0.0.1:27018/?directConnection=true";
+  const remote = "mongodb://root:secret@db.example.com:27017/?tls=true";
+
+  it("is the local container unless --allow-remote is given", () => {
+    expect(() => assertSetupTarget(local, {}, false)).not.toThrow();
+    expect(() => assertSetupTarget(remote, {}, false)).toThrow(/--allow-remote/);
+    expect(() => assertSetupTarget(remote, {}, true)).not.toThrow();
+  });
+
+  it("is refused in production, even locally and with --allow-remote", () => {
+    expect(() => assertSetupTarget(local, { NODE_ENV: "production" }, true)).toThrow(/production/);
   });
 });
