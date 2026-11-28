@@ -12,16 +12,32 @@ import type { Db, MongoClient } from "mongodb";
 import { readDataConfig } from "./config";
 import { createMongoClient } from "./connection";
 
+type Connection = { client: MongoClient; db: Db };
+
 // Kept on globalThis so that development reloads reuse one connection pool instead of opening a
-// new one for every reloaded module.
-const shared = globalThis as typeof globalThis & { hrOperationsDataClient?: MongoClient };
+// new one for every reloaded module. Keyed by the raw settings, so a different URL or database (a
+// test worker running another file) never reuses a connection meant for something else.
+const shared = globalThis as typeof globalThis & {
+  hrOperationsDataConnections?: Map<string, Connection>;
+};
 
 /**
  * Returns the application database, connected as the least-privileged application user. Only the
  * modules in src/lib/data/access may call this; they scope every query to the viewer.
+ *
+ * The settings are checked and the client is created once per process for each URL and database,
+ * not on every call: checking parses the connection string with the driver, which is not free.
  */
-export function getDatabase(): Db {
-  const { url, database } = readDataConfig();
-  shared.hrOperationsDataClient ??= createMongoClient(url);
-  return shared.hrOperationsDataClient.db(database);
+export function getDatabase(env: Record<string, string | undefined> = process.env): Db {
+  const key = `${env.MONGODB_URL ?? ""}\n${env.MONGODB_DATABASE ?? ""}`;
+  const connections = (shared.hrOperationsDataConnections ??= new Map());
+
+  let connection = connections.get(key);
+  if (!connection) {
+    const { url, database } = readDataConfig(env);
+    const client = createMongoClient(url);
+    connection = { client, db: client.db(database) };
+    connections.set(key, connection);
+  }
+  return connection.db;
 }
