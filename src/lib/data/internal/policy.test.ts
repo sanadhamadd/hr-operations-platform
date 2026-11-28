@@ -200,3 +200,38 @@ describe("capabilities across module copies (Hunter T5a L4)", () => {
     expect(() => two.audienceOf(forged)).toThrow();
   });
 });
+
+describe("the capabilities registry key (C's T5b2 finding)", () => {
+  // Symbol.for keys are global, so whoever names this key can add a forged object to the
+  // registry. Only the policy module may name it.
+  const registryKey = ["hr-operations-platform", "capabilities"].join(".");
+  const namesKey = (source: string) => source.includes(registryKey);
+
+  it("is named by no file but the policy module", () => {
+    const naming = ["src", "scripts", "tests"]
+      .flatMap((directory) => {
+        try {
+          return allSourceFiles(join(root, directory));
+        } catch {
+          return [];
+        }
+      })
+      .filter((file) => namesKey(readFileSync(join(root, file), "utf8")));
+    expect(naming).toEqual(["src/lib/data/internal/policy.ts"]);
+  });
+
+  it("would catch another file naming it (fixture)", () => {
+    expect(namesKey(`globalThis[Symbol.for("${registryKey}")].add(forged);`)).toBe(true);
+    expect(namesKey('Symbol.for("hr-operations-platform.other")')).toBe(false);
+  });
+});
+
+function allSourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : allSourceFiles(path);
+    return /\.(ts|tsx|mts|js|mjs|cjs)$/.test(entry.name)
+      ? [relative(root, path).split(sep).join("/")]
+      : [];
+  });
+}
