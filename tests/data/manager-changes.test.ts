@@ -12,6 +12,7 @@ import type { Db, Document } from "@/lib/data/internal/connection";
 import {
   actingUser,
   createPeopleService,
+  createPeopleServiceWithTestHooks,
   type ConcurrencyTestHooks,
   type PeopleService,
 } from "@/lib/data/internal/privileged/people-service";
@@ -49,12 +50,10 @@ const noAuth = {
 };
 
 const serviceWith = async (testHooks: ConcurrencyTestHooks = {}) =>
-  createPeopleService({
-    client: (await db.connect("peopleAdmin")).client,
-    database: db.name,
-    auth: noAuth,
+  createPeopleServiceWithTestHooks(
+    { client: (await db.connect("peopleAdmin")).client, database: db.name, auth: noAuth },
     testHooks,
-  });
+  );
 
 let sequence = 0;
 const next = () => (++sequence).toString().padStart(4, "0");

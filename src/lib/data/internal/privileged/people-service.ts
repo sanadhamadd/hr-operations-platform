@@ -14,7 +14,7 @@ import { supabaseAuthAdmin, type AuthAdmin } from "@/lib/auth/admin";
 
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
-import { inTransaction, type OrgGuardId, type Tx } from "./transaction";
+import { inTransaction, maxFindManyLimit, type OrgGuardId, type Tx } from "./transaction";
 
 /*
  * The privileged writer of people records, and the only module that reads
@@ -40,6 +40,7 @@ export class PeopleServiceError extends Error {
       | "conflict"
       | "not_found"
       | "last_people_manager"
+      | "reports_need_manager"
       | "account_pending",
     message: string,
   ) {
@@ -279,6 +280,13 @@ async function checkReportingLine(
   }
 }
 
+/**
+ * For a change that ends someone's place as a manager: terminating them, disabling their
+ * membership or demoting them to employee. Their current direct reports move to `reassignTo` in
+ * the same transaction; without it the change is refused while they have reports.
+ */
+export type LeaveOptions = { reassignTo?: string };
+
 export type PeopleService = {
   /**
    * Changes one person, identified by their id as a hexadecimal string. Fails with "conflict"
@@ -290,7 +298,7 @@ export type PeopleService = {
     personId: string,
     expectedVersion: number,
     changes: PersonChanges,
-    options?: { requestId?: string },
+    options?: { requestId?: string } & LeaveOptions,
   ): Promise<{ version: number }>;
   /** Changes a membership's role. Moving away from hr removes its permissions. */
   setRole(
@@ -298,6 +306,7 @@ export type PeopleService = {
     userId: string,
     expectedVersion: number,
     role: Role,
+    options?: LeaveOptions,
   ): Promise<{ version: number }>;
   /** Removes people.manage. Granting it is not possible here: only the command line grants it. */
   revokePermission(
@@ -309,7 +318,12 @@ export type PeopleService = {
   /** Invites a person who has no account yet: the Supabase invitation, then the membership. */
   invite(user: ActingUser, personId: string, role: Role): Promise<{ userId: string }>;
   /** Disables the membership, which ends access on the next request, then bans the account. */
-  disable(user: ActingUser, userId: string, expectedVersion: number): Promise<{ version: number }>;
+  disable(
+    user: ActingUser,
+    userId: string,
+    expectedVersion: number,
+    options?: LeaveOptions,
+  ): Promise<{ version: number }>;
   /** Lifts the ban, then re-activates the membership. */
   enable(user: ActingUser, userId: string, expectedVersion: number): Promise<{ version: number }>;
   /**
@@ -485,18 +499,31 @@ function assertPeopleAdminClient(client: MongoClient, database: string): void {
   }
 }
 
-export function createPeopleService({
-  client,
-  database,
-  auth = supabaseAuthAdmin(),
-  testHooks = {},
-}: {
-  client: MongoClient;
-  database: string;
-  auth?: AuthAdmin;
-  /** For concurrency tests only. */
-  testHooks?: ConcurrencyTestHooks;
-}): PeopleService {
+type ServiceDependencies = { client: MongoClient; database: string; auth?: AuthAdmin };
+
+/** The people service over the given people admin connection. */
+export function createPeopleService(dependencies: ServiceDependencies): PeopleService {
+  return buildPeopleService(dependencies, {});
+}
+
+/**
+ * The same service with pause points for concurrency tests. It refuses to run outside the test
+ * runner, and a scan in people-service.test.ts allows no application file to name it.
+ */
+export function createPeopleServiceWithTestHooks(
+  dependencies: ServiceDependencies,
+  testHooks: ConcurrencyTestHooks,
+): PeopleService {
+  if (process.env.NODE_ENV !== "test") {
+    throw new Error("Test hooks are available only under the test runner.");
+  }
+  return buildPeopleService(dependencies, testHooks);
+}
+
+function buildPeopleService(
+  { client, database, auth = supabaseAuthAdmin() }: ServiceDependencies,
+  testHooks: ConcurrencyTestHooks,
+): PeopleService {
   assertPeopleAdminClient(client, database);
 
   /**
@@ -568,10 +595,14 @@ export function createPeopleService({
         const managerChanges =
           has(changes, "managerId") && !sameId(changes.managerId, person.managerId);
         if (managerChanges) await checkReportingLine(tx, person, changes.managerId ?? null);
+        const leaving = person.employmentStatus !== "terminated" && status === "terminated";
         await testHooks.beforeGuard?.();
-        if (managerChanges) {
+        if (managerChanges || leaving) {
           await touchOnce(tx, ["reportingLines"]);
           await testHooks.afterGuard?.();
+        }
+        if (leaving) {
+          await reassignReports(tx, actor, person, options.reassignTo, requestId, true);
         }
 
         const set: Record<string, unknown> = { updatedAt: new Date() };
@@ -601,13 +632,14 @@ export function createPeopleService({
       });
     },
 
-    async setRole(user, userIdInput, expectedVersion, role) {
+    async setRole(user, userIdInput, expectedVersion, role, options = {}) {
       const userId = accountId(userIdInput);
       checkVersion(expectedVersion);
       if (!roles.includes(role)) fail("invalid_input", "Unknown role.");
       return transact(async (tx) => {
         testHooks.attempt?.();
         const actor = await loadActor(tx, user);
+        const before = role === "employee" ? await tx.memberships.findOne({ _id: userId }) : null;
         const result = await changeMembership(
           tx,
           actor,
@@ -619,6 +651,8 @@ export function createPeopleService({
           testHooks,
         );
         if (result.unchanged) fail("invalid_input", "The membership already has this role.");
+        // The reports are handed over after the membership change, using its state from before.
+        await leaveManagement(tx, actor, before, options.reassignTo);
         return { version: result.version };
       });
     },
@@ -723,13 +757,14 @@ export function createPeopleService({
       }
     },
 
-    async disable(user, userIdInput, expectedVersion) {
+    async disable(user, userIdInput, expectedVersion, options = {}) {
       const userId = accountId(userIdInput);
       checkVersion(expectedVersion);
       // The membership first: access ends on the next request even if the ban below fails.
       const result = await transact(async (tx) => {
         const actor = await loadActor(tx, user);
-        return changeMembership(
+        const before = await tx.memberships.findOne({ _id: userId });
+        const changed = await changeMembership(
           tx,
           actor,
           userId,
@@ -738,6 +773,9 @@ export function createPeopleService({
           "membership.status",
           randomUUID(),
         );
+        // The reports are handed over after the membership change, using its state from before.
+        if (!changed.unchanged) await leaveManagement(tx, actor, before, options.reassignTo);
+        return changed;
       });
       try {
         await auth.ban(userId);
@@ -838,6 +876,120 @@ export function createPeopleService({
       });
     },
   };
+}
+
+/**
+ * When a membership stops being able to manage (disabled, or demoted to employee), its person's
+ * reports need a new manager. Self-changes are refused later by changeMembership.
+ */
+async function leaveManagement(
+  tx: Tx,
+  actor: Actor,
+  membership: Record<string, unknown> | null,
+  reassignTo: string | undefined,
+): Promise<void> {
+  if (membership?.status !== "active" || !["manager", "hr"].includes(String(membership.role))) {
+    return;
+  }
+  const person = await tx.people.findOne({ _id: membership.personId });
+  if (!person) return;
+  await touchOnce(tx, ["reportingLines"]);
+  await reassignReports(tx, actor, person, reassignTo, randomUUID(), false);
+}
+
+/**
+ * Moves `leaver`'s current direct reports to `reassignToInput` in the caller's transaction, with
+ * one audit event each. Without a target the change is refused while there are reports. When
+ * the organisation's root leaves the organisation (`leavesOrganisation`), the target also becomes
+ * the root, so there is always exactly one; the root cannot leave without a target at all.
+ */
+async function reassignReports(
+  tx: Tx,
+  actor: Actor,
+  leaver: Record<string, unknown>,
+  reassignToInput: string | undefined,
+  requestId: string,
+  leavesOrganisation: boolean,
+): Promise<void> {
+  const reports = await tx.people.findMany(
+    { managerId: leaver._id, ...currentPeople },
+    { limit: maxFindManyLimit, projection: { _id: 1, version: 1 } },
+  );
+  // Only the organisation's single root needs a successor; with another current root present
+  // (inconsistent data), leaving does not change who leads.
+  const isRoot =
+    leavesOrganisation && leaver.managerId == null && (await countRoots(tx, leaver._id)) === 0;
+  if (reports.length === 0 && !isRoot) return;
+  if (reassignToInput === undefined) {
+    fail(
+      "reports_need_manager",
+      isRoot
+        ? "The organisation's root can leave only by handing the root to someone else."
+        : "Someone with direct reports needs a new manager for them first.",
+    );
+  }
+
+  const target = toObjectId(reassignToInput, "reassignTo");
+  if (sameId(target, leaver._id)) fail("invalid_reference", "Reports cannot move to the leaver.");
+  await assertValidManager(tx, target);
+
+  // A direct report may take the leaver's place: it moves up to the leaver's manager (or becomes
+  // the root when the root leaves) and keeps its own reports, and the other reports move under
+  // it. Anyone deeper below the leaver is refused, since that would close a reporting cycle.
+  const promoted = reports.find((report) => sameId(report._id, target));
+  if (promoted && leaver.managerId == null && !isRoot) {
+    fail(
+      "invalid_reference",
+      "Transfer the root first; a report cannot replace a root that stays.",
+    );
+  }
+  if (!promoted) {
+    const moving = new Set(reports.map((report) => String(report._id)));
+    for (let cursor: unknown = target, step = 0; cursor != null; step += 1) {
+      if (step >= maxReportingDepth) fail("invalid_reference", "The reporting chain is too deep.");
+      if (moving.has(String(cursor)) || sameId(cursor, leaver._id)) {
+        fail("invalid_reference", "Reports cannot move to someone below the leaver.");
+      }
+      cursor = (await tx.people.findOne({ _id: cursor }, { projection: { managerId: 1 } }))
+        ?.managerId;
+    }
+  }
+
+  await touchOnce(tx, ["reportingLines"]);
+  const now = new Date();
+  const moves: [unknown, unknown, ObjectId | null][] = reports
+    .filter((report) => report !== promoted)
+    .map((report) => [report._id, report.version, target]);
+  if (promoted) {
+    moves.push([target, promoted.version, (leaver.managerId as ObjectId | null) ?? null]);
+  } else if (isRoot) {
+    const newRoot = await tx.people.findOne({ _id: target });
+    moves.push([target, newRoot!.version, null]);
+  }
+  for (const [personId, version, managerId] of moves) {
+    const before = await tx.people.findOne({ _id: personId }, { projection: { managerId: 1 } });
+    const updated = await tx.people.updateOne(
+      { _id: personId, version },
+      { $set: { managerId, updatedAt: now }, $inc: { version: 1 } },
+    );
+    if (updated.matchedCount === 0) {
+      fail("conflict", "A report was changed by someone else; reload and try again.");
+    }
+    await tx.auditEvents.insertOne({
+      at: now,
+      actor: {
+        kind: "person",
+        personId: actor.personId,
+        authUserId: actor.authUserId,
+        role: actor.role,
+      },
+      action: "person.update",
+      target: { type: "person", id: personId },
+      before: { version, managerId: before?.managerId ?? null },
+      after: { version: Number(version) + 1, managerId, changed: ["managerId"] },
+      requestId,
+    });
+  }
 }
 
 /** A manager is a current person whose membership is active with role manager or hr. */

@@ -13,6 +13,7 @@ import type { Db, Document } from "@/lib/data/internal/connection";
 import {
   actingUser,
   createPeopleService,
+  createPeopleServiceWithTestHooks,
   peopleAdminUser,
   type ConcurrencyTestHooks,
   type PeopleService,
@@ -252,12 +253,10 @@ describe("two members who manage people demoting each other at once", () => {
     let t2Attempts = 0;
 
     const serviceFor = async (testHooks: ConcurrencyTestHooks) =>
-      createPeopleService({
-        client: (await db.connect("peopleAdmin")).client,
-        database: db.name,
-        auth: fake.auth,
+      createPeopleServiceWithTestHooks(
+        { client: (await db.connect("peopleAdmin")).client, database: db.name, auth: fake.auth },
         testHooks,
-      });
+      );
     const first = await serviceFor({
       attempt: () => void (t1Attempts += 1),
       afterGuard: async () => {

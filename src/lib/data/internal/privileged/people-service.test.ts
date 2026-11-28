@@ -11,7 +11,12 @@ import { join, relative, sep } from "node:path";
 import type { MongoClient } from "mongodb";
 import { describe, expect, it, vi } from "vitest";
 
-import { actingUser, createPeopleService, peopleService } from "./people-service";
+import {
+  actingUser,
+  createPeopleService,
+  createPeopleServiceWithTestHooks,
+  peopleService,
+} from "./people-service";
 
 // The account operations module is server-only; outside Next.js the marker package would throw.
 vi.mock("server-only", () => ({}));
@@ -111,5 +116,55 @@ describe("the people admin check (Hunter M4)", () => {
         "updatePerson",
       ].sort(),
     );
+  });
+});
+
+describe("concurrency test hooks (Hunter L4)", () => {
+  function allFiles(directory: string): string[] {
+    return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) return entry.name === "node_modules" ? [] : allFiles(path);
+      return /\.(ts|tsx|mts|js|mjs)$/.test(entry.name)
+        ? [relative(root, path).split(sep).join("/")]
+        : [];
+    });
+  }
+
+  // Test files may use the hooks; the definition names them; everything else is refused.
+  const allowed = (file: string) =>
+    file === "src/lib/data/internal/privileged/people-service.ts" ||
+    /\.test\.tsx?$/.test(file) ||
+    file.startsWith("tests/data/");
+
+  it("are named by no application file", () => {
+    const naming = ["src", "tests", "scripts"]
+      .flatMap((directory) => {
+        try {
+          return allFiles(join(root, directory));
+        } catch {
+          return [];
+        }
+      })
+      .filter((file) =>
+        readFileSync(join(root, file), "utf8").includes("createPeopleServiceWithTestHooks"),
+      )
+      .filter((file) => !allowed(file));
+    expect(naming).toEqual([]);
+  });
+
+  it("refuse to run outside the test runner", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      expect(() =>
+        createPeopleServiceWithTestHooks({ client: unusedClient, database: "unused" }, {}),
+      ).toThrow(/only under the test runner/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("are not accepted by the production factory", () => {
+    // @ts-expect-error: createPeopleService takes no test hooks.
+    createPeopleService({ client: unusedClient, database: "unused", testHooks: {} });
   });
 });
