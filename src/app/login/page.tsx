@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { AuthPage } from "@/components/auth/auth-page";
 import styles from "@/components/auth/auth.module.css";
@@ -12,7 +13,7 @@ const errorMessages: Record<string, string> = {
   disabled: "This account has been disabled. Contact the HR team if you need access.",
   "no-membership":
     "This account has not been given access to the platform. Contact the HR team if you need access.",
-  link: "This invitation link is invalid or has expired. Ask the HR team for a new invitation.",
+  link: "This link is invalid, has expired or was already used. Ask the HR team for a new invitation, or request a new password reset link.",
   unavailable: "Sign-in is temporarily unavailable. Try again shortly.",
 };
 
@@ -25,6 +26,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const next = safeRedirectPath(firstValue(params.next), null);
   const error = errorMessages[firstValue(params.error) ?? ""];
   const signedOut = firstValue(params.signed_out) === "1";
+  const passwordChanged = firstValue(params.notice) === "password-changed";
 
   return (
     <AuthPage title="Sign in" intro="Use the account your HR team created for you.">
@@ -36,6 +38,12 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       {signedOut && !error ? (
         <p className={styles.status} role="status">
           You have signed out.
+        </p>
+      ) : null}
+      {passwordChanged && !error ? (
+        <p className={styles.status} role="status">
+          Your password has been changed and every session has been signed out. Sign in with the new
+          password.
         </p>
       ) : null}
 
@@ -65,6 +73,10 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           Sign in
         </button>
       </form>
+
+      <p>
+        <Link href="/auth/forgot-password">Forgot your password?</Link>
+      </p>
     </AuthPage>
   );
 }
