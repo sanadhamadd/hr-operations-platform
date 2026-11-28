@@ -277,8 +277,10 @@ describe("the migration runner", () => {
       },
     };
 
-    await applyMigrations(db.admin, [takenOver]);
+    // The run notices it lost the lock and records nothing, and it leaves the successor's lock.
+    await expect(applyMigrations(db.admin, [takenOver])).rejects.toThrow(/Lost the migration lock/);
     expect(await locks.findOne({})).toMatchObject({ owner: "successor" });
+    expect(await db.root.collection(collections.schemaMigrations).countDocuments()).toBe(0);
   });
 });
 

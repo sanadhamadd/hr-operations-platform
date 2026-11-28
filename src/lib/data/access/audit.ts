@@ -58,11 +58,15 @@ export async function listHistory(
     throw new ReadRefused(`History returns 1 to ${maxHistoryLimit} events at a time.`);
   }
 
-  let id: unknown;
-  if (target?.type === "person" && objectIdPattern.test(String(target.id))) {
-    id = new ObjectId(target.id);
-  } else if (target?.type === "membership" && accountIdPattern.test(String(target.id))) {
-    id = target.id;
+  // The id is checked and queried as the same plain string, so an object that only looks like an
+  // id when converted to a string (with an operator such as $ne inside) never reaches the query.
+  const rawId: unknown = target?.id;
+  if (typeof rawId !== "string") return [];
+  let id: ObjectId | string;
+  if (target.type === "person" && objectIdPattern.test(rawId)) {
+    id = new ObjectId(rawId);
+  } else if (target.type === "membership" && accountIdPattern.test(rawId)) {
+    id = rawId;
   } else {
     return [];
   }
