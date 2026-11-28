@@ -12,11 +12,37 @@ declare module "vitest" {
 
 const timeoutMs = 120_000;
 
+const authenticationFailed = 18;
+
+/** The error when the container runs with another password, such as another checkout's. */
+export const wrongPasswordMessage =
+  "MongoDB refused the root password. The container was started with a different one: run " +
+  "`npm run data:start` in this checkout, which recreates it with the password in .env.data.";
+
+/** The error when MongoDB never became ready. It names no URL or password. */
+export function notReadyMessage(waitedMs: number, lastFailure: string): string {
+  return (
+    `MongoDB was not ready within ${waitedMs / 1000} s (last failure: ${lastFailure}). ` +
+    "Start it with `npm run data:start`."
+  );
+}
+
 /** Waits until the container accepts the root user and has a writable primary. */
 export default async function setup(project: TestProject) {
+  try {
+    await waitForMongo(project);
+  } catch (error) {
+    // Vitest can fail while printing an error thrown from global setup, hiding its message, so the
+    // message is printed here first. Every message in this file is free of URLs and passwords.
+    console.error((error as Error).message);
+    throw error;
+  }
+}
+
+async function waitForMongo(project: TestProject) {
   const rootUrl = rootUrlFromEnvironment();
   const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
+  let lastFailure = "no response";
 
   while (Date.now() < deadline) {
     const client = createMongoClient(rootUrl, { serverSelectionTimeoutMS: 2_000 });
@@ -27,15 +53,17 @@ export default async function setup(project: TestProject) {
         return;
       }
     } catch (error) {
-      lastError = error;
+      // A wrong password will not fix itself by waiting.
+      if ((error as { code?: unknown }).code === authenticationFailed) {
+        throw new Error(wrongPasswordMessage);
+      }
+      // Only the error's name: driver messages can echo connection details.
+      lastFailure = error instanceof Error ? error.name : "unknown error";
     } finally {
       await client.close();
     }
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
 
-  throw new Error(
-    `MongoDB was not ready within ${timeoutMs / 1000} s. Start it with \`npm run data:start\`.`,
-    { cause: lastError },
-  );
+  throw new Error(notReadyMessage(timeoutMs, lastFailure));
 }

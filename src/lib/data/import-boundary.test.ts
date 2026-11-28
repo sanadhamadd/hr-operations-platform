@@ -328,6 +328,8 @@ describe("data access boundary", () => {
         !file.startsWith("src/lib/data/internal/") &&
         !file.startsWith("tests/data/") &&
         file !== "src/lib/data/import-boundary.test.ts" &&
+        // Generates the local container's root password; exactly this one script may name it.
+        file !== "scripts/data-env.mjs" &&
         setupOnly.test(readFileSync(join(root, file), "utf8")),
     );
     expect(readers).toEqual([]);
