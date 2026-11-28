@@ -1,20 +1,25 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
+import type { Db } from "@/lib/data/internal/connection";
 
 import { createTestDatabase, validationFailed, type TestDatabase } from "./support";
 
 let db: TestDatabase;
+// The application user cannot write the example collection, so its validator is exercised as root,
+// which does not bypass validation.
+let root: Db;
 
 beforeAll(async () => {
   db = await createTestDatabase(import.meta.url);
+  root = await db.as("root");
 });
 
 afterAll(async () => {
   await db?.drop();
 });
 
-const items = () => db.app.collection(collections.exampleItems);
+const items = () => root.collection(collections.exampleItems);
 const validItem = () => ({ title: "Expense form", status: "draft", createdAt: new Date() });
 
 describe("the exampleItems validator", () => {
