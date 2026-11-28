@@ -184,6 +184,10 @@ const violations = (file: string) => violationsIn(file, readFileSync(join(root, 
 
 // Spellings that all reach an internal module, and must all be refused by both guards.
 const internalSpellings: [file: string, specifier: string][] = [
+  // Suffixed spellings resolve to the same module (Hunter T9 M1).
+  ["src/app/example/route.ts", "@/lib/data/internal/client.mts"],
+  ["src/app/example/route.ts", "@/lib/data/internal/migrations/index.ts"],
+  ["src/app/example/route.ts", "../../lib/data/internal/client.ts"],
   ["src/app/example/route.ts", "@/lib/data/access/../internal/client"],
   ["src/app/example/route.ts", "@/lib/data/access/./../internal/client"],
   ["src/app/example/route.ts", "@/lib/data/./internal/client"],
@@ -202,6 +206,8 @@ const internalSpellings: [file: string, specifier: string][] = [
 
 // Dynamic loads from application code that both guards must refuse.
 const dynamicLoads: [file: string, code: string][] = [
+  ["src/app/example/route.ts", 'const data = await import("@/lib/data/internal/client.ts");'],
+  ["src/app/example/route.ts", 'const data = require("mongodb/lib/index.js");'],
   ["src/app/example/route.ts", "const data = await import(`@/lib/data/internal/client`);"],
   ["src/app/example/route.ts", "const data = await import(`@/lib/data/${name}/client`);"],
   ["src/app/example/route.ts", "const data = await import(modulePath);"],
@@ -380,8 +386,13 @@ describe("the no-restricted-imports rule", () => {
     expect(await syntaxErrors(filePath, `export async function load() {\n${code}\n}`)).toBe(1);
   });
 
-  it("allows a dynamic import of an unrelated module by a plain literal", async () => {
-    const code = 'export async function load() {\n  return import("next/headers");\n}';
+  it.each([
+    'return import("next/headers");',
+    'return import("@/lib/metadata");',
+    'return require("./data-table");',
+    'return import("mongodb-memory");',
+  ])("allows a dynamic load of an unrelated module: %s", async (statement) => {
+    const code = `export async function load() {\n  ${statement}\n}`;
     expect(await syntaxErrors("src/app/example/route.ts", code)).toBe(0);
   });
 
@@ -407,5 +418,38 @@ describe("the no-restricted-imports rule", () => {
     ["tests/data/example.test.ts", 'import { value } from "@/lib/data/internal/migrations";'],
   ])("allows %s importing: %s", async (filePath, code) => {
     expect(await restrictedImportErrors(filePath, code)).toBe(0);
+  });
+});
+
+/**
+ * The access matrix's meta-test discovers modules at the top level of src/lib/data/access, by
+ * .ts file name. A subfolder or a .tsx file there would hold access functions it never sees, so
+ * the layout itself is checked (Hunter T5b M1).
+ */
+function accessLayoutViolations(entries: { name: string; isDirectory: boolean }[]): string[] {
+  return entries.flatMap(({ name, isDirectory }) => {
+    if (isDirectory) return [`subfolder ${name}`];
+    if (name.endsWith(".tsx")) return [`.tsx file ${name}`];
+    return [];
+  });
+}
+
+describe("the access folder layout", () => {
+  it("has no subfolders and no .tsx files, so every access module is discovered", () => {
+    const entries = readdirSync(join(root, "src/lib/data/access"), { withFileTypes: true }).map(
+      (entry) => ({ name: entry.name, isDirectory: entry.isDirectory() }),
+    );
+    expect(entries.length).toBeGreaterThan(3);
+    expect(accessLayoutViolations(entries)).toEqual([]);
+  });
+
+  it("would refuse a subfolder or a .tsx file (fixture)", () => {
+    expect(
+      accessLayoutViolations([
+        { name: "people.ts", isDirectory: false },
+        { name: "hidden", isDirectory: true },
+        { name: "widgets.tsx", isDirectory: false },
+      ]),
+    ).toEqual(["subfolder hidden", ".tsx file widgets.tsx"]);
   });
 });
