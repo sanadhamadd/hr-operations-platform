@@ -139,6 +139,28 @@ describe.each([
   });
 });
 
+// A $ anchor also matches before a final newline; the patterns must refuse a trailing newline, or
+// "E-0001\n" would pass the validator and, as a different string, the unique index.
+describe("patterns refuse a trailing newline", () => {
+  it.each([
+    ["department code", collections.departments, department, { code: "OPS\n" }],
+    ["location code", collections.locations, location, { code: "DUB\n" }],
+    ["time zone", collections.locations, location, { timeZone: "Europe/Dublin\n" }],
+    ["employee number", collections.people, person, { employeeNumber: "E-0001\n" }],
+    ["work email", collections.people, person, { workEmail: "avery.quinn@example.com\n" }],
+    [
+      "account id",
+      collections.people,
+      person,
+      { authUserId: "8f14e45f-ceea-4e7a-9b6c-0a1b2c3d4e5f\n" },
+    ],
+  ])("in a %s", async (_field, name, valid, change) => {
+    await expect(root.collection(name).insertOne({ ...valid(), ...change })).rejects.toMatchObject(
+      validationFailed,
+    );
+  });
+});
+
 describe("department and location specific rules", () => {
   it("rejects a parent department, which is reserved and must stay null", async () => {
     await expect(
@@ -214,5 +236,50 @@ describe("person specific rules", () => {
     await expect(people().insertOne({ ...person(), authUserId })).rejects.toMatchObject({
       code: 11000,
     });
+  });
+});
+
+describe("anonymised leavers", () => {
+  const people = () => root.collection(collections.people);
+  const anonymised = (): Document => {
+    const record = person();
+    delete record.name;
+    delete record.workEmail;
+    return {
+      ...record,
+      employmentStatus: "terminated",
+      leftOn: new Date("2026-06-30"),
+      anonymisedAt: new Date("2026-11-28"),
+    };
+  };
+
+  it("accepts a leaver with a leaving date who is not yet anonymised", async () => {
+    await expect(
+      people().insertOne({ ...person(), employmentStatus: "terminated", leftOn: new Date() }),
+    ).resolves.toHaveProperty("insertedId");
+  });
+
+  it("accepts several anonymised records, which have no name or work email", async () => {
+    await expect(people().insertMany([anonymised(), anonymised()])).resolves.toMatchObject({
+      insertedCount: 2,
+    });
+  });
+
+  it.each([
+    ["a name", { name: { given: "Avery", family: "Quinn" } }],
+    ["a work email", { workEmail: "avery.quinn.anon@example.com" }],
+    ["an account link", { authUserId: "0b6f3c1e-2d4a-4c8e-9f10-a1b2c3d4e5f7" }],
+    ["an employment status other than terminated", { employmentStatus: "active" }],
+    ["a missing leaving date", { leftOn: undefined }],
+  ])("rejects an anonymised record with %s", async (_case, change) => {
+    const record: Document = { ...anonymised(), ...change };
+    if (record.leftOn === undefined) delete record.leftOn;
+    await expect(people().insertOne(record)).rejects.toMatchObject(validationFailed);
+  });
+
+  it("rejects a record without a name or work email that is not marked anonymised", async () => {
+    const record = anonymised();
+    delete record.anonymisedAt;
+    await expect(people().insertOne(record)).rejects.toMatchObject(validationFailed);
   });
 });

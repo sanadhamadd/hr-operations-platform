@@ -118,9 +118,11 @@ describe("the project's migrations", () => {
       unique: true,
       partialFilterExpression: { authUserId: { $exists: true } },
     });
-    for (const name of ["workEmail_unique", "employeeNumber_unique"]) {
-      expect(people.find((index) => index.name === name)?.unique).toBe(true);
-    }
+    expect(people.find((index) => index.name === "workEmail_unique")).toMatchObject({
+      unique: true,
+      partialFilterExpression: { workEmail: { $exists: true } },
+    });
+    expect(people.find((index) => index.name === "employeeNumber_unique")?.unique).toBe(true);
   });
 
   it("are idempotent: a second run applies nothing and re-running up changes nothing", async () => {

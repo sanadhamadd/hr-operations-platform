@@ -12,7 +12,10 @@ export const collections = {
   /**
    * One document per person. Future shard key: { departmentId: 1, _id: 1 }. departmentId keeps
    * department lists and most "my team" queries on one shard; the _id suffix keeps chunks
-   * splittable, since departmentId alone has few distinct values.
+   * splittable, since departmentId alone has few distinct values. Cost: a department transfer
+   * changes the shard key, which MongoDB handles as a move of the document between shards; transfers
+   * are rare, so targeted department reads are worth it. A hashed _id key would avoid moves but
+   * spread every department and team query across all shards.
    */
   people: "people",
   schemaMigrations: "schemaMigrations",

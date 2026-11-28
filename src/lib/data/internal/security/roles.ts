@@ -38,8 +38,9 @@ export const appRole: RoleSpec = {
 
 /**
  * The migration role changes schema and indexes and keeps the migration records. It reads the
- * application collections only so that a tightened validator can be checked against existing
- * documents; it cannot write them, and it cannot manage users or roles.
+ * application collections, people included, only so that a tightened validator can be checked
+ * against existing documents before it is kept; without that read a migration could leave invalid
+ * documents behind unnoticed. It cannot write them, and it cannot manage users or roles.
  */
 export const adminRole: RoleSpec = {
   name: "hrAdmin",
