@@ -20,9 +20,16 @@ function sourceFiles(directory: string): string[] {
   });
 }
 
-const applicationFiles = sourceFiles(sourceRoot)
-  .map((path) => relative(process.cwd(), path))
-  .filter((path) => path !== join("src", "lib", "auth", "provisioning.ts"));
+const allFiles = sourceFiles(sourceRoot).map((path) => relative(process.cwd(), path));
+
+// The only two modules that may read the secret key: the command-line provisioner and the account
+// operations of the privileged people service.
+const keyHolders = [
+  join("src", "lib", "auth", "provisioning.ts"),
+  join("src", "lib", "auth", "admin.ts"),
+];
+
+const applicationFiles = allFiles.filter((path) => !keyHolders.includes(path));
 
 describe("privileged credential isolation", () => {
   it("finds the application source files", () => {
@@ -35,6 +42,15 @@ describe("privileged credential isolation", () => {
     expect(source).not.toContain("SUPABASE_SECRET_KEY");
     expect(source).not.toContain("SERVICE_ROLE");
     expect(source).not.toMatch(/from ["'][^"']*provisioning["']/);
+  });
+
+  it("lets only the people service import the account operations", () => {
+    const importers = allFiles.filter((path) =>
+      /from ["'][^"']*auth\/admin["']/.test(readFileSync(path, "utf8")),
+    );
+    expect(importers).toEqual([
+      join("src", "lib", "data", "internal", "privileged", "people-service.ts"),
+    ]);
   });
 
   it("exposes no Supabase settings to browser code through NEXT_PUBLIC variables", () => {

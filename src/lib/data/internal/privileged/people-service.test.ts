@@ -26,7 +26,9 @@ function sourceFiles(directory: string): string[] {
 }
 
 // Never used: input checks fail before any database work.
-const unusedClient = {} as MongoClient;
+const unusedClient = {
+  options: { credentials: { username: "hr-people-admin", source: "unused" } },
+} as unknown as MongoClient;
 const service = createPeopleService({ client: unusedClient, database: "unused" });
 const user = actingUser({ userId: "00000000-0000-4000-8000-000000000001" });
 const someId = "64b7f0c2a1b2c3d4e5f60718";
@@ -79,5 +81,24 @@ describe("the people admin connection", () => {
         MONGODB_DATABASE: "hr",
       }),
     ).toThrow(/TLS/);
+  });
+});
+
+describe("the people admin check (Hunter M4)", () => {
+  it.each([
+    ["another user", { username: "hr-app", source: "unused" }],
+    ["the right user of another database", { username: "hr-people-admin", source: "other" }],
+    ["no credentials", undefined],
+  ])("refuses a client connected as %s, without naming it", (_case, credentials) => {
+    const client = { options: { credentials } } as unknown as MongoClient;
+    expect(() => createPeopleService({ client, database: "unused" })).toThrow(
+      "The people service must connect as the people admin user of its database.",
+    );
+  });
+
+  it("offers no way to grant people.manage", () => {
+    expect(Object.keys(service).sort()).toEqual(
+      ["disable", "enable", "invite", "revokePermission", "setRole", "updatePerson"].sort(),
+    );
   });
 });
