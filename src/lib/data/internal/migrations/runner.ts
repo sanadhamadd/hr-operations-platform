@@ -28,7 +28,11 @@ export type ApplyOptions = {
   lockTimeoutMs?: number;
   lockPollMs?: number;
   owner?: string;
-  /** Test-only: runs before each renewal, so a test can make one fail. */
+};
+
+/** Pause and failure points for tests; only applyMigrationsWithTestHooks accepts them. */
+export type MigrationTestHooks = {
+  /** Runs before each renewal, so a test can make one fail. */
   beforeRenew?: () => Promise<void>;
 };
 
@@ -49,10 +53,32 @@ export type ApplyResult = { applied: number[] };
  * migration that ran while the lease was lost stays unrecorded and is repeated next time (every
  * up() is idempotent). A migration already running cannot be interrupted.
  */
-export async function applyMigrations(
+export function applyMigrations(
   db: Db,
   migrations: readonly Migration[],
   options: ApplyOptions = {},
+): Promise<ApplyResult> {
+  return runMigrations(db, migrations, options, {});
+}
+
+/** The same run with test hooks. It refuses to run outside the test runner. */
+export function applyMigrationsWithTestHooks(
+  db: Db,
+  migrations: readonly Migration[],
+  options: ApplyOptions,
+  hooks: MigrationTestHooks,
+): Promise<ApplyResult> {
+  if (process.env.NODE_ENV !== "test") {
+    throw new Error("Migration test hooks are available only under the test runner.");
+  }
+  return runMigrations(db, migrations, options, hooks);
+}
+
+async function runMigrations(
+  db: Db,
+  migrations: readonly Migration[],
+  options: ApplyOptions,
+  hooks: MigrationTestHooks,
 ): Promise<ApplyResult> {
   assertOrdered(migrations);
   const ttlMs = options.lockTtlMs ?? 10 * 60_000;
@@ -68,7 +94,7 @@ export async function applyMigrations(
     timeoutMs: options.lockTimeoutMs ?? 60_000,
     pollMs: options.lockPollMs ?? 250,
   });
-  const lease = new Lease(db, owner, ttlMs, renewMs, options.beforeRenew);
+  const lease = new Lease(db, owner, ttlMs, renewMs, hooks.beforeRenew);
 
   try {
     const records = db.collection<MigrationRecord>(collections.schemaMigrations);
@@ -82,6 +108,8 @@ export async function applyMigrations(
       if (recordedIds.has(migration.id)) continue;
 
       await lease.renew();
+      // A lease lost while up() runs cannot stop it: the loss is only noticed afterwards, before
+      // anything is recorded. So every migration must be idempotent, and short against the lease.
       try {
         await migration.up(db);
       } catch (error) {
@@ -98,7 +126,8 @@ export async function applyMigrations(
     return { applied };
   } finally {
     lease.stop();
-    await releaseLock(db, owner);
+    // A failed release must never hide the run's own outcome; an unreleased lease just expires.
+    await releaseLock(db, owner).catch(() => {});
   }
 }
 
@@ -116,6 +145,13 @@ const heldBy = (owner: string): Document => ({
 const leaseFor = (owner: string, ttlMs: number): Document[] => [
   { $set: { owner, expiresAt: { $add: ["$$NOW", ttlMs] } } },
 ];
+
+// The same settings as the people service's transactions: snapshot reads and majority writes.
+const recordTransaction = {
+  readConcern: { level: "snapshot" },
+  writeConcern: { w: "majority" },
+  readPreference: "primary",
+} as const;
 
 /**
  * Keeps the lease while migrations run. Each renewal is scheduled only after the previous one
@@ -180,7 +216,7 @@ class Lease {
         await db.collection<MigrationRecord>(collections.schemaMigrations).insertOne(record, {
           session,
         });
-      }),
+      }, recordTransaction),
     );
   }
 

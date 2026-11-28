@@ -9,7 +9,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
 import type { Db } from "@/lib/data/internal/connection";
-import { applyMigrations, type Migration } from "@/lib/data/internal/migrations";
+import {
+  applyMigrations,
+  applyMigrationsWithTestHooks,
+  type Migration,
+} from "@/lib/data/internal/migrations";
 
 import { createTestDatabase, type TestDatabase } from "./support";
 
@@ -45,6 +49,19 @@ const recordedIds = async (root: Db) =>
     (record) => record._id as unknown as number,
   );
 const lockOf = (root: Db) => root.collection(collections.schemaMigrationLocks).findOne({});
+
+describe("migration test hooks", () => {
+  it("are refused outside the test runner", async () => {
+    const { admin } = await freshDatabase("hooks_refused");
+    const previous = process.env.NODE_ENV;
+    try {
+      (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+      expect(() => applyMigrationsWithTestHooks(admin, [], {}, {})).toThrow(/test runner/);
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = previous;
+    }
+  });
+});
 
 describe("the migration lock lease", () => {
   it("is renewed past several leases, and holds off a second runner meanwhile", async () => {
@@ -84,14 +101,18 @@ describe("the migration lock lease", () => {
     let renewals = 0;
 
     await expect(
-      applyMigrations(admin, [migration(1, calls, () => sleep(400)), migration(2, calls)], {
-        ...timing,
-        beforeRenew: async () => {
-          renewals += 1;
-          // The renewal before migration 1 succeeds; the first one while it runs fails.
-          if (renewals > 1) throw new Error("injected renewal failure");
+      applyMigrationsWithTestHooks(
+        admin,
+        [migration(1, calls, () => sleep(400)), migration(2, calls)],
+        timing,
+        {
+          beforeRenew: async () => {
+            renewals += 1;
+            // The renewal before migration 1 succeeds; the first one while it runs fails.
+            if (renewals > 1) throw new Error("injected renewal failure");
+          },
         },
-      }),
+      ),
     ).rejects.toThrow(/Lost the migration lock \(a renewal failed\)/);
 
     expect(calls).toEqual([1]);

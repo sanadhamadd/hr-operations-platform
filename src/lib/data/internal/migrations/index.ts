@@ -10,7 +10,13 @@ import { peopleAndOrganisationMigration } from "./0002-people-and-organisation";
 import { membershipsAuditAndGuardsMigration } from "./0003-memberships-audit-and-guards";
 import type { Migration } from "./types";
 
-export { applyMigrations, type ApplyOptions, type ApplyResult } from "./runner";
+export {
+  applyMigrations,
+  applyMigrationsWithTestHooks,
+  type ApplyOptions,
+  type ApplyResult,
+  type MigrationTestHooks,
+} from "./runner";
 export { ensureCollection, ensureIndexes } from "./helpers";
 export { MigrationError, type Migration } from "./types";
 
