@@ -192,7 +192,7 @@ npm run supabase:start     # requires Docker
 npm run db:migrate
 cp .env.example .env.local # then fill in the keys shown by `npm run supabase:status`
 npm run auth:provision -- create jordan.lee@example.com employee
-npm run auth:provision -- create sam.rivera@example.com hr_admin
+npm run auth:provision -- create sam.rivera@example.com hr
 npm run dev
 ```
 
@@ -202,9 +202,9 @@ password for the local account.
 ### Provisioning accounts
 
 ```bash
-npm run auth:provision -- invite <email> <employee|hr_admin>  # sends an invitation email
-npm run auth:provision -- create <email> <employee|hr_admin>  # creates an account with a generated password
-npm run auth:provision -- grant <email> <employee|hr_admin>   # sets the role and re-enables the account
+npm run auth:provision -- invite <email> <employee|hr>  # sends an invitation email
+npm run auth:provision -- create <email> <employee|hr>  # creates an account with a generated password
+npm run auth:provision -- grant <email> <employee|hr>   # sets the role and re-enables the account
 npm run auth:provision -- disable <email>                     # disables the membership and blocks sign-in
 ```
 

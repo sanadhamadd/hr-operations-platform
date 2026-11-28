@@ -5,7 +5,7 @@
  * See AI_POLICY.md.
  */
 
-export type MemberRole = "employee" | "hr_admin";
+export type MemberRole = "employee" | "manager" | "hr";
 export type MembershipStatus = "active" | "disabled";
 
 export type Membership = {
@@ -38,7 +38,7 @@ export function decideAccess(viewer: Viewer | null, area: AccessArea): AccessDec
   if (!viewer) return "unauthenticated";
   if (!viewer.membership) return "no-membership";
   if (viewer.membership.status !== "active") return "disabled";
-  if (area === "hr" && viewer.membership.role !== "hr_admin") return "forbidden";
+  if (area === "hr" && viewer.membership.role !== "hr") return "forbidden";
   return "allow";
 }
 
@@ -49,11 +49,11 @@ export function decideAccess(viewer: Viewer | null, area: AccessArea): AccessDec
 export function parseMembership(rows: unknown): Membership | null {
   if (!Array.isArray(rows) || rows.length !== 1) return null;
 
-  const { role, status } = rows[0] as Record<string, unknown>;
-  if (
-    (role !== "employee" && role !== "hr_admin") ||
-    (status !== "active" && status !== "disabled")
-  ) {
+  const { role: storedRole, status } = rows[0] as Record<string, unknown>;
+  // PostgreSQL still stores the HR role as "hr_admin" until its membership table is retired; the
+  // application uses MongoDB's role names everywhere else.
+  const role = storedRole === "hr_admin" ? "hr" : storedRole;
+  if ((role !== "employee" && role !== "hr") || (status !== "active" && status !== "disabled")) {
     return null;
   }
 
@@ -61,7 +61,7 @@ export function parseMembership(rows: unknown): Membership | null {
 }
 
 export function homePathFor(role: MemberRole): string {
-  return role === "hr_admin" ? "/admin/inbox" : "/chat";
+  return role === "hr" ? "/admin/inbox" : "/chat";
 }
 
 /** Paths that require a session. Pages and API routes also check access themselves. */

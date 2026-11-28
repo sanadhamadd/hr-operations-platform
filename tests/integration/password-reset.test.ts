@@ -378,7 +378,7 @@ describe("completing a password reset", () => {
   });
 
   it("ends every session of the account, so an old HR session is refused", async () => {
-    const hr = await createTestUser("hr_admin", "reset-hr");
+    const hr = await createTestUser("hr", "reset-hr");
     const elsewhere = await signedInBrowser(hr);
     expect((await elsewhere.get("/api/admin/access")).status).toBe(200);
 
@@ -396,7 +396,7 @@ describe("completing a password reset", () => {
   it("ends every session however much later the password is saved", async () => {
     // No reset link at all: an ordinary session changes the password, with nothing that marks it
     // as a reset and nothing that could have expired in between.
-    const hr = await createTestUser("hr_admin", "reset-later");
+    const hr = await createTestUser("hr", "reset-later");
     const elsewhere = await signedInBrowser(hr);
     const changing = await signedInBrowser(hr);
 
