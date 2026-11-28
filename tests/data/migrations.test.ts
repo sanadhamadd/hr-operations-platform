@@ -1,0 +1,290 @@
+import { afterEach, describe, expect, it } from "vitest";
+
+import { collections } from "@/lib/data/internal/collections";
+import type { Db, Document } from "@/lib/data/internal/connection";
+import {
+  applyMigrations,
+  ensureCollection,
+  migrations,
+  type Migration,
+} from "@/lib/data/internal/migrations";
+
+import { createTestDatabase, testDatabaseName, type TestDatabase } from "./support";
+
+const opened: TestDatabase[] = [];
+
+async function freshDatabase(tag: string, withMigrations?: readonly Migration[]) {
+  const db = await createTestDatabase(import.meta.url, { tag, migrations: withMigrations ?? [] });
+  opened.push(db);
+  return db;
+}
+
+afterEach(async () => {
+  await Promise.all(opened.splice(0).map((db) => db.drop()));
+});
+
+/** A migration that only records that it ran, optionally failing or waiting first. */
+function tracked(
+  id: number,
+  calls: number[],
+  options: { name?: string; fail?: boolean; delayMs?: number } = {},
+): Migration {
+  return {
+    id,
+    name: options.name ?? `migration ${id}`,
+    async up() {
+      if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+      calls.push(id);
+      if (options.fail) throw new Error(`migration ${id} broke`);
+    },
+  };
+}
+
+async function recordedIds(db: Db): Promise<number[]> {
+  const records = await db
+    .collection(collections.schemaMigrations)
+    .find({}, { sort: { _id: 1 } })
+    .toArray();
+  return records.map((record) => record._id as unknown as number);
+}
+
+async function schemaSnapshot(db: Db) {
+  const [info] = await db.listCollections({ name: collections.exampleItems }).toArray();
+  const indexes = await db.collection(collections.exampleItems).indexes();
+  return { options: (info as { options?: Document }).options, indexes };
+}
+
+describe("test database names", () => {
+  it("stay within MongoDB's 64-character limit and use only safe characters", () => {
+    const name = testDatabaseName(
+      "/tmp/a very long test file name with spaces and ünïcode.test.ts",
+      "and a long tag",
+      "0123abcd",
+    );
+    expect(name.length).toBeLessThanOrEqual(54);
+    expect(name).toMatch(/^test_[a-z0-9_]+_0123abcd$/);
+  });
+});
+
+describe("the project's migrations", () => {
+  it("create the example collection with its validator and indexes, and record it", async () => {
+    const db = await freshDatabase("first_run", migrations);
+    const { options, indexes } = await schemaSnapshot(db.admin);
+
+    expect(options).toMatchObject({
+      validationLevel: "strict",
+      validationAction: "error",
+      validator: { $jsonSchema: { required: ["_id", "title", "status", "createdAt"] } },
+    });
+    expect(indexes.map((index) => index.name).sort()).toEqual([
+      "_id_",
+      "status_createdAt",
+      "title_unique",
+    ]);
+    expect(indexes.find((index) => index.name === "title_unique")?.unique).toBe(true);
+    expect(await recordedIds(db.admin)).toEqual(migrations.map((migration) => migration.id));
+  });
+
+  it("are idempotent: a second run applies nothing and re-running up changes nothing", async () => {
+    const db = await freshDatabase("idempotent", migrations);
+    const before = await schemaSnapshot(db.admin);
+
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [] });
+    for (const migration of migrations) await migration.up(db.admin);
+
+    expect(await schemaSnapshot(db.admin)).toEqual(before);
+    expect(await recordedIds(db.admin)).toEqual(migrations.map((migration) => migration.id));
+  });
+});
+
+describe("the migration runner", () => {
+  it("applies pending migrations in order and records each one", async () => {
+    const db = await freshDatabase("in_order");
+    const calls: number[] = [];
+
+    await expect(
+      applyMigrations(db.admin, [tracked(1, calls), tracked(2, calls), tracked(5, calls)]),
+    ).resolves.toEqual({ applied: [1, 2, 5] });
+    expect(calls).toEqual([1, 2, 5]);
+    expect(await recordedIds(db.admin)).toEqual([1, 2, 5]);
+  });
+
+  it.each([
+    ["out of order", [2, 1]],
+    ["duplicated", [1, 1]],
+    ["not positive integers", [0]],
+  ])("refuses ids that are %s before running anything", async (_case, ids) => {
+    const db = await freshDatabase("bad_ids");
+    const calls: number[] = [];
+
+    await expect(
+      applyMigrations(
+        db.admin,
+        ids.map((id) => tracked(id, calls)),
+      ),
+    ).rejects.toThrow(/strictly increasing/);
+    expect(calls).toEqual([]);
+  });
+
+  it("stops at the first failure, records nothing for it, and retries from there", async () => {
+    const db = await freshDatabase("failure");
+    const calls: number[] = [];
+
+    await expect(
+      applyMigrations(db.admin, [
+        tracked(1, calls),
+        tracked(2, calls, { fail: true }),
+        tracked(3, calls),
+      ]),
+    ).rejects.toThrow(/Migration 2 \(migration 2\) failed/);
+    expect(calls).toEqual([1, 2]);
+    expect(await recordedIds(db.admin)).toEqual([1]);
+
+    await expect(
+      applyMigrations(db.admin, [tracked(1, calls), tracked(2, calls), tracked(3, calls)]),
+    ).resolves.toEqual({ applied: [2, 3] });
+    expect(await recordedIds(db.admin)).toEqual([1, 2, 3]);
+  });
+
+  it("refuses a database that records a migration the code does not have", async () => {
+    const db = await freshDatabase("unknown_id");
+    const calls: number[] = [];
+    await db.admin
+      .collection(collections.schemaMigrations)
+      .insertOne({ _id: 99 as never, name: "from newer code", appliedAt: new Date() });
+
+    await expect(applyMigrations(db.admin, [tracked(1, calls)])).rejects.toThrow(
+      /records migration 99 .*which this code does not have/,
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a recorded migration whose name changed", async () => {
+    const db = await freshDatabase("renamed");
+    const calls: number[] = [];
+    await applyMigrations(db.admin, [tracked(1, calls, { name: "original name" })]);
+
+    await expect(
+      applyMigrations(db.admin, [tracked(1, calls, { name: "edited name" }), tracked(2, calls)]),
+    ).rejects.toThrow(/must not be renamed or edited/);
+    expect(calls).toEqual([1]);
+  });
+
+  it("serialises concurrent runners so each migration runs exactly once", async () => {
+    const db = await freshDatabase("concurrent");
+    const calls: number[] = [];
+    const list = [tracked(1, calls, { delayMs: 100 }), tracked(2, calls, { delayMs: 100 })];
+    const second = db.connectAdmin().db(db.name);
+
+    const results = await Promise.all([
+      applyMigrations(db.admin, list, { lockPollMs: 20 }),
+      applyMigrations(second, list, { lockPollMs: 20 }),
+    ]);
+
+    expect(calls).toEqual([1, 2]);
+    expect(results.map((result) => result.applied).sort()).toEqual([[], [1, 2]]);
+    expect(await recordedIds(db.admin)).toEqual([1, 2]);
+  });
+
+  it("waits for a held lock and gives up after its timeout without running anything", async () => {
+    const db = await freshDatabase("held_lock");
+    const calls: number[] = [];
+    const locks = db.admin.collection(collections.schemaMigrationLocks);
+    await locks.insertOne({
+      _id: "migrations" as never,
+      owner: "another runner",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    await expect(
+      applyMigrations(db.admin, [tracked(1, calls)], { lockTimeoutMs: 300, lockPollMs: 50 }),
+    ).rejects.toThrow(/holds the lock/);
+    expect(calls).toEqual([]);
+    expect(await locks.findOne({})).toMatchObject({ owner: "another runner" });
+  });
+
+  it("takes over an expired lock left by a crashed runner and releases it afterwards", async () => {
+    const db = await freshDatabase("stale_lock");
+    const calls: number[] = [];
+    const locks = db.admin.collection(collections.schemaMigrationLocks);
+    await locks.insertOne({
+      _id: "migrations" as never,
+      owner: "crashed runner",
+      expiresAt: new Date(Date.now() - 1_000),
+    });
+
+    await expect(applyMigrations(db.admin, [tracked(1, calls)])).resolves.toEqual({
+      applied: [1],
+    });
+    expect(await locks.countDocuments()).toBe(0);
+  });
+
+  it("never releases a lock that another runner has since taken over", async () => {
+    const db = await freshDatabase("lock_owner");
+    const locks = db.admin.collection(collections.schemaMigrationLocks);
+    const takenOver: Migration = {
+      id: 1,
+      name: "lock taken over while running",
+      async up() {
+        await locks.updateOne({ _id: "migrations" as never }, { $set: { owner: "successor" } });
+      },
+    };
+
+    await applyMigrations(db.admin, [takenOver]);
+    expect(await locks.findOne({})).toMatchObject({ owner: "successor" });
+  });
+});
+
+describe("tightening a validator", () => {
+  const loose = { bsonType: "object" };
+  const strict = {
+    bsonType: "object",
+    required: ["_id", "title"],
+    properties: { _id: { bsonType: "objectId" }, title: { bsonType: "string" } },
+  };
+
+  it("fails when existing documents violate it, and restores the previous validator", async () => {
+    const db = await freshDatabase("tighten");
+    const list: Migration[] = [
+      {
+        id: 1,
+        name: "loose",
+        up: (target) => ensureCollection(target, collections.exampleItems, loose),
+      },
+    ];
+    await applyMigrations(db.admin, list);
+    await db.root.collection(collections.exampleItems).insertOne({ title: 42 });
+
+    await expect(
+      applyMigrations(db.admin, [
+        ...list,
+        {
+          id: 2,
+          name: "strict",
+          up: (target) => ensureCollection(target, collections.exampleItems, strict),
+        },
+      ]),
+    ).rejects.toThrow(/Migration 2 \(strict\) failed/);
+
+    const [info] = await db.admin.listCollections({ name: collections.exampleItems }).toArray();
+    expect((info as { options: Document }).options.validator).toEqual({ $jsonSchema: loose });
+    expect(await recordedIds(db.admin)).toEqual([1]);
+  });
+
+  it("applies when every existing document satisfies it", async () => {
+    const db = await freshDatabase("tighten_ok");
+    await applyMigrations(db.admin, [
+      { id: 1, name: "loose", up: (t) => ensureCollection(t, collections.exampleItems, loose) },
+    ]);
+    await db.root.collection(collections.exampleItems).insertOne({ title: "fine" });
+
+    await applyMigrations(db.admin, [
+      { id: 1, name: "loose", up: (t) => ensureCollection(t, collections.exampleItems, loose) },
+      { id: 2, name: "strict", up: (t) => ensureCollection(t, collections.exampleItems, strict) },
+    ]);
+
+    await expect(
+      db.root.collection(collections.exampleItems).insertOne({ title: 7 }),
+    ).rejects.toMatchObject({ code: 121 });
+  });
+});

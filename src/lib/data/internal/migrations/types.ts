@@ -1,0 +1,19 @@
+import type { Db } from "mongodb";
+
+/**
+ * A schema migration. `up` must be idempotent: the runner records a migration only after `up`
+ * succeeds, so a crash in between runs it again. Merged migrations are never edited; a change is
+ * a new migration with a higher id.
+ */
+export type Migration = {
+  id: number;
+  name: string;
+  up(db: Db): Promise<void>;
+};
+
+export class MigrationError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "MigrationError";
+  }
+}

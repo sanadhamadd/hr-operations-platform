@@ -1,0 +1,47 @@
+import { isValidDatabaseName } from "./config";
+import { createMongoClient, createUserClient } from "./connection";
+import { applyMigrations, migrations as allMigrations, type Migration } from "./migrations";
+import { adminRole, appRole, ensureRoles, ensureUsers, roleSpecs } from "./security/roles";
+
+export const userNames = { app: "hr-app", admin: "hr-admin" } as const;
+
+export type SetupOptions = {
+  /** A connection string with credentials allowed to manage users and roles. Used only here. */
+  rootUrl: string;
+  database: string;
+  appPassword: string;
+  adminPassword: string;
+  migrations?: readonly Migration[];
+};
+
+/**
+ * Prepares a database: creates or updates the custom roles and their users, then applies the
+ * migrations connected as the migration user, so migrations run with no more than its role grants.
+ */
+export async function setUpDatabase(options: SetupOptions): Promise<{ applied: number[] }> {
+  if (!isValidDatabaseName(options.database)) {
+    throw new Error(`Invalid database name: ${options.database}`);
+  }
+
+  const root = createMongoClient(options.rootUrl);
+  try {
+    const db = root.db(options.database);
+    await ensureRoles(db, roleSpecs);
+    await ensureUsers(db, [
+      { name: userNames.app, role: appRole.name, password: options.appPassword },
+      { name: userNames.admin, role: adminRole.name, password: options.adminPassword },
+    ]);
+  } finally {
+    await root.close();
+  }
+
+  const admin = createUserClient(options.rootUrl, options.database, {
+    username: userNames.admin,
+    password: options.adminPassword,
+  });
+  try {
+    return await applyMigrations(admin.db(options.database), options.migrations ?? allMigrations);
+  } finally {
+    await admin.close();
+  }
+}
