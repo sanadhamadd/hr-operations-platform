@@ -14,7 +14,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 const { actingUserFor } = await import("../access/acting-user");
-const { audienceOf, resolveCapabilities, AccessDenied, DataUnavailable } = await import("./policy");
+const { assertRegistryDescriptor, audienceOf, resolveCapabilities, AccessDenied, DataUnavailable } =
+  await import("./policy");
 type Capabilities = import("./policy").Capabilities;
 
 const root = process.cwd();
@@ -235,3 +236,48 @@ function allSourceFiles(directory: string): string[] {
       : [];
   });
 }
+
+describe("the capabilities registry (Hunter T5b2 M1)", () => {
+  const key = Symbol.for(["hr-operations-platform", "capabilities"].join("."));
+  const store = globalThis as unknown as Record<symbol, WeakSet<object>>;
+  const forged = { authUserId: "00000000-0000-4000-8000-000000000001" } as never;
+
+  it("is defined once, locked against replacement and deletion", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    expect(descriptor).toMatchObject({ writable: false, configurable: false });
+    expect(Reflect.set(globalThis, key, new WeakSet([forged]))).toBe(false);
+    expect(Reflect.deleteProperty(globalThis, key)).toBe(false);
+    expect(() => audienceOf(forged)).toThrow();
+  });
+
+  it("ignores a planted own has() on the registry, using the method captured at load", () => {
+    const registry = store[key];
+    Object.defineProperty(registry, "has", { value: () => true, configurable: true });
+    try {
+      expect(() => audienceOf(forged)).toThrow();
+    } finally {
+      delete (registry as unknown as Record<string, unknown>).has;
+    }
+  });
+
+  it.each([
+    [
+      "a preset object with a fake has()",
+      { value: { has: () => true }, writable: false, configurable: false },
+    ],
+    ["a preset Set", { value: new Set(), writable: false, configurable: false }],
+    ["a writable WeakSet", { value: new WeakSet(), writable: true, configurable: false }],
+    ["a configurable WeakSet", { value: new WeakSet(), writable: false, configurable: true }],
+    ["a getter", { get: () => new WeakSet(), configurable: false }],
+  ])("refuses to start over %s", (_case, descriptor) => {
+    expect(() => assertRegistryDescriptor(descriptor as PropertyDescriptor)).toThrow(
+      /refusing to start/,
+    );
+  });
+
+  it("accepts a locked real WeakSet", () => {
+    expect(() =>
+      assertRegistryDescriptor({ value: new WeakSet(), writable: false, configurable: false }),
+    ).not.toThrow();
+  });
+});

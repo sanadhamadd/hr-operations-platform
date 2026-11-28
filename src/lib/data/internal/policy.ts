@@ -60,13 +60,53 @@ export class DataUnavailable extends Error {
 // One registry per process, not per module copy: Next.js can bundle this module separately into
 // route handlers and server components, and capabilities resolved by one copy must pass the
 // other's check (Hunter T5a L4). The WeakSet holds nothing alive.
+//
+// This guards against accidental misuse, not hostile code running in the same process: such code
+// could still add to the registry through WeakSet.prototype.add. What it prevents is a
+// replacement or a look-alike registry: the global property is defined once, non-writable and
+// non-configurable, only a real WeakSet is accepted, and the WeakSet methods are captured at load,
+// so an own `has` or `add` on the registry, or a later change to WeakSet.prototype, is never used.
+const weakSetHas = WeakSet.prototype.has;
+const weakSetAdd = WeakSet.prototype.add;
 const registryKey = Symbol.for("hr-operations-platform.capabilities");
-const issued: WeakSet<object> = ((globalThis as Record<symbol, unknown>)[registryKey] ??=
-  new WeakSet<object>()) as WeakSet<object>;
+
+/**
+ * Throws unless an existing registry property is locked and holds a real WeakSet. Exported for its
+ * tests only; it never returns the registry.
+ */
+export function assertRegistryDescriptor(descriptor: PropertyDescriptor): void {
+  if (descriptor.writable || descriptor.configurable || "get" in descriptor) {
+    throw new Error("The capabilities registry is not locked; refusing to start.");
+  }
+  try {
+    // The captured method checks the WeakSet brand and throws on anything else.
+    weakSetHas.call(descriptor.value, {});
+  } catch {
+    throw new Error("The capabilities registry is not a WeakSet; refusing to start.");
+  }
+}
+
+function openRegistry(): WeakSet<object> {
+  const existing = Object.getOwnPropertyDescriptor(globalThis, registryKey);
+  if (existing) {
+    assertRegistryDescriptor(existing);
+    return existing.value as WeakSet<object>;
+  }
+  const created = new WeakSet<object>();
+  Object.defineProperty(globalThis, registryKey, {
+    value: created,
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
+  return created;
+}
+
+const issued = openRegistry();
 
 /** Throws unless `caps` came from resolveCapabilities, whatever its static type claims. */
 export function assertCapabilities(caps: Capabilities): void {
-  if (typeof caps !== "object" || caps === null || !issued.has(caps)) {
+  if (typeof caps !== "object" || caps === null || !weakSetHas.call(issued, caps)) {
     throw new TypeError("Resolved capabilities are required.");
   }
 }
@@ -157,7 +197,7 @@ export async function resolveCapabilities(authUserId: string): Promise<Capabilit
       return reports;
     },
   } as Omit<Capabilities, typeof capabilitiesBrand>) as Capabilities;
-  issued.add(caps);
+  weakSetAdd.call(issued, caps);
   return caps;
 }
 
