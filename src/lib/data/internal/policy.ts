@@ -11,7 +11,6 @@ import type { ObjectId } from "mongodb";
 
 import { getDatabase } from "./client";
 import { collections } from "./collections";
-import { actingUser, type ActingUser } from "./privileged/people-service";
 
 /*
  * What a signed-in user may do, worked out on the server from their own records. The session
@@ -161,13 +160,4 @@ export async function resolveCapabilities(authUserId: string): Promise<Capabilit
 export function audienceOf(caps: Capabilities): { departmentId: string; locationId: string } {
   assertCapabilities(caps);
   return { departmentId: caps.departmentId, locationId: caps.locationId };
-}
-
-/**
- * The acting user for the privileged people service, built only from resolved capabilities. This
- * is the one place that calls actingUser(); a scan in policy.test.ts keeps it that way.
- */
-export function actingUserFor(caps: Capabilities): ActingUser {
-  assertCapabilities(caps);
-  return actingUser({ userId: caps.authUserId });
 }
