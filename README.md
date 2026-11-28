@@ -11,9 +11,7 @@ forms, request tracking, human review, knowledge management and workflow automat
 HR staff in control of what employees are told.
 
 **Status: under active development.** The current implementation provides the application
-foundation: <!-- profile-status:start -->employee and HR administration portal shells,
-invitation-only sign-in, role-based access control enforced on the server and in PostgreSQL, and
-automated unit, database and integration tests with CI<!-- profile-status:end -->. Every portal page is still a clearly labelled placeholder. The HR assistant, forms,
+foundation: <!-- profile-status:start -->invitation-only sign-in and role-based access, with automated tests in CI<!-- profile-status:end -->. Every portal page is still a clearly labelled placeholder. The HR assistant, forms,
 approvals, request tracking, analytics and hosted deployment are planned and not implemented yet.
 
 All demonstration content refers to Larkspur Works, a fictional organization, and uses synthetic
