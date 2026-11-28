@@ -14,12 +14,30 @@ const errorMessages: Record<string, string> = {
   rejected: "That password could not be used. Choose a different one.",
 };
 
+const signOutFailed =
+  "Your new password is saved, but your other sessions could not be signed out. Sign them out now before continuing.";
+
 export default async function SetPasswordPage({ searchParams }: PageProps<"/auth/set-password">) {
   const viewer = await getViewer();
   if (!viewer) redirect(loginPath);
 
   const { error } = await searchParams;
   const message = typeof error === "string" ? errorMessages[error] : undefined;
+
+  if (error === "signout") {
+    return (
+      <AuthPage title="Sign out every session" intro={`Signed in as ${viewer.email}.`}>
+        <p className={styles.error} role="alert">
+          {signOutFailed}
+        </p>
+        <form className={styles.form} action="/auth/sign-out-everywhere" method="post">
+          <button className={styles.button} type="submit">
+            Sign out every session
+          </button>
+        </form>
+      </AuthPage>
+    );
+  }
 
   return (
     <AuthPage title="Choose a password" intro={`Signed in as ${viewer.email}.`}>

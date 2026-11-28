@@ -195,8 +195,9 @@ password_requirements = ""
 
 [auth.rate_limit]
 # Number of emails that can be sent per hour. Requires auth.email.smtp to be enabled.
-# Pinned so the integration suite behaves the same everywhere; password reset requests are limited
-# by the application itself (src/app/auth/request-reset/rate-limit.ts), which the tests exercise.
+# Local only: raised from 2 so the integration suite never hits it. A hosted project keeps the
+# provider's own, lower limit; password reset requests are limited by the application itself
+# (src/app/auth/request-reset/rate-limit.ts), which the tests exercise.
 email_sent = 30
 # Number of SMS messages that can be sent per hour. Requires auth.sms to be enabled.
 sms_sent = 30
@@ -227,7 +228,7 @@ double_confirm_changes = true
 # If enabled, users need to confirm their email address before signing in.
 enable_confirmations = false
 # If enabled, users will need to reauthenticate or have logged in recently to change their password.
-secure_password_change = false
+secure_password_change = true
 # Controls the minimum amount of time that must pass before sending another signup confirmation or password reset email.
 max_frequency = "1s"
 # Number of characters used in the email OTP.
@@ -256,11 +257,12 @@ content_path = "./supabase/templates/invite.html"
 subject = "Reset your password"
 content_path = "./supabase/templates/recovery.html"
 
-# Uncomment to customize notification email template
-# [auth.email.notification.password_changed]
-# enabled = true
-# subject = "Your password has been changed"
-# content_path = "./supabase/templates/password_changed_notification.html"
+# Tells the account owner whenever the password changes, so a reset made by someone else with
+# access to the mailbox is not silent. The hosted project needs the same setting.
+[auth.email.notification.password_changed]
+enabled = true
+subject = "Your password has been changed"
+content_path = "./supabase/templates/password-changed.html"
 
 [auth.sms]
 # Allow/disallow new user signups via SMS to your project.

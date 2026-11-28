@@ -1,34 +1,30 @@
-import type { NextRequest } from "next/server";
+import { after, type NextRequest } from "next/server";
 
 import { forbiddenRequest, seeOther } from "@/lib/auth/http";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
-import { createClient } from "@/lib/supabase/server";
 
 import { allowResetRequest, clientKey } from "./rate-limit";
+import { sendResetEmail } from "./send";
 
 /**
- * Every outcome takes at least this long, so the response time does not reveal whether an
- * account exists, is disabled, or was rate limited.
+ * Every response is sent this long after the request arrived, whatever happens to the email, so
+ * the response time does not reveal whether an account exists, is disabled or was rate limited.
  */
-const minimumResponseMs = 1_000;
+export const responseDelayMs = 1_000;
 
 const sent = "/auth/forgot-password?sent=1";
-
-async function padTo(startedAt: number): Promise<void> {
-  const elapsed = Date.now() - startedAt;
-  if (elapsed > minimumResponseMs) {
-    console.warn(`Password reset request took ${elapsed} ms, above the padded minimum.`);
-    return;
-  }
-  await new Promise((resolve) => setTimeout(resolve, minimumResponseMs - elapsed));
-}
 
 /**
  * Starts a password reset. The response is the same for every address: known, unknown, disabled,
  * rate limited or failing at the Auth server.
+ *
+ * The email is requested in the background and is never awaited by the response, so a slow mail
+ * path cannot make existing addresses answer later. `after` keeps the work alive past the
+ * response. Hosted, the platform must let `after` work finish (on serverless hosts it extends the
+ * invocation); a host that freezes the process after responding would drop slow sends.
  */
 export async function POST(request: NextRequest) {
-  const startedAt = Date.now();
+  const respondAt = Date.now() + responseDelayMs;
   if (!isSameOriginRequest(request)) {
     return forbiddenRequest();
   }
@@ -40,14 +36,10 @@ export async function POST(request: NextRequest) {
   if (!email) return seeOther("/auth/forgot-password?error=missing");
 
   if (allowResetRequest(email, clientKey(request.headers))) {
-    const supabase = await createClient();
-    const { error } = await supabase.auth.resetPasswordForEmail(email);
-    if (error) {
-      // Logged without the address; the visitor sees the same response as on success.
-      console.warn(`Password reset request failed at the Auth server: ${error.code ?? "unknown"}.`);
-    }
+    const sending = sendResetEmail(email);
+    after(() => sending);
   }
 
-  await padTo(startedAt);
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, respondAt - Date.now())));
   return seeOther(sent);
 }

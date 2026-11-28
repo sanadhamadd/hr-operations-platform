@@ -1,19 +1,17 @@
 import type { NextRequest } from "next/server";
 
-import {
-  accessDeniedPath,
-  decideAccess,
-  homePathFor,
-  loginPath,
-  minimumPasswordLength,
-  parseMembership,
-} from "@/lib/auth/access";
+import { loginPath, minimumPasswordLength } from "@/lib/auth/access";
 import { forbiddenRequest, seeOther } from "@/lib/auth/http";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { createClient } from "@/lib/supabase/server";
 
-import { clearRecoveryMarker, hasRecoveryMarker } from "../recovery-marker";
+import { signOutEverywhere } from "../sign-out-everywhere/sign-out";
 
+/**
+ * Saves a new password for the signed-in user, from an invitation, a reset link or an ordinary
+ * session alike. Every successful change then ends every session of the account, this one
+ * included, so a session someone else holds does not survive it, and the user signs in again.
+ */
 export async function POST(request: NextRequest) {
   if (!isSameOriginRequest(request)) {
     return forbiddenRequest();
@@ -39,21 +37,5 @@ export async function POST(request: NextRequest) {
   const { error } = await supabase.auth.updateUser({ password });
   if (error) return retry("rejected");
 
-  if (hasRecoveryMarker(request)) {
-    // A reset may follow a compromise, so it ends every session of the account, this one included.
-    await supabase.auth.signOut({ scope: "global" });
-    return clearRecoveryMarker(seeOther(`${loginPath}?notice=password-reset`));
-  }
-
-  const { data } = await supabase.rpc("current_membership");
-  const membership = parseMembership(data);
-  if (
-    decideAccess({ userId: user.id, email: user.email ?? "", membership }, "employee") !==
-      "allow" ||
-    !membership
-  ) {
-    return seeOther(accessDeniedPath);
-  }
-
-  return seeOther(homePathFor(membership.role));
+  return signOutEverywhere(supabase);
 }

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { disableMember } from "@/lib/auth/provisioning";
+import { disableMember, inviteMember } from "@/lib/auth/provisioning";
 
 import {
   admin,
@@ -76,6 +76,30 @@ async function resetLinkFor(address: string): Promise<string> {
   return `${url.pathname}${url.search}`;
 }
 
+/** Subjects of every email sent to `address`, newest first. */
+async function emailSubjects(address: string): Promise<string[]> {
+  const search = await fetch(
+    `${mailpitUrl}/api/v1/search?query=${encodeURIComponent(`to:"${address}"`)}`,
+  );
+  return ((await search.json()) as { messages: { Subject: string }[] }).messages.map(
+    (message) => message.Subject,
+  );
+}
+
+/**
+ * Follows a reset link the way a person does: the GET lands on the reset page without using the
+ * token, and the page's button POSTs it. Returns the response to that POST.
+ */
+async function openResetLink(browser: Browser, link: string): Promise<HttpResult> {
+  const landing = await browser.get(link);
+  expect(landing.status).toBe(303);
+  const page = new URL(landing.location!, appUrl);
+  expect(page.pathname).toBe("/auth/reset-password");
+  expect([...page.searchParams.keys()]).toEqual(["token_hash"]);
+  expect((await browser.get(`${page.pathname}${page.search}`)).status).toBe(200);
+  return browser.postForm("/auth/confirm", { token_hash: page.searchParams.get("token_hash")! });
+}
+
 /** A recovery link created directly by the Auth server, as the email would carry. */
 async function generatedResetLink(email: string): Promise<string> {
   const { data, error } = await admin.auth.admin.generateLink({ type: "recovery", email });
@@ -91,7 +115,7 @@ async function choosePassword(browser: Browser, user: TestUser): Promise<string>
     confirmPassword: password,
   });
   expect(saved.status).toBe(303);
-  expect(saved.location).toBe("/login?notice=password-reset");
+  expect(saved.location).toBe("/login?notice=password-changed");
   return password;
 }
 
@@ -103,12 +127,17 @@ describe("requesting a password reset", () => {
 
   it("serves the reset pages with this request's script nonce on every script", async () => {
     const user = await createTestUser("employee", "reset-nonce");
+    const link = await generatedResetLink(user.email);
     const recovering = new Browser();
-    await recovering.get(await generatedResetLink(user.email));
+    const landing = await recovering.get(link);
+    const resetPage = await recovering.get(landing.location!);
+    const token = new URL(landing.location!, appUrl).searchParams.get("token_hash")!;
+    await recovering.postForm("/auth/confirm", { token_hash: token });
 
     for (const response of [
       await new Browser().get("/auth/forgot-password"),
       await new Browser().get("/auth/forgot-password?sent=1"),
+      resetPage,
       await recovering.get("/auth/set-password"),
     ]) {
       expect(response.status).toBe(200);
@@ -148,6 +177,9 @@ describe("requesting a password reset", () => {
       expect(visible(response)).toEqual(sentResponse);
       expect(elapsedMs).toBeGreaterThanOrEqual(minimumResponseMs);
     }
+    // The email is sent in the background, so a known address answers no later than the others.
+    const times = results.map(({ elapsedMs }) => elapsedMs);
+    expect(Math.max(...times) - Math.min(...times)).toBeLessThan(250);
     expect(await emailCount(unknown)).toBe(0);
     await resetLinkFor(known.email);
   });
@@ -191,6 +223,29 @@ describe("requesting a password reset", () => {
     await new Promise((resolve) => setTimeout(resolve, 2_500));
     expect(await emailCount(user.email)).toBe(0);
   });
+
+  // Known gap, left to the invitation lifecycle task (T8c), which runs on the privileged path: the
+  // Auth server sends a reset to an invited user who has not accepted yet, and the link activates
+  // the account outside the invitation flow (its expiry and any cancellation). Telling such a user
+  // apart before sending needs the secret-key lookup, which does not belong in a public route.
+  // This test records today's behaviour so the fix shows up as a deliberate change.
+  it("known gap: an invited user who has not accepted can still be sent a working reset", async () => {
+    const email = `it.reset-invited.${randomUUID().slice(0, 8)}@example.com`;
+    const userId = await inviteMember(admin, email, "employee");
+    trackUser(userId);
+    await latestEmailHtml(email);
+
+    const { response } = await requestReset(email, uniqueClient());
+    expect(visible(response)).toEqual(sentResponse);
+
+    await expect
+      .poll(() => emailSubjects(email), { timeout: 15_000 })
+      .toContain("Reset your password");
+    const browser = new Browser();
+    expect((await openResetLink(browser, await resetLinkFor(email))).location).toBe(
+      "/auth/set-password",
+    );
+  });
 });
 
 describe("completing a password reset", () => {
@@ -200,7 +255,7 @@ describe("completing a password reset", () => {
     const link = await resetLinkFor(user.email);
 
     const browser = new Browser();
-    const confirmed = await browser.get(link);
+    const confirmed = await openResetLink(browser, link);
     expect(confirmed.status).toBe(303);
     expect(confirmed.location).toBe("/auth/set-password");
 
@@ -210,16 +265,50 @@ describe("completing a password reset", () => {
 
     const password = await choosePassword(browser, user);
     expect(browser.hasSession()).toBe(false);
-    expect((await new Browser().get("/login?notice=password-reset")).body).toContain(
+    expect((await new Browser().get("/login?notice=password-changed")).body).toContain(
       "every session has been signed out",
     );
 
     expect((await signIn(new Browser(), user)).location).toBe("/login?error=invalid");
     expect((await signIn(new Browser(), { ...user, password })).location).toBe("/chat");
 
-    // The link works only once.
-    const reused = await new Browser().get(link);
-    expect(reused.location).toBe("/login?error=link");
+    // The owner is told that the password changed.
+    await expect
+      .poll(() => emailSubjects(user.email), { timeout: 15_000 })
+      .toContain("Your password has been changed");
+
+    // The token works only once.
+    expect((await openResetLink(new Browser(), link)).location).toBe("/login?error=link");
+  });
+
+  it("does not use up the token when a link checker opens the link", async () => {
+    const user = await createTestUser("employee", "reset-scanner");
+    const link = await generatedResetLink(user.email);
+
+    // A mail scanner opens the link, and the reset page, several times.
+    const scanner = new Browser();
+    for (let visit = 0; visit < 2; visit += 1) {
+      const landing = await scanner.get(link);
+      expect((await scanner.get(landing.location!)).status).toBe(200);
+    }
+    expect(scanner.hasSession()).toBe(false);
+
+    expect((await openResetLink(new Browser(), link)).location).toBe("/auth/set-password");
+  });
+
+  it("refuses a token submitted from another site", async () => {
+    const user = await createTestUser("employee", "reset-cross-site");
+    const link = await generatedResetLink(user.email);
+    const token = new URL(link, appUrl).searchParams.get("token_hash")!;
+
+    const browser = new Browser();
+    const response = await browser.postForm(
+      "/auth/confirm",
+      { token_hash: token },
+      "https://attacker.example",
+    );
+    expect(response.status).toBe(403);
+    expect(browser.hasSession()).toBe(false);
   });
 
   it("always continues to the password form, whatever redirect the link carries", async () => {
@@ -234,7 +323,10 @@ describe("completing a password reset", () => {
     for (const [name, target] of targets) {
       // A token is single use, so each case gets a fresh link.
       const link = await generatedResetLink(user.email);
-      const response = await new Browser().get(`${link}&${name}=${encodeURIComponent(target)}`);
+      const response = await openResetLink(
+        new Browser(),
+        `${link}&${name}=${encodeURIComponent(target)}`,
+      );
       expect(response.status).toBe(303);
       expect(response.location).toBe("/auth/set-password");
     }
@@ -242,8 +334,11 @@ describe("completing a password reset", () => {
 
   it("rejects an invalid reset link", async () => {
     const browser = new Browser();
-    const response = await browser.get("/auth/confirm?token_hash=invalid&type=recovery");
-    expect(response.location).toBe("/login?error=link");
+    expect((await browser.get("/auth/confirm?token_hash=invalid&type=recovery")).location).toBe(
+      "/login?error=link",
+    );
+    const forged = await browser.postForm("/auth/confirm", { token_hash: "ab".repeat(28) });
+    expect(forged.location).toBe("/login?error=link");
     expect(browser.hasSession()).toBe(false);
   });
 
@@ -253,10 +348,26 @@ describe("completing a password reset", () => {
     await disableMember(admin, user.userId);
 
     const browser = new Browser();
-    const response = await browser.get(link);
-    expect(response.location).toBe("/login?error=link");
+    expect((await openResetLink(browser, link)).location).toBe("/login?error=link");
     expect((await browser.get("/auth/set-password")).location).toBe("/login");
     expect((await browser.get("/chat")).status).not.toBe(200);
+  });
+
+  it("keeps an account whose membership is disabled out of the portal after a reset link", async () => {
+    const user = await createTestUser("employee", "reset-membership");
+    const { error } = await admin.rpc("provision_membership", {
+      target_user_id: user.userId,
+      new_role: "employee",
+      new_status: "disabled",
+    });
+    expect(error).toBeNull();
+
+    const browser = new Browser();
+    expect((await openResetLink(browser, await generatedResetLink(user.email))).location).toBe(
+      "/auth/set-password",
+    );
+    expect((await browser.get("/chat")).location).toBe("/access-denied");
+    expect((await browser.get("/api/session")).status).toBe(403);
   });
 
   it("ends every session of the account, so an old HR session is refused", async () => {
@@ -265,7 +376,7 @@ describe("completing a password reset", () => {
     expect((await elsewhere.get("/api/admin/access")).status).toBe(200);
 
     const resetting = new Browser();
-    await resetting.get(await generatedResetLink(hr.email));
+    await openResetLink(resetting, await generatedResetLink(hr.email));
     const password = await choosePassword(resetting, hr);
 
     // The other browser still holds its old access token, which is no longer accepted.
@@ -273,5 +384,18 @@ describe("completing a password reset", () => {
     expect((await elsewhere.get("/admin/inbox")).location).toMatch(/^\/login/);
 
     expect((await signIn(new Browser(), { ...hr, password })).location).toBe("/admin/inbox");
+  });
+
+  it("ends every session however much later the password is saved", async () => {
+    // No reset link at all: an ordinary session changes the password, with nothing that marks it
+    // as a reset and nothing that could have expired in between.
+    const hr = await createTestUser("hr_admin", "reset-later");
+    const elsewhere = await signedInBrowser(hr);
+    const changing = await signedInBrowser(hr);
+
+    await choosePassword(changing, hr);
+
+    expect((await elsewhere.get("/api/admin/access")).status).toBe(401);
+    expect(changing.hasSession()).toBe(false);
   });
 });

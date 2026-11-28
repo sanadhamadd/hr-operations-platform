@@ -26,7 +26,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const next = safeRedirectPath(firstValue(params.next), null);
   const error = errorMessages[firstValue(params.error) ?? ""];
   const signedOut = firstValue(params.signed_out) === "1";
-  const passwordReset = firstValue(params.notice) === "password-reset";
+  const passwordChanged = firstValue(params.notice) === "password-changed";
 
   return (
     <AuthPage title="Sign in" intro="Use the account your HR team created for you.">
@@ -40,7 +40,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           You have signed out.
         </p>
       ) : null}
-      {passwordReset && !error ? (
+      {passwordChanged && !error ? (
         <p className={styles.status} role="status">
           Your password has been changed and every session has been signed out. Sign in with the new
           password.
