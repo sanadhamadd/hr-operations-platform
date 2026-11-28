@@ -11,11 +11,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 // hoisted above the imports.
 vi.mock("server-only", () => ({}));
 
+import { actingUserFor } from "@/lib/data/access/acting-user";
 import { getDatabase } from "@/lib/data/internal/client";
 import {
   AccessDenied,
   DataUnavailable,
-  actingUserFor,
   audienceOf,
   resolveCapabilities,
 } from "@/lib/data/internal/policy";

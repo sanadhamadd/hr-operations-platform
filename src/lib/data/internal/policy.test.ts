@@ -13,8 +13,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // The policy module is server-only; outside Next.js the marker package would throw.
 vi.mock("server-only", () => ({}));
 
-const { actingUserFor, audienceOf, resolveCapabilities, AccessDenied, DataUnavailable } =
-  await import("./policy");
+const { actingUserFor } = await import("../access/acting-user");
+const { audienceOf, resolveCapabilities, AccessDenied, DataUnavailable } = await import("./policy");
 type Capabilities = import("./policy").Capabilities;
 
 const root = process.cwd();
@@ -89,7 +89,7 @@ describe("the acting user for the people service", () => {
   it("is named only where it is defined and in the policy module", () => {
     const naming = applicationFiles().filter((file) => actingUserReferences(read(file)) > 0);
     expect(naming).toEqual([
-      "src/lib/data/internal/policy.ts",
+      "src/lib/data/access/acting-user.ts",
       "src/lib/data/internal/privileged/people-service.ts",
     ]);
     // The definition only: the people service never builds an acting user itself.
@@ -98,14 +98,14 @@ describe("the acting user for the people service", () => {
     );
   });
 
-  it("comes from a module that only the policy module and the access modules load", () => {
+  it("keeps the policy module off the privileged write path (Hunter T5a L5)", () => {
+    const source = withoutComments(read("src/lib/data/internal/policy.ts"));
+    expect(source).not.toMatch(/["'`][^"'`]*privileged\//);
+  });
+
+  it("comes from a module that only the access modules load", () => {
     const loaders = applicationFiles().filter((file) => peopleServiceLoads(read(file)) > 0);
-    expect(
-      loaders.filter(
-        (file) =>
-          file !== "src/lib/data/internal/policy.ts" && !file.startsWith("src/lib/data/access/"),
-      ),
-    ).toEqual([]);
+    expect(loaders.filter((file) => !file.startsWith("src/lib/data/access/"))).toEqual([]);
   });
 });
 
