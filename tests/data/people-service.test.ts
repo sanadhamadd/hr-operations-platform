@@ -248,7 +248,7 @@ describe("references", () => {
   });
 
   it("accepts a current manager, and touches the reporting-lines guard", async () => {
-    const manager = await addPerson();
+    const { person: manager } = await addMember({ role: "manager", permissions: [] });
     const target = await addPerson();
     const guards = root.collection<{ _id: string; version: number }>(collections.orgGuards);
     const before = (await guards.findOne({ _id: "reportingLines" }))!.version;

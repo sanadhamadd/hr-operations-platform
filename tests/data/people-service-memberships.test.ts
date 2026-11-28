@@ -367,6 +367,17 @@ describe("invitations", () => {
     ).toBe(2);
   });
 
+  it("give both audit events of one invitation the same request id", async () => {
+    const person = await addPerson();
+    const { userId } = await service.invite(hr.user, String(person._id), "employee");
+    const events = await root
+      .collection(collections.auditEvents)
+      .find({ $or: [{ "target.id": userId }, { "target.id": person._id }] })
+      .toArray();
+    expect(events).toHaveLength(2);
+    expect(events[0].requestId).toBe(events[1].requestId);
+  });
+
   it("send no email for a refused request", async () => {
     const person = await addPerson();
     const plainHr = await addMember({ permissions: [] });
