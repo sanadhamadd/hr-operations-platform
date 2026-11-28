@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { isValidDatabaseName, readDataConfig } from "./config";
+import {
+  checkedClient,
+  insecureTransportMessage,
+  isValidDatabaseName,
+  readDataConfig,
+} from "./config";
+import { createMongoClient } from "./connection";
 
 const valid = {
   MONGODB_URL: "mongodb://hr-app:secret@127.0.0.1:27018/?directConnection=true&authSource=hr",
@@ -34,5 +40,88 @@ describe("isValidDatabaseName", () => {
     expect(isValidDatabaseName("a".repeat(65))).toBe(false);
     expect(isValidDatabaseName("hr ops")).toBe(false);
     expect(isValidDatabaseName("")).toBe(false);
+  });
+});
+
+describe("transport security", () => {
+  const check =
+    (url: string, options = {}) =>
+    () =>
+      checkedClient(url, options);
+
+  it.each([
+    "mongodb://hr-app:secret@127.0.0.1:27018/?directConnection=true&authSource=hr",
+    "mongodb://localhost:27017/",
+    "mongodb://LOCALHOST/",
+    "mongodb://127.0.0.1,localhost:27019/",
+    "mongodb://hr-app:secret@db.example.com/?tls=true",
+    "mongodb://db.example.com/?ssl=true",
+    "mongodb://db.example.com/?TLS=true",
+    "mongodb+srv://hr-app:secret@cluster.example.com/",
+  ])("allows %s", (url) => {
+    expect(check(url)).not.toThrow();
+  });
+
+  it("allows a remote host when the options turn TLS on", () => {
+    expect(check("mongodb://db.example.com/", { tls: true })).not.toThrow();
+  });
+
+  it.each([
+    "mongodb://db.example.com/",
+    "mongodb://10.0.0.5:27017/",
+    "mongodb://127.0.0.1,db.example.com/",
+    "mongodb://db.example.com/?tls=false",
+    "mongodb+srv://cluster.example.com/?tls=false",
+    "mongodb+srv://cluster.example.com/?TLS=false",
+    "mongodb://db.example.com/?tls=true&TLSINSECURE=true",
+    "mongodb://db.example.com/?tls=true&tlsInsecure=true",
+    "mongodb://db.example.com/?tls=true&tlsAllowInvalidCertificates=true",
+    "mongodb://db.example.com/?tls=true&tlsAllowInvalidHostnames=true",
+    "mongodb+srv://cluster.example.com/?tlsAllowInvalidCertificates=true",
+    "mongodb://localhost.example.com/",
+    "mongodb://127.0.0.1.example.com/",
+    "mongodb://[::1]:27017/",
+    "mongodb://%2Ftmp%2Fmongodb-27017.sock/",
+  ])("refuses %s", (url) => {
+    expect(check(url)).toThrow(insecureTransportMessage);
+  });
+
+  it.each([
+    [{ tls: false }, "mongodb+srv://cluster.example.com/"],
+    [{ tlsInsecure: true }, "mongodb://db.example.com/?tls=true"],
+    [{ tlsAllowInvalidCertificates: true }, "mongodb://db.example.com/?tls=true"],
+    [{ tlsAllowInvalidHostnames: true }, "mongodb://db.example.com/?tls=true"],
+  ])("refuses options %o weakening %s", (options, url) => {
+    expect(check(url, options)).toThrow(insecureTransportMessage);
+  });
+
+  // Whichever error comes back, from this check or from the driver's own parsing, must not repeat
+  // any part of the password or the host.
+  it.each([
+    "mongodb://hr-app:Kx7Secret/Qv9Path?Zw4Query@rd@db.example.com/",
+    "mongodb://hr-app:Kx7Secret%2FQv9Path%3FZw4Query%40@db.example.com/",
+    "mongodb://hr-app:Kx7Secret/Qv9Path?Zw4Query@rd@127.0.0.1/",
+  ])("reports %s without its credentials", (url) => {
+    let message = "";
+    try {
+      checkedClient(url);
+    } catch (error) {
+      message = String((error as Error).message) + String((error as Error).cause ?? "");
+    }
+    expect(message).not.toBe("");
+    for (const fragment of ["Kx7Secret", "Qv9Path", "Zw4Query", "db.example.com", "hr-app"]) {
+      expect(message).not.toContain(fragment);
+    }
+  });
+
+  it("refuses a remote MONGODB_URL without TLS when the configuration is read", () => {
+    expect(() =>
+      readDataConfig({ ...valid, MONGODB_URL: "mongodb://hr-app:secret@db.example.com/" }),
+    ).toThrow(insecureTransportMessage);
+  });
+
+  it("refuses in createMongoClient and accepts the local container URL there", () => {
+    expect(() => createMongoClient("mongodb://db.example.com/")).toThrow(insecureTransportMessage);
+    expect(() => createMongoClient(valid.MONGODB_URL)).not.toThrow();
   });
 });

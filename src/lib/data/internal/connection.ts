@@ -1,4 +1,6 @@
-import { MongoClient, MongoServerError, type MongoClientOptions } from "mongodb";
+import { MongoServerError, type MongoClient, type MongoClientOptions } from "mongodb";
+
+import { checkedClient } from "./config";
 
 export type { Collection, Db, Document, IndexDescription, MongoClient } from "mongodb";
 
@@ -19,9 +21,12 @@ const defaultOptions: MongoClientOptions = {
   serverSelectionTimeoutMS: 10_000,
 };
 
-/** Creates a client. Nothing connects until the first operation. */
+/**
+ * Creates a client. Nothing connects until the first operation; a non-local URL without verified
+ * TLS is refused here, before any query.
+ */
 export function createMongoClient(url: string, options: MongoClientOptions = {}): MongoClient {
-  return new MongoClient(url, { ...defaultOptions, ...options });
+  return checkedClient(url, { ...defaultOptions, ...options });
 }
 
 /**
