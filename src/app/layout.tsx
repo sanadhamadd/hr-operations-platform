@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 
 import { site } from "@/lib/site";
 
@@ -12,7 +13,11 @@ export const metadata: Metadata = {
   description: "Early application foundation for an HR knowledge and operations platform.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  // Every page renders per request, so Next.js can add the request's CSP nonce to its scripts;
+  // a page prerendered at build time would carry no nonce and its scripts would be blocked.
+  await connection();
+
   return (
     <html lang="en">
       <body>{children}</body>
