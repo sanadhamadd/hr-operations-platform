@@ -210,8 +210,10 @@ describe("invitations", () => {
       password,
       confirmPassword: password,
     });
+    // Saving a password ends every session, this one included, so the user signs in again.
     expect(saved.status).toBe(303);
-    expect(saved.location).toBe("/chat");
+    expect(saved.location).toBe("/login?notice=password-changed");
+    expect(browser.hasSession()).toBe(false);
 
     const signedIn = new Browser();
     expect((await signIn(signedIn, { userId, email, password })).location).toBe("/chat");
