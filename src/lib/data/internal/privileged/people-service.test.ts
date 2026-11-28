@@ -1,0 +1,73 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+
+import type { MongoClient } from "mongodb";
+import { describe, expect, it } from "vitest";
+
+import { actingUser, createPeopleService, peopleService } from "./people-service";
+
+const root = process.cwd();
+
+function sourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return sourceFiles(path);
+    return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)
+      ? [relative(root, path).split(sep).join("/")]
+      : [];
+  });
+}
+
+// Never used: input checks fail before any database work.
+const unusedClient = {} as MongoClient;
+const service = createPeopleService({ client: unusedClient, database: "unused" });
+const user = actingUser({ userId: "00000000-0000-4000-8000-000000000001" });
+const someId = { _bsontype: "ObjectId" } as never;
+
+describe("people service input", () => {
+  it.each([
+    ["an unknown field", { workEmail: "someone@example.com" }],
+    ["an attempt to set the actor", { actor: { kind: "cli" } }],
+    ["an attempt to set the version", { version: 7 }],
+    ["an attempt to set the id", { _id: someId }],
+    ["no changes at all", {}],
+    ["a department id that is not an ObjectId", { departmentId: "64b7f0c2a1b2c3d4e5f60718" }],
+    ["a start date that is not a date", { startDate: "2026-01-05" }],
+    ["an unknown employment status", { employmentStatus: "retired" }],
+  ])("refuses %s before touching the database", async (_case, changes) => {
+    await expect(service.updatePerson(user, someId, 1, changes as never)).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+  });
+
+  it("refuses an expected version that is not a positive integer", async () => {
+    await expect(service.updatePerson(user, someId, 0, { jobTitle: "x" })).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+  });
+
+  it("accepts an acting user only from a verified viewer", () => {
+    expect(Object.keys(user)).toEqual(["authUserId"]);
+    // @ts-expect-error: a plain object is not an ActingUser.
+    void service.updatePerson({ authUserId: "x" }, someId, 1, { jobTitle: "x" }).catch(() => {});
+  });
+});
+
+describe("the people admin connection", () => {
+  it("is read by the people service alone", () => {
+    const readers = sourceFiles(join(root, "src")).filter((file) =>
+      readFileSync(join(root, file), "utf8").includes("MONGODB_PEOPLE_ADMIN_URL"),
+    );
+    expect(readers).toEqual(["src/lib/data/internal/privileged/people-service.ts"]);
+  });
+
+  it("refuses to start without its URL, or with a remote URL without TLS", () => {
+    expect(() => peopleService({ MONGODB_DATABASE: "hr" })).toThrow(/MONGODB_PEOPLE_ADMIN_URL/);
+    expect(() =>
+      peopleService({
+        MONGODB_PEOPLE_ADMIN_URL: "mongodb://hr-people-admin:secret@db.example.com/",
+        MONGODB_DATABASE: "hr",
+      }),
+    ).toThrow(/TLS/);
+  });
+});
