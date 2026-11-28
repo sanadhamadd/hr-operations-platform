@@ -277,3 +277,7 @@ Next.js collects anonymous usage telemetry by default. To opt out locally, set
 
 The Supabase CLI also collects usage telemetry by default. Set `DO_NOT_TRACK=1` in your shell, or
 run `npx supabase telemetry disable`, to opt out. The database and integration CI jobs set `DO_NOT_TRACK=1`.
+
+## Licence
+
+Copyright (c) 2026 Sanad Hamad. All rights reserved. The code is published to be read and evaluated, not reused; see [LICENSE](LICENSE).
