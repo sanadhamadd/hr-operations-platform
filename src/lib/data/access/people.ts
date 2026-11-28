@@ -63,15 +63,7 @@ const objectIdPattern = /^[0-9a-f]{24}$/;
 const toObjectId = (value: unknown) =>
   typeof value === "string" && objectIdPattern.test(value) ? new ObjectId(value) : null;
 
-const isCurrent = (person: Document) =>
-  person.employmentStatus !== "terminated" && !person.anonymisedAt;
 const canManage = (caps: Capabilities) => caps.role === "manager" || caps.role === "hr";
-
-function tierFor(caps: Capabilities, person: Document): Tier {
-  if (caps.isHr || String(person._id) === caps.personId) return "full";
-  if (canManage(caps) && String(person.managerId) === caps.personId) return "related";
-  return "directory";
-}
 
 /** Builds the view from an explicit field list, with ids as strings. */
 function view(person: Document, tier: Tier): PersonView {
@@ -86,21 +78,39 @@ function view(person: Document, tier: Tier): PersonView {
 }
 
 const projectionOf = (tier: Tier) =>
-  Object.fromEntries([...tierFields[tier], "anonymisedAt"].map((field) => [field, 1]));
+  Object.fromEntries(tierFields[tier].map((field) => [field, 1]));
 
-/** One person as this viewer may see them, or null when the viewer may not see them at all. */
+/**
+ * One person as this viewer may see them, or null when the viewer may not see them at all. The
+ * projection is chosen before the read, so fields the viewer may not see are never fetched:
+ * HR and the person themself read the full record; a manager reads the related fields only when
+ * the record names them as its manager (part of the query), and otherwise the directory fields.
+ * Leavers and anonymised records are filtered out in the query for everyone but HR.
+ */
 export async function getPerson(caps: Capabilities, personId: string): Promise<PersonView | null> {
   assertCapabilities(caps);
   const id = toObjectId(personId);
   if (!id) return null;
 
-  const person = await readAccessData(() =>
-    getDatabase()
-      .collection(collections.people)
-      .findOne({ _id: id }, { projection: projectionOf("full") }),
-  );
-  if (!person || (!isCurrent(person) && !caps.isHr)) return null;
-  return view(person, tierFor(caps, person));
+  const people = getDatabase().collection(collections.people);
+  const current = caps.isHr
+    ? {}
+    : { employmentStatus: { $ne: "terminated" }, anonymisedAt: { $exists: false } };
+  const read = (tier: Tier, filter: Document = {}) =>
+    readAccessData(async () => {
+      const person = await people.findOne(
+        { _id: id, ...current, ...filter },
+        { projection: projectionOf(tier) },
+      );
+      return person ? view(person, tier) : null;
+    });
+
+  if (caps.isHr || String(id) === caps.personId) return read("full");
+  if (canManage(caps)) {
+    const report = await read("related", { managerId: new ObjectId(caps.personId) });
+    if (report) return report;
+  }
+  return read("directory");
 }
 
 /** Current people (active or on leave), with directory fields only, sorted by family name. */

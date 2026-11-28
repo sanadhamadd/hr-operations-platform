@@ -110,6 +110,13 @@ describe("listHistory", () => {
     expect(await listHistory(viewers.hr, target as never)).toEqual([]);
   });
 
+  it("never sends an object that only looks like an id to the query (Hunter T5a2 L1)", async () => {
+    const lookalike = { $ne: null, toString: () => subject.authUserId };
+    expect(await listHistory(viewers.hr, { type: "membership", id: lookalike } as never)).toEqual(
+      [],
+    );
+  });
+
   it("refuses forged capabilities", async () => {
     const forged = Object.freeze({ ...viewers.hr }) as Capabilities;
     await expect(
