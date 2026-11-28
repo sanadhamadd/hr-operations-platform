@@ -1,0 +1,139 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+
+import type { ClientSession, Db } from "mongodb";
+import { describe, expect, it } from "vitest";
+
+import { transactionContext } from "./transaction";
+
+const root = process.cwd();
+const toPosix = (path: string) => path.split(sep).join("/");
+
+function sourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return sourceFiles(path);
+    return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)
+      ? [toPosix(relative(root, path))]
+      : [];
+  });
+}
+
+const applicationFiles = sourceFiles(join(root, "src"));
+
+/** A stand-in database whose collections record every call with its options. */
+function fakeDatabase() {
+  const calls: { collection: string; method: string; options: unknown }[] = [];
+  const collection = (name: string) =>
+    new Proxy(
+      {},
+      {
+        get:
+          (_target, method: string) =>
+          (...args: unknown[]) => {
+            calls.push({ collection: name, method, options: args.at(-1) });
+            if (method === "find") return { toArray: async () => [] };
+            return Promise.resolve({ acknowledged: true, insertedId: 1, matchedCount: 1 });
+          },
+      },
+    );
+  return { db: { collection } as unknown as Db, calls };
+}
+
+const session = { id: "transaction session" } as unknown as ClientSession;
+const handles = ["auditEvents", "departments", "locations", "memberships", "people"];
+const methods = [
+  "countDocuments",
+  "findMany",
+  "findOne",
+  "findOneAndUpdate",
+  "insertOne",
+  "updateMany",
+  "updateOne",
+];
+
+describe("the transaction context", () => {
+  it("offers exactly the bound handles and touchGuards", () => {
+    const tx = transactionContext(fakeDatabase().db, session);
+    expect(Object.keys(tx).sort()).toEqual([...handles, "touchGuards"].sort());
+    for (const name of handles) {
+      expect(Object.keys(tx[name as keyof typeof tx]).sort()).toEqual(methods);
+    }
+  });
+
+  it("runs every handle method in the transaction's session, whatever the caller passes", async () => {
+    const { db, calls } = fakeDatabase();
+    const tx = transactionContext(db, session);
+    const other = { session: { id: "another session" } } as never;
+
+    await tx.people.findOne({}, other);
+    await tx.people.findMany({}, { limit: 10 });
+    await tx.people.countDocuments({}, other);
+    await tx.people.insertOne({}, other);
+    await tx.people.updateOne({}, { $set: {} }, other);
+    await tx.people.updateMany({}, { $set: {} }, other);
+    await tx.people.findOneAndUpdate({}, { $set: {} }, other);
+    await tx.touchGuards(["activePeopleManagers"]);
+
+    expect(calls).toHaveLength(8);
+    for (const call of calls) {
+      expect((call.options as { session: unknown }).session).toBe(session);
+    }
+  });
+
+  it.each([undefined, 0, 1_001, 2.5])("refuses findMany with the limit %s", async (limit) => {
+    const tx = transactionContext(fakeDatabase().db, session);
+    await expect(tx.people.findMany({}, { limit } as never)).rejects.toThrow(/limit/);
+  });
+
+  it("refuses an unknown guard", async () => {
+    const tx = transactionContext(fakeDatabase().db, session);
+    // @ts-expect-error: only the seeded guards are accepted.
+    await expect(tx.touchGuards(["somethingElse"])).rejects.toThrow(/Unknown/);
+  });
+});
+
+describe("organisation guards", () => {
+  it("are named only where they are defined, granted, seeded and touched", () => {
+    const naming = applicationFiles.filter((file) =>
+      readFileSync(join(root, file), "utf8").includes("orgGuards"),
+    );
+    expect(naming.sort()).toEqual(
+      [
+        "src/lib/data/internal/collections.ts",
+        "src/lib/data/internal/migrations/0003-memberships-audit-and-guards.ts",
+        "src/lib/data/internal/privileged/transaction.ts",
+        "src/lib/data/internal/security/roles.ts",
+      ].sort(),
+    );
+  });
+});
+
+/** Calls that would let a privileged module query the client outside a transaction. */
+function rawClientCalls(source: string): string[] {
+  return [...source.matchAll(/\.(db|collection|startSession|withSession)\s*\(/g)].map(
+    (match) => match[0],
+  );
+}
+
+describe("privileged modules", () => {
+  it("recognises a raw client call", () => {
+    expect(rawClientCalls('const people = client.db("hr").collection("people");')).toEqual([
+      ".db(",
+      ".collection(",
+    ]);
+  });
+
+  it("use the client only through inTransaction", () => {
+    const offending = applicationFiles
+      .filter(
+        (file) =>
+          file.startsWith("src/lib/data/internal/privileged/") &&
+          file !== "src/lib/data/internal/privileged/transaction.ts",
+      )
+      .flatMap((file) =>
+        rawClientCalls(readFileSync(join(root, file), "utf8")).map((call) => `${file}: ${call}`),
+      );
+    expect(offending).toEqual([]);
+  });
+});
