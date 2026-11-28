@@ -4,12 +4,46 @@ import { isProtectedPath, loginPath } from "@/lib/auth/access";
 import { updateSession } from "@/lib/supabase/proxy";
 
 /**
- * Refreshes the session on every request and sends visitors without a session away from protected
- * paths. This is not the authorization check: pages and API routes verify the user and their
- * membership themselves.
+ * The Content Security Policy for one response.
+ *
+ * Scripts run only with this request's nonce. Next.js reads the nonce from the policy on the
+ * request and adds it to its own scripts, which only works when the page is rendered for that
+ * request (see the root layout). 'strict-dynamic' lets those scripts load the page's chunks.
+ * 'unsafe-eval' is needed only by React's development build.
+ *
+ * Styles keep 'unsafe-inline' and carry no nonce: the built-in not-found and error pages use
+ * style attributes, which a nonce cannot allow, and browsers ignore 'unsafe-inline' as soon as a
+ * nonce is present in the same directive.
+ */
+export function contentSecurityPolicy(nonce: string, isDevelopment: boolean): string {
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDevelopment ? " 'unsafe-eval'" : ""}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self'",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
+/**
+ * Refreshes the session on every request, sets this request's Content Security Policy, and sends
+ * visitors without a session away from protected paths. This is not the authorization check:
+ * pages and API routes verify the user and their membership themselves.
  */
 export async function proxy(request: NextRequest) {
-  const { response, userId } = await updateSession(request);
+  const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
+  const csp = contentSecurityPolicy(nonce, process.env.NODE_ENV === "development");
+
+  const { response, userId } = await updateSession(request, {
+    "content-security-policy": csp,
+    "x-nonce": nonce,
+  });
+  response.headers.set("Content-Security-Policy", csp);
   const { pathname, search } = request.nextUrl;
 
   if (!isProtectedPath(pathname)) return response;
@@ -31,6 +65,7 @@ export async function proxy(request: NextRequest) {
     denied.cookies.set(cookie);
   }
   denied.headers.set("Cache-Control", "private, no-store");
+  denied.headers.set("Content-Security-Policy", csp);
   return denied;
 }
 

@@ -6,10 +6,20 @@ import { authCookieOptions, getSupabaseConfig } from "./config";
 /**
  * Refreshes the session for an incoming request and returns the response that carries any
  * updated session cookies, together with the verified user id (or null without a valid session).
+ * `extraHeaders` are added to the request that rendering receives.
  */
-export async function updateSession(request: NextRequest) {
+export async function updateSession(request: NextRequest, extraHeaders: Record<string, string>) {
   const { url, publishableKey } = getSupabaseConfig();
-  let response = NextResponse.next({ request });
+
+  // Copies the request headers at call time, so after a refresh the render receives the new
+  // session cookies rather than the ones whose refresh token has already been used.
+  const forward = () => {
+    const headers = new Headers(request.headers);
+    for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
+    return NextResponse.next({ request: { headers } });
+  };
+
+  let response = forward();
 
   const supabase = createServerClient(url, publishableKey, {
     cookieOptions: authCookieOptions,
@@ -21,7 +31,7 @@ export async function updateSession(request: NextRequest) {
         for (const { name, value } of cookiesToSet) {
           request.cookies.set(name, value);
         }
-        response = NextResponse.next({ request });
+        response = forward();
         for (const { name, value, options } of cookiesToSet) {
           response.cookies.set(name, value, options);
         }
