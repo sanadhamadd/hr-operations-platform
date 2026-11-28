@@ -1,15 +1,27 @@
 import { isValidDatabaseName } from "./config";
 import { createMongoClient, createUserClient } from "./connection";
 import { applyMigrations, migrations as allMigrations, type Migration } from "./migrations";
-import { adminRole, appRole, ensureRoles, ensureUsers, roleSpecs } from "./security/roles";
+import {
+  adminRole,
+  appRole,
+  ensureRoles,
+  ensureUsers,
+  peopleAdminRole,
+  roleSpecs,
+} from "./security/roles";
 
-export const userNames = { app: "hr-app", admin: "hr-admin" } as const;
+export const userNames = {
+  app: "hr-app",
+  peopleAdmin: "hr-people-admin",
+  admin: "hr-admin",
+} as const;
 
 export type SetupOptions = {
   /** A connection string with credentials allowed to manage users and roles. Used only here. */
   rootUrl: string;
   database: string;
   appPassword: string;
+  peopleAdminPassword: string;
   adminPassword: string;
   migrations?: readonly Migration[];
 };
@@ -29,6 +41,11 @@ export async function setUpDatabase(options: SetupOptions): Promise<{ applied: n
     await ensureRoles(db, roleSpecs);
     await ensureUsers(db, [
       { name: userNames.app, role: appRole.name, password: options.appPassword },
+      {
+        name: userNames.peopleAdmin,
+        role: peopleAdminRole.name,
+        password: options.peopleAdminPassword,
+      },
       { name: userNames.admin, role: adminRole.name, password: options.adminPassword },
     ]);
   } finally {

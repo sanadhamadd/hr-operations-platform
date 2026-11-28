@@ -30,7 +30,7 @@ export function testDatabaseName(
   return `test_${readable}_${random}`;
 }
 
-export type TestUser = "root" | "admin" | "app";
+export type TestUser = "root" | "admin" | "peopleAdmin" | "app";
 
 export type TestDatabase = {
   name: string;
@@ -78,12 +78,14 @@ export async function createTestDatabase(
   const rootUrl = inject("mongoRootUrl");
   const name = testDatabaseName(fileURLToPath(fileUrl), options.tag);
   const appPassword = randomBytes(18).toString("base64url");
+  const peopleAdminPassword = randomBytes(18).toString("base64url");
   const adminPassword = randomBytes(18).toString("base64url");
 
   await setUpDatabase({
     rootUrl,
     database: name,
     appPassword,
+    peopleAdminPassword,
     adminPassword,
     migrations: options.migrations,
   });
@@ -93,16 +95,26 @@ export async function createTestDatabase(
     username: userNames.admin,
     password: adminPassword,
   });
+  const peopleAdminClient = createUserClient(rootUrl, name, {
+    username: userNames.peopleAdmin,
+    password: peopleAdminPassword,
+  });
   const appClient = createUserClient(rootUrl, name, {
     username: userNames.app,
     password: appPassword,
   });
 
   const extraClients: MongoClient[] = [];
-  const clients = { root: rootClient, admin: adminClient, app: appClient };
+  const clients = {
+    root: rootClient,
+    admin: adminClient,
+    peopleAdmin: peopleAdminClient,
+    app: appClient,
+  };
   const expected: Record<TestUser, AuthenticatedUser> = {
     root: rootUser(rootUrl),
     admin: { user: userNames.admin, db: name },
+    peopleAdmin: { user: userNames.peopleAdmin, db: name },
     app: { user: userNames.app, db: name },
   };
 
@@ -119,7 +131,11 @@ export async function createTestDatabase(
       return assertConnectedAs(client.db(name), expected.admin);
     },
     async drop() {
-      await Promise.all([appClient, adminClient, ...extraClients].map((client) => client.close()));
+      await Promise.all(
+        [appClient, peopleAdminClient, adminClient, ...extraClients].map((client) =>
+          client.close(),
+        ),
+      );
       const db = rootClient.db(name);
       await db.dropDatabase();
       await db.command({ dropAllUsersFromDatabase: 1 });

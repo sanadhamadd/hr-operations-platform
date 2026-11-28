@@ -2,7 +2,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
 import type { Db } from "@/lib/data/internal/connection";
-import { adminRole, appRole, privilegesFor, roleSpecs } from "@/lib/data/internal/security/roles";
+import {
+  adminRole,
+  appRole,
+  peopleAdminRole,
+  privilegesFor,
+  roleSpecs,
+} from "@/lib/data/internal/security/roles";
 import { userNames } from "@/lib/data/internal/setup";
 
 import { createTestDatabase, unauthorized, type TestDatabase } from "./support";
@@ -41,7 +47,21 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
     actions: actions.sort(),
   });
   return {
-    hrApp: [on("departments", ["find"]), on("locations", ["find"]), on("people", ["find"])],
+    hrApp: [
+      on("auditEvents", ["find", "insert"]),
+      on("departments", ["find"]),
+      on("locations", ["find"]),
+      on("memberships", ["find"]),
+      on("people", ["find"]),
+    ],
+    hrPeopleAdmin: [
+      on("auditEvents", ["insert"]),
+      on("departments", ["find"]),
+      on("locations", ["find"]),
+      on("memberships", ["find", "insert", "update"]),
+      on("orgGuards", ["find", "update"]),
+      on("people", ["find", "insert", "update"]),
+    ],
     hrAdmin: [
       on("", [
         "collMod",
@@ -51,9 +71,12 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
         "listCollections",
         "listIndexes",
       ]),
+      on("auditEvents", ["find"]),
       on("departments", ["find"]),
       on("exampleItems", ["find"]),
       on("locations", ["find"]),
+      on("memberships", ["find"]),
+      on("orgGuards", ["find", "insert"]),
       on("people", ["find"]),
       on("schemaMigrationLocks", ["find", "insert", "remove", "update"]),
       on("schemaMigrations", ["find", "insert"]),
@@ -83,19 +106,27 @@ describe("custom roles", () => {
   );
 
   it("gives each user exactly one role", async () => {
-    const info = await root.command({ usersInfo: [userNames.app, userNames.admin] });
+    const info = await root.command({
+      usersInfo: [userNames.app, userNames.peopleAdmin, userNames.admin],
+    });
     const roles = Object.fromEntries(
       (info.users as { user: string; roles: unknown[] }[]).map((user) => [user.user, user.roles]),
     );
 
     expect(roles).toEqual({
       [userNames.app]: [{ role: appRole.name, db: db.name }],
+      [userNames.peopleAdmin]: [{ role: peopleAdminRole.name, db: db.name }],
       [userNames.admin]: [{ role: adminRole.name, db: db.name }],
     });
   });
 });
 
-const readable = [collections.departments, collections.locations, collections.people];
+const readable = [
+  collections.departments,
+  collections.locations,
+  collections.people,
+  collections.memberships,
+];
 
 describe("the application user", () => {
   it.each(readable)("can read %s", async (name) => {
