@@ -1,0 +1,170 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { collections } from "@/lib/data/internal/collections";
+import { adminRole, appRole, privilegesFor, roleSpecs } from "@/lib/data/internal/security/roles";
+import { userNames } from "@/lib/data/internal/setup";
+
+import { createTestDatabase, unauthorized, type TestDatabase } from "./support";
+
+let db: TestDatabase;
+
+beforeAll(async () => {
+  db = await createTestDatabase(import.meta.url);
+});
+
+afterAll(async () => {
+  await db?.drop();
+});
+
+type RoleInfo = {
+  privileges: { resource: { db: string; collection: string }; actions: string[] }[];
+  roles: unknown[];
+  inheritedRoles: unknown[];
+};
+
+function normalise(privileges: RoleInfo["privileges"]) {
+  return privileges
+    .map((privilege) => ({ resource: privilege.resource, actions: [...privilege.actions].sort() }))
+    .sort((a, b) => a.resource.collection.localeCompare(b.resource.collection));
+}
+
+// Written out by hand rather than derived from the role specs, so that widening a spec in
+// src/lib/data fails this test until the expectation is deliberately changed too.
+function expectedPrivileges(database: string): Record<string, RoleInfo["privileges"]> {
+  const on = (collection: string, actions: string[]) => ({
+    resource: { db: database, collection },
+    actions: actions.sort(),
+  });
+  return {
+    hrApp: [on("exampleItems", ["find", "insert", "update"])],
+    hrAdmin: [
+      on("", [
+        "collMod",
+        "createCollection",
+        "createIndex",
+        "dropIndex",
+        "listCollections",
+        "listIndexes",
+      ]),
+      on("exampleItems", ["find"]),
+      on("schemaMigrationLocks", ["find", "insert", "remove", "update"]),
+      on("schemaMigrations", ["find", "insert"]),
+    ],
+  };
+}
+
+describe("custom roles", () => {
+  it("are exactly the roles the expectation covers", () => {
+    expect(roleSpecs.map((spec) => spec.name).sort()).toEqual(
+      Object.keys(expectedPrivileges(db.name)).sort(),
+    );
+  });
+
+  it.each(roleSpecs.map((spec) => [spec.name, spec] as const))(
+    "%s has exactly the expected privileges and inherits no role",
+    async (name, spec) => {
+      const info = await db.root.command({ rolesInfo: name, showPrivileges: true });
+      const [role] = info.roles as RoleInfo[];
+      const expected = normalise(expectedPrivileges(db.name)[name]);
+
+      expect(normalise(role.privileges)).toEqual(expected);
+      expect(privilegesFor(db.name, spec)).toEqual(expected);
+      expect(role.roles).toEqual([]);
+      expect(role.inheritedRoles).toEqual([]);
+    },
+  );
+
+  it("gives each user exactly one role", async () => {
+    const info = await db.root.command({ usersInfo: [userNames.app, userNames.admin] });
+    const roles = Object.fromEntries(
+      (info.users as { user: string; roles: unknown[] }[]).map((user) => [user.user, user.roles]),
+    );
+
+    expect(roles).toEqual({
+      [userNames.app]: [{ role: appRole.name, db: db.name }],
+      [userNames.admin]: [{ role: adminRole.name, db: db.name }],
+    });
+  });
+});
+
+describe("the application user", () => {
+  const items = () => db.app.collection(collections.exampleItems);
+
+  it("can insert, read and update application documents", async () => {
+    const { insertedId } = await items().insertOne({
+      title: "Leave policy summary",
+      status: "draft",
+      createdAt: new Date(),
+    });
+    await items().updateOne({ _id: insertedId }, { $set: { status: "published" } });
+
+    expect(await items().findOne({ _id: insertedId })).toMatchObject({ status: "published" });
+  });
+
+  it("cannot delete documents", async () => {
+    await expect(items().deleteOne({})).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot drop a collection", async () => {
+    await expect(items().drop()).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot create indexes", async () => {
+    await expect(items().createIndex({ createdAt: 1 })).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot change a collection's validator", async () => {
+    await expect(
+      db.app.command({ collMod: collections.exampleItems, validator: {} }),
+    ).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot read the migration records", async () => {
+    await expect(db.app.collection(collections.schemaMigrations).findOne({})).rejects.toMatchObject(
+      unauthorized,
+    );
+  });
+
+  it("cannot read another database", async () => {
+    const other = db.rootClient.db(`${db.name}_other`);
+    await other.collection("documents").insertOne({ note: "not for the app user" });
+    try {
+      const appClient = db.app.client;
+      await expect(
+        appClient.db(other.databaseName).collection("documents").findOne({}),
+      ).rejects.toMatchObject(unauthorized);
+    } finally {
+      await other.dropDatabase();
+    }
+  });
+
+  it("cannot create users", async () => {
+    await expect(
+      db.app.command({ createUser: "intruder", pwd: "intruder-password", roles: [] }),
+    ).rejects.toMatchObject(unauthorized);
+  });
+});
+
+describe("the migration user", () => {
+  it("can create and drop indexes", async () => {
+    const items = db.admin.collection(collections.exampleItems);
+    await items.createIndex({ createdAt: 1 }, { name: "probe_createdAt" });
+    await items.dropIndex("probe_createdAt");
+  });
+
+  it("cannot write application documents", async () => {
+    await expect(
+      db.admin.collection(collections.exampleItems).insertOne({
+        title: "Written by the migration user",
+        status: "draft",
+        createdAt: new Date(),
+      }),
+    ).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot create users", async () => {
+    await expect(
+      db.admin.command({ createUser: "intruder", pwd: "intruder-password", roles: [] }),
+    ).rejects.toMatchObject(unauthorized);
+  });
+});
