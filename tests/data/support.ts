@@ -43,6 +43,8 @@ export type TestDatabase = {
   rootClient: MongoClient;
   /** An additional, asserted connection as the migration user, for concurrency tests. */
   connectAdmin(): Promise<Db>;
+  /** A new, separate and asserted connection as a database user, for concurrency tests. */
+  connect(user: Exclude<TestUser, "root">): Promise<Db>;
   drop(): Promise<void>;
 };
 
@@ -122,6 +124,15 @@ export async function createTestDatabase(
     name,
     as: (user) => assertConnectedAs(clients[user].db(name), expected[user]),
     rootClient,
+    connect(user) {
+      const password = { admin: adminPassword, peopleAdmin: peopleAdminPassword, app: appPassword };
+      const client = createUserClient(rootUrl, name, {
+        username: expected[user].user,
+        password: password[user],
+      });
+      extraClients.push(client);
+      return assertConnectedAs(client.db(name), expected[user]);
+    },
     connectAdmin() {
       const client = createUserClient(rootUrl, name, {
         username: userNames.admin,
