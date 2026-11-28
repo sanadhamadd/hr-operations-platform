@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { NextRequest } from "next/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { updateSession } from "@/lib/supabase/proxy";
-import { contentSecurityPolicy } from "@/proxy";
+import { config as proxyConfig, contentSecurityPolicy } from "@/proxy";
 
 import nextConfig from "../../next.config";
 
@@ -62,6 +65,8 @@ function directives(response: HttpResult): Map<string, string> {
 }
 
 function expectSecurityHeaders(response: HttpResult): void {
+  // Two Content-Security-Policy headers would arrive joined into one value; there must be one.
+  expect(response.headers.get("content-security-policy")?.match(/default-src/g)).toHaveLength(1);
   const csp = directives(response);
   expect(csp.get("frame-ancestors")).toBe("'none'");
   expect(csp.get("default-src")).toBe("'self'");
@@ -171,6 +176,10 @@ describe("the per-request script nonce", () => {
 
     expect(refreshing.status).toBe(200);
     expect(refreshing.body).toContain(employee.email);
+    expect(scriptNonces(refreshing).length).toBeGreaterThan(0);
+    expect(scriptNonces(refreshing)).toEqual(
+      scriptNonces(refreshing).map(() => headerNonce(refreshing)),
+    );
     expect(sessionCookies.length).toBeGreaterThan(0);
     expect(sessionCookies.some((cookie) => /max-age=0|=;/i.test(cookie))).toBe(false);
     expect(browser.readSession().access_token).not.toBe(session.access_token);
@@ -178,6 +187,57 @@ describe("the per-request script nonce", () => {
     const next = await browser.get("/chat");
     expect(next.status).toBe(200);
     expect(next.setCookies.filter((cookie) => cookie.startsWith("sb-"))).toEqual([]);
+  });
+});
+
+describe("rendering", () => {
+  // A page prerendered at build time would be served without a nonce, so its scripts would be
+  // blocked. Next.js always prerenders its built-in global error page, which does not use the root
+  // layout and is shown only when that layout itself fails; its HTML still renders.
+  it("prerenders no route at build time", () => {
+    const manifest = JSON.parse(
+      readFileSync(join(process.cwd(), ".next", "prerender-manifest.json"), "utf8"),
+    ) as { routes: Record<string, unknown>; dynamicRoutes: Record<string, unknown> };
+
+    expect(Object.keys(manifest.routes)).toEqual(["/_global-error"]);
+    expect(Object.keys(manifest.dynamicRoutes)).toEqual([]);
+  });
+});
+
+describe("prefetch requests", () => {
+  const visitor = new Browser();
+  const prefetch = { rsc: "1", "next-router-prefetch": "1" };
+
+  // Next.js answers an RSC request without its cache-busting parameter with a redirect to the same
+  // path with _rsc added; the tests follow it, as the router does.
+  async function prefetchOf(path: string): Promise<HttpResult> {
+    const first = await visitor.get(path, prefetch);
+    return first.status === 307 && first.location?.includes("_rsc")
+      ? visitor.get(first.location, prefetch)
+      : first;
+  }
+
+  it("are left out of the proxy by both prefetch headers, as the Next.js CSP guide does", () => {
+    expect(proxyConfig.matcher[0]?.missing).toEqual([
+      { type: "header", key: "next-router-prefetch" },
+      { type: "header", key: "purpose", value: "prefetch" },
+    ]);
+  });
+
+  it("get page data without a nonce or policy", async () => {
+    const response = await prefetchOf("/login");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/x-component");
+    expect(response.headers.get("content-security-policy")).toBeNull();
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
+  });
+
+  it("still get no protected page data without a session", async () => {
+    const response = await prefetchOf("/admin/people");
+
+    expect(response.body).not.toContain("Manage who can use the platform");
+    expect(response.headers.get("cache-control")).toMatch(/no-store/);
   });
 });
 

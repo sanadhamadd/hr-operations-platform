@@ -69,8 +69,19 @@ export async function proxy(request: NextRequest) {
   return denied;
 }
 
+// Prefetches fetch a page's data, not a document, so they need no nonce; as the Next.js CSP guide
+// recommends, they skip the proxy. Next.js removes the prefetch header before the proxy runs, so
+// only the matcher can tell them apart. Pages and API routes still check access themselves, and
+// dynamic responses are private and uncached by default.
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+    {
+      source:
+        "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+      missing: [
+        { type: "header", key: "next-router-prefetch" },
+        { type: "header", key: "purpose", value: "prefetch" },
+      ],
+    },
   ],
 };
