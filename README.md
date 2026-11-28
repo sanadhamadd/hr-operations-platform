@@ -221,24 +221,25 @@ images. Everything runs locally; no hosted Supabase project is used.
 
 ### Commands
 
-| Command                    | Purpose                                                      |
-| -------------------------- | ------------------------------------------------------------ |
-| `npm run dev`              | Start the local development server                           |
-| `npm run build`            | Create a production build                                    |
-| `npm run start`            | Serve the production build                                   |
-| `npm run lint`             | Run ESLint                                                   |
-| `npm run format`           | Format files with Prettier                                   |
-| `npm run format:check`     | Check formatting without writing changes                     |
-| `npm run typecheck`        | Generate Next.js route types and run the TypeScript check    |
-| `npm test`                 | Run unit tests with Vitest                                   |
-| `npm run test:integration` | Run integration tests (needs the local services and a build) |
-| `npm run supabase:start`   | Start PostgreSQL, Auth, the database API and the email inbox |
-| `npm run supabase:status`  | Show local service URLs and keys                             |
-| `npm run db:start`         | Start only the local PostgreSQL database                     |
-| `npm run db:migrate`       | Apply pending migrations to the local database               |
-| `npm run db:test`          | Run the database tests against the local database            |
-| `npm run db:stop`          | Stop the local Supabase containers (data is kept)            |
-| `npm run auth:provision`   | Create, invite, re-enable or disable local accounts          |
+| Command                    | Purpose                                                                                                                                         |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`              | Start the local development server                                                                                                              |
+| `npm run build`            | Create a production build                                                                                                                       |
+| `npm run start`            | Serve the production build                                                                                                                      |
+| `npm run lint`             | Run ESLint                                                                                                                                      |
+| `npm run format`           | Format files with Prettier                                                                                                                      |
+| `npm run format:check`     | Check formatting without writing changes                                                                                                        |
+| `npm run typecheck`        | Generate Next.js route types and run the TypeScript check                                                                                       |
+| `npm test`                 | Run unit tests with Vitest                                                                                                                      |
+| `npm run test:integration` | Run integration tests (needs the local services and a build)                                                                                    |
+| `npm run supabase:start`   | Start PostgreSQL, Auth, the database API and the email inbox                                                                                    |
+| `npm run supabase:status`  | Show local service URLs and keys                                                                                                                |
+| `npm run db:start`         | Start only the local PostgreSQL database                                                                                                        |
+| `npm run db:migrate`       | Apply pending migrations to the local database                                                                                                  |
+| `npm run db:test`          | Run the database tests against the local database                                                                                               |
+| `npm run db:stop`          | Stop the local Supabase containers (data is kept)                                                                                               |
+| `npm run auth:provision`   | Create, invite, re-enable or disable local accounts                                                                                             |
+| `npm run data:seed`        | Add the synthetic Larkspur Works organisation (30 people, no accounts, so its managers take new reports only once invited) to the local MongoDB |
 
 ## Testing and CI
 

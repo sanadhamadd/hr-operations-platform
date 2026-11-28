@@ -111,6 +111,7 @@ describe("organisation guards", () => {
         "src/lib/data/internal/migrations/0003-memberships-audit-and-guards.ts",
         "src/lib/data/internal/privileged/transaction.ts",
         "src/lib/data/internal/security/roles.ts",
+        "src/lib/data/internal/seed/seed.ts",
       ].sort(),
     );
   });
