@@ -14,7 +14,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 const { actingUserFor } = await import("../access/acting-user");
-const { audienceOf, resolveCapabilities, AccessDenied, DataUnavailable } = await import("./policy");
+const { assertRegistryDescriptor, audienceOf, resolveCapabilities, AccessDenied, DataUnavailable } =
+  await import("./policy");
 type Capabilities = import("./policy").Capabilities;
 
 const root = process.cwd();
@@ -157,5 +158,126 @@ describe("when the database settings are missing or refused", () => {
     await expect(
       resolveCapabilities("00000000-0000-4000-8000-000000000001"),
     ).rejects.toBeInstanceOf(DataUnavailable);
+  });
+});
+
+describe("capabilities across module copies (Hunter T5a L4)", () => {
+  const userId = "00000000-0000-4000-8000-0000000000aa";
+  const fakeDatabase = {
+    collection: (name: string) => ({
+      findOne: async () =>
+        name === "memberships"
+          ? { _id: userId, personId: "p1", role: "employee", status: "active", permissions: [] }
+          : { _id: "p1", departmentId: "d1", locationId: "l1", employmentStatus: "active" },
+    }),
+  };
+
+  async function freshCopy() {
+    vi.resetModules();
+    vi.doMock("server-only", () => ({}));
+    vi.doMock("./client", () => ({ getDatabase: () => fakeDatabase }));
+    return import("./policy");
+  }
+
+  afterEach(() => {
+    vi.doUnmock("./client");
+    vi.resetModules();
+  });
+
+  it("are accepted by another copy of the policy module, as in another Next.js layer", async () => {
+    const routeHandlerCopy = await freshCopy();
+    const serverComponentCopy = await freshCopy();
+    expect(serverComponentCopy).not.toBe(routeHandlerCopy);
+
+    const caps = await routeHandlerCopy.resolveCapabilities(userId);
+    expect(serverComponentCopy.audienceOf(caps)).toEqual({ departmentId: "d1", locationId: "l1" });
+  });
+
+  it("still refuse a hand-made object in every copy", async () => {
+    const one = await freshCopy();
+    const two = await freshCopy();
+    const forged = { authUserId: userId, personId: "p1", role: "employee" } as never;
+    expect(() => one.audienceOf(forged)).toThrow();
+    expect(() => two.audienceOf(forged)).toThrow();
+  });
+});
+
+describe("the capabilities registry key (C's T5b2 finding)", () => {
+  // Symbol.for keys are global, so whoever names this key can add a forged object to the
+  // registry. Only the policy module may name it.
+  const registryKey = ["hr-operations-platform", "capabilities"].join(".");
+  const namesKey = (source: string) => source.includes(registryKey);
+
+  it("is named by no file but the policy module", () => {
+    const naming = ["src", "scripts", "tests"]
+      .flatMap((directory) => {
+        try {
+          return allSourceFiles(join(root, directory));
+        } catch {
+          return [];
+        }
+      })
+      .filter((file) => namesKey(readFileSync(join(root, file), "utf8")));
+    expect(naming).toEqual(["src/lib/data/internal/policy.ts"]);
+  });
+
+  it("would catch another file naming it (fixture)", () => {
+    expect(namesKey(`globalThis[Symbol.for("${registryKey}")].add(forged);`)).toBe(true);
+    expect(namesKey('Symbol.for("hr-operations-platform.other")')).toBe(false);
+  });
+});
+
+function allSourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : allSourceFiles(path);
+    return /\.(ts|tsx|mts|js|mjs|cjs)$/.test(entry.name)
+      ? [relative(root, path).split(sep).join("/")]
+      : [];
+  });
+}
+
+describe("the capabilities registry (Hunter T5b2 M1)", () => {
+  const key = Symbol.for(["hr-operations-platform", "capabilities"].join("."));
+  const store = globalThis as unknown as Record<symbol, WeakSet<object>>;
+  const forged = { authUserId: "00000000-0000-4000-8000-000000000001" } as never;
+
+  it("is defined once, locked against replacement and deletion", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    expect(descriptor).toMatchObject({ writable: false, configurable: false });
+    expect(Reflect.set(globalThis, key, new WeakSet([forged]))).toBe(false);
+    expect(Reflect.deleteProperty(globalThis, key)).toBe(false);
+    expect(() => audienceOf(forged)).toThrow();
+  });
+
+  it("ignores a planted own has() on the registry, using the method captured at load", () => {
+    const registry = store[key];
+    Object.defineProperty(registry, "has", { value: () => true, configurable: true });
+    try {
+      expect(() => audienceOf(forged)).toThrow();
+    } finally {
+      delete (registry as unknown as Record<string, unknown>).has;
+    }
+  });
+
+  it.each([
+    [
+      "a preset object with a fake has()",
+      { value: { has: () => true }, writable: false, configurable: false },
+    ],
+    ["a preset Set", { value: new Set(), writable: false, configurable: false }],
+    ["a writable WeakSet", { value: new WeakSet(), writable: true, configurable: false }],
+    ["a configurable WeakSet", { value: new WeakSet(), writable: false, configurable: true }],
+    ["a getter", { get: () => new WeakSet(), configurable: false }],
+  ])("refuses to start over %s", (_case, descriptor) => {
+    expect(() => assertRegistryDescriptor(descriptor as PropertyDescriptor)).toThrow(
+      /refusing to start/,
+    );
+  });
+
+  it("accepts a locked real WeakSet", () => {
+    expect(() =>
+      assertRegistryDescriptor({ value: new WeakSet(), writable: false, configurable: false }),
+    ).not.toThrow();
   });
 });

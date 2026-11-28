@@ -59,15 +59,19 @@ const siblingData = "^(\\./|(\\.\\./)+)data(/(?!access(/|$))|$)";
 // load of the driver or of a data path, which must use a static import instead.
 const dynamicMessage =
   "Load the data layer and the driver only with static imports, so the boundary rules apply.";
+// The driver ("mongodb", "mongodb/..."), any path through lib/data, and a sibling "./data" or
+// "../data" path. Selector regexes cannot contain a slash, so it is written \x2F.
+const dataPath =
+  "/^mongodb(\\x2F|$)|^(\\.\\x2F|(\\.\\.\\x2F)+)data(\\x2F|$)|(^|\\x2F)lib\\x2Fdata(\\x2F|$)/";
 const dynamicImportSelectors = [
   { selector: "ImportExpression[source.type!='Literal']", message: dynamicMessage },
-  { selector: "ImportExpression[source.value=/mongodb|data/]", message: dynamicMessage },
+  { selector: `ImportExpression[source.value=${dataPath}]`, message: dynamicMessage },
   {
     selector: "CallExpression[callee.name='require'][arguments.0.type!='Literal']",
     message: dynamicMessage,
   },
   {
-    selector: "CallExpression[callee.name='require'][arguments.0.value=/mongodb|data/]",
+    selector: `CallExpression[callee.name='require'][arguments.0.value=${dataPath}]`,
     message: dynamicMessage,
   },
 ];
