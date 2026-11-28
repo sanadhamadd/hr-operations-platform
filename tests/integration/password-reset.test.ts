@@ -101,6 +101,29 @@ describe("requesting a password reset", () => {
     expect((await new Browser().get("/auth/forgot-password")).status).toBe(200);
   });
 
+  it("serves the reset pages with this request's script nonce on every script", async () => {
+    const user = await createTestUser("employee", "reset-nonce");
+    const recovering = new Browser();
+    await recovering.get(await generatedResetLink(user.email));
+
+    for (const response of [
+      await new Browser().get("/auth/forgot-password"),
+      await new Browser().get("/auth/forgot-password?sent=1"),
+      await recovering.get("/auth/set-password"),
+    ]) {
+      expect(response.status).toBe(200);
+      const nonce = /'nonce-([^']+)'/.exec(
+        response.headers.get("content-security-policy") ?? "",
+      )?.[1];
+      const scripts = [...response.body.matchAll(/<script\b[^>]*>/g)].map(
+        ([tag]) => /\snonce="([^"]*)"/.exec(tag)?.[1] ?? null,
+      );
+      expect(nonce).toBeDefined();
+      expect(scripts.length).toBeGreaterThan(0);
+      expect(scripts).toEqual(scripts.map(() => nonce));
+    }
+  });
+
   it("refuses a reset form submitted from another site", async () => {
     const response = await new Browser().postForm(
       "/auth/request-reset",
