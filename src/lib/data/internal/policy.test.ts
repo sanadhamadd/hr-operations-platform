@@ -159,3 +159,44 @@ describe("when the database settings are missing or refused", () => {
     ).rejects.toBeInstanceOf(DataUnavailable);
   });
 });
+
+describe("capabilities across module copies (Hunter T5a L4)", () => {
+  const userId = "00000000-0000-4000-8000-0000000000aa";
+  const fakeDatabase = {
+    collection: (name: string) => ({
+      findOne: async () =>
+        name === "memberships"
+          ? { _id: userId, personId: "p1", role: "employee", status: "active", permissions: [] }
+          : { _id: "p1", departmentId: "d1", locationId: "l1", employmentStatus: "active" },
+    }),
+  };
+
+  async function freshCopy() {
+    vi.resetModules();
+    vi.doMock("server-only", () => ({}));
+    vi.doMock("./client", () => ({ getDatabase: () => fakeDatabase }));
+    return import("./policy");
+  }
+
+  afterEach(() => {
+    vi.doUnmock("./client");
+    vi.resetModules();
+  });
+
+  it("are accepted by another copy of the policy module, as in another Next.js layer", async () => {
+    const routeHandlerCopy = await freshCopy();
+    const serverComponentCopy = await freshCopy();
+    expect(serverComponentCopy).not.toBe(routeHandlerCopy);
+
+    const caps = await routeHandlerCopy.resolveCapabilities(userId);
+    expect(serverComponentCopy.audienceOf(caps)).toEqual({ departmentId: "d1", locationId: "l1" });
+  });
+
+  it("still refuse a hand-made object in every copy", async () => {
+    const one = await freshCopy();
+    const two = await freshCopy();
+    const forged = { authUserId: userId, personId: "p1", role: "employee" } as never;
+    expect(() => one.audienceOf(forged)).toThrow();
+    expect(() => two.audienceOf(forged)).toThrow();
+  });
+});

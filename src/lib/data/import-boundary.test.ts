@@ -184,6 +184,10 @@ const violations = (file: string) => violationsIn(file, readFileSync(join(root, 
 
 // Spellings that all reach an internal module, and must all be refused by both guards.
 const internalSpellings: [file: string, specifier: string][] = [
+  // Suffixed spellings resolve to the same module (Hunter T9 M1).
+  ["src/app/example/route.ts", "@/lib/data/internal/client.mts"],
+  ["src/app/example/route.ts", "@/lib/data/internal/migrations/index.ts"],
+  ["src/app/example/route.ts", "../../lib/data/internal/client.ts"],
   ["src/app/example/route.ts", "@/lib/data/access/../internal/client"],
   ["src/app/example/route.ts", "@/lib/data/access/./../internal/client"],
   ["src/app/example/route.ts", "@/lib/data/./internal/client"],
@@ -202,6 +206,8 @@ const internalSpellings: [file: string, specifier: string][] = [
 
 // Dynamic loads from application code that both guards must refuse.
 const dynamicLoads: [file: string, code: string][] = [
+  ["src/app/example/route.ts", 'const data = await import("@/lib/data/internal/client.ts");'],
+  ["src/app/example/route.ts", 'const data = require("mongodb/lib/index.js");'],
   ["src/app/example/route.ts", "const data = await import(`@/lib/data/internal/client`);"],
   ["src/app/example/route.ts", "const data = await import(`@/lib/data/${name}/client`);"],
   ["src/app/example/route.ts", "const data = await import(modulePath);"],
@@ -380,8 +386,13 @@ describe("the no-restricted-imports rule", () => {
     expect(await syntaxErrors(filePath, `export async function load() {\n${code}\n}`)).toBe(1);
   });
 
-  it("allows a dynamic import of an unrelated module by a plain literal", async () => {
-    const code = 'export async function load() {\n  return import("next/headers");\n}';
+  it.each([
+    'return import("next/headers");',
+    'return import("@/lib/metadata");',
+    'return require("./data-table");',
+    'return import("mongodb-memory");',
+  ])("allows a dynamic load of an unrelated module: %s", async (statement) => {
+    const code = `export async function load() {\n  ${statement}\n}`;
     expect(await syntaxErrors("src/app/example/route.ts", code)).toBe(0);
   });
 

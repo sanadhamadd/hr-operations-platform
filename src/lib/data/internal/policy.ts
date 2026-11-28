@@ -57,7 +57,12 @@ export class DataUnavailable extends Error {
 }
 
 /** Every Capabilities object this module has resolved; anything else is refused at runtime. */
-const issued = new WeakSet<object>();
+// One registry per process, not per module copy: Next.js can bundle this module separately into
+// route handlers and server components, and capabilities resolved by one copy must pass the
+// other's check (Hunter T5a L4). The WeakSet holds nothing alive.
+const registryKey = Symbol.for("hr-operations-platform.capabilities");
+const issued: WeakSet<object> = ((globalThis as Record<symbol, unknown>)[registryKey] ??=
+  new WeakSet<object>()) as WeakSet<object>;
 
 /** Throws unless `caps` came from resolveCapabilities, whatever its static type claims. */
 export function assertCapabilities(caps: Capabilities): void {

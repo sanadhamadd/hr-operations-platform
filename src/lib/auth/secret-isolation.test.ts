@@ -6,7 +6,7 @@
  */
 
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, posix, relative, sep } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -29,9 +29,28 @@ const keyHolders = [
   join("src", "lib", "auth", "admin.ts"),
 ];
 
-// Static imports and re-exports, dynamic import() and require(), in any quote style.
-const adminImport =
-  /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)["'`][^"'`]*auth\/admin(?:\.ts)?["'`]/;
+// Every module a source loads: static imports and re-exports, dynamic import() and require(), in
+// any quote style, resolved to its path in the repository without extension or /index, so "x",
+// "x.ts", "x.mts" and "x/index.ts" are the same module (Hunter T9 M1).
+const loadPattern =
+  /(?:\bfrom\s*|\bimport\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)(["'`])([^"'`]+)\1/g;
+
+function loadedModules(file: string, source: string): string[] {
+  return [...source.matchAll(loadPattern)].flatMap(([, , specifier]) => {
+    let target: string;
+    if (specifier.startsWith("@/")) target = posix.join("src", specifier.slice(2));
+    else if (specifier.startsWith("."))
+      target = posix.join(posix.dirname(toPosix(file)), specifier);
+    else return [];
+    return [target.replace(/\.(ts|tsx|mts|cts|js|mjs)$/, "").replace(/\/index$/, "")];
+  });
+}
+
+const toPosix = (path: string) => path.split(sep).join("/");
+const loads = (file: string, source: string, module: string) =>
+  loadedModules(file, source).includes(module);
+const adminModule = "src/lib/auth/admin";
+const provisioningModule = "src/lib/auth/provisioning";
 
 const applicationFiles = allFiles.filter((path) => !keyHolders.includes(path));
 
@@ -45,23 +64,39 @@ describe("privileged credential isolation", () => {
 
     expect(source).not.toContain("SUPABASE_SECRET_KEY");
     expect(source).not.toContain("SERVICE_ROLE");
-    expect(source).not.toMatch(/from ["'][^"']*provisioning["']/);
+    expect(loads(path, source, provisioningModule)).toBe(false);
   });
 
-  it("recognises every way of loading the account operations", () => {
-    for (const source of [
-      'import { supabaseAuthAdmin } from "@/lib/auth/admin";',
-      'export { supabaseAuthAdmin } from "../auth/admin.ts";',
-      'const admin = await import("@/lib/auth/admin");',
-      "const admin = require(`../auth/admin`);",
-    ]) {
-      expect(adminImport.test(source)).toBe(true);
-    }
-    expect(adminImport.test('import { x } from "@/lib/auth/administration";')).toBe(false);
+  it.each([
+    ["src/app/page.tsx", 'import { supabaseAuthAdmin } from "@/lib/auth/admin";'],
+    ["src/lib/data/x.ts", 'export { supabaseAuthAdmin } from "../auth/admin.ts";'],
+    ["src/app/page.tsx", 'const admin = await import("@/lib/auth/admin/index.ts");'],
+    ["src/lib/auth/other.ts", "const admin = require(`./admin.mts`);"],
+  ])("recognises a load of the account operations from %s: %s", (file, source) => {
+    expect(loads(file, source, adminModule)).toBe(true);
+  });
+
+  it.each([
+    ["src/lib/auth/other.ts", 'import { invite } from "./provisioning.ts";'],
+    ["src/app/page.tsx", 'const cli = await import("@/lib/auth/provisioning");'],
+    ["src/app/page.tsx", 'const cli = require("../lib/auth/provisioning.mts");'],
+  ])("recognises a load of the provisioning module from %s: %s", (file, source) => {
+    expect(loads(file, source, provisioningModule)).toBe(true);
+  });
+
+  it("does not mistake a module of a similar name", () => {
+    expect(
+      loads("src/app/page.tsx", 'import { x } from "@/lib/auth/administration";', adminModule),
+    ).toBe(false);
+    expect(loads("src/app/admin/page.tsx", 'import { x } from "./admin";', adminModule)).toBe(
+      false,
+    );
   });
 
   it("lets only the people service import the account operations", () => {
-    const importers = allFiles.filter((path) => adminImport.test(readFileSync(path, "utf8")));
+    const importers = allFiles.filter((path) =>
+      loads(path, readFileSync(path, "utf8"), adminModule),
+    );
     expect(importers).toEqual([
       join("src", "lib", "data", "internal", "privileged", "people-service.ts"),
     ]);
