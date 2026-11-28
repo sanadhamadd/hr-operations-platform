@@ -13,10 +13,11 @@ import { createTestDatabase, testDatabaseName, type TestDatabase } from "./suppo
 
 const opened: TestDatabase[] = [];
 
+/** A fresh database, with asserted connections as the migration user and as root. */
 async function freshDatabase(tag: string, withMigrations?: readonly Migration[]) {
   const db = await createTestDatabase(import.meta.url, { tag, migrations: withMigrations ?? [] });
   opened.push(db);
-  return db;
+  return { ...db, admin: await db.as("admin"), root: await db.as("root") };
 }
 
 afterEach(async () => {
@@ -83,6 +84,45 @@ describe("the project's migrations", () => {
     ]);
     expect(indexes.find((index) => index.name === "title_unique")?.unique).toBe(true);
     expect(await recordedIds(db.admin)).toEqual(migrations.map((migration) => migration.id));
+  });
+
+  it("create the people and organisation collections with strict validators and their indexes", async () => {
+    const db = await freshDatabase("people", migrations);
+    const expectedIndexes: Record<string, string[]> = {
+      [collections.departments]: ["_id_", "code_unique"],
+      [collections.locations]: ["_id_", "code_unique"],
+      [collections.people]: [
+        "_id_",
+        "authUserId_unique",
+        "departmentId_familyName",
+        "employeeNumber_unique",
+        "locationId",
+        "managerId_employmentStatus",
+        "workEmail_unique",
+      ],
+    };
+
+    for (const [name, indexNames] of Object.entries(expectedIndexes)) {
+      const [info] = await db.admin.listCollections({ name }).toArray();
+      expect((info as { options: Document }).options).toMatchObject({
+        validationLevel: "strict",
+        validationAction: "error",
+        validator: { $jsonSchema: { additionalProperties: false } },
+      });
+      const indexes = await db.admin.collection(name).indexes();
+      expect(indexes.map((index) => index.name).sort()).toEqual(indexNames);
+    }
+
+    const people = await db.admin.collection(collections.people).indexes();
+    expect(people.find((index) => index.name === "authUserId_unique")).toMatchObject({
+      unique: true,
+      partialFilterExpression: { authUserId: { $exists: true } },
+    });
+    expect(people.find((index) => index.name === "workEmail_unique")).toMatchObject({
+      unique: true,
+      partialFilterExpression: { workEmail: { $exists: true } },
+    });
+    expect(people.find((index) => index.name === "employeeNumber_unique")?.unique).toBe(true);
   });
 
   it("are idempotent: a second run applies nothing and re-running up changes nothing", async () => {
@@ -174,7 +214,7 @@ describe("the migration runner", () => {
     const db = await freshDatabase("concurrent");
     const calls: number[] = [];
     const list = [tracked(1, calls, { delayMs: 100 }), tracked(2, calls, { delayMs: 100 })];
-    const second = db.connectAdmin().db(db.name);
+    const second = await db.connectAdmin();
 
     const results = await Promise.all([
       applyMigrations(db.admin, list, { lockPollMs: 20 }),
