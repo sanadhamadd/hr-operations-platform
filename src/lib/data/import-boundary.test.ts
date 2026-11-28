@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 
 import { ESLint } from "eslint";
 import { describe, expect, it } from "vitest";
@@ -35,38 +35,75 @@ function importedSpecifiers(source: string): string[] {
   return [...source.matchAll(specifierPattern)].map((match) => match[1]);
 }
 
-/** Resolves an import of the data module to its path below src/lib/data, or null. */
+/**
+ * Resolves an import of the data module to its normalised path below src/lib/data, or null.
+ * "." and ".." segments, backslashes, file extensions and a trailing /index are resolved first,
+ * so every spelling of the same module reaches the same verdict.
+ */
 function dataTarget(file: string, specifier: string): string | null {
+  const written = specifier.replace(/\\/g, "/");
   let target: string;
-  if (specifier.startsWith("@/")) {
-    target = `src/${specifier.slice(2)}`;
-  } else if (specifier.startsWith(".")) {
-    target = toPosix(relative(root, resolve(root, dirname(file), specifier)));
+  if (written.startsWith("@/")) {
+    target = posix.normalize(`src/${written.slice(2)}`);
+  } else if (written.startsWith(".")) {
+    target = toPosix(relative(root, resolve(root, dirname(file), written)));
   } else {
     return null;
   }
-  target = target.replace(/\.(ts|tsx|mts|js|mjs)$/, "");
+  target = target
+    .replace(/\/+$/, "")
+    .replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, "")
+    .replace(/(^|\/)index$/, "");
   if (target === "src/lib/data") return "";
   return target.startsWith("src/lib/data/") ? target.slice("src/lib/data/".length) : null;
 }
 
 const isDriver = (specifier: string) => specifier === "mongodb" || specifier.startsWith("mongodb/");
 
-function violations(file: string): string[] {
+function violationsIn(file: string, source: string): string[] {
   const inData = file.startsWith("src/lib/data/");
   const inDataTests = file.startsWith("tests/data/");
   const inScripts = file.startsWith("scripts/");
 
-  return importedSpecifiers(readFileSync(join(root, file), "utf8")).flatMap((specifier) => {
+  return importedSpecifiers(source).flatMap((specifier) => {
     if (isDriver(specifier)) return inData ? [] : [`${file} imports ${specifier}`];
 
     const target = dataTarget(file, specifier);
     if (target === null || inData || inDataTests) return [];
-    if (target.startsWith("access/")) return [];
+    if (target === "access" || target.startsWith("access/")) return [];
     if (inScripts && target === "internal/setup") return [];
     return [`${file} imports internal data module ${specifier}`];
   });
 }
+
+const violations = (file: string) => violationsIn(file, readFileSync(join(root, file), "utf8"));
+
+// Spellings that all reach an internal module, and must all be refused by both guards.
+const internalSpellings: [file: string, specifier: string][] = [
+  ["src/app/example/route.ts", "@/lib/data/access/../internal/client"],
+  ["src/app/example/route.ts", "@/lib/data/access/./../internal/client"],
+  ["src/app/example/route.ts", "@/lib/data/./internal/client"],
+  ["src/app/example/route.ts", "@/lib/auth/../data/internal/client"],
+  ["src/app/example/route.ts", "@/lib/data/internal/client.ts"],
+  ["src/app/example/route.ts", "@/lib/data/internal/client/index"],
+  ["src/app/example/route.ts", "@/lib/data/index"],
+  ["src/app/example/route.ts", "@\\lib\\data\\internal\\client"],
+  ["src/app/example/route.ts", "../../lib/data/internal/client"],
+  ["src/app/example/route.ts", "../../lib/data/access/../internal/client"],
+  ["src/app/example/route.ts", "../../lib/auth/../data/internal/client"],
+  ["src/app/example/route.ts", "..\\..\\lib\\data\\internal\\client"],
+  ["src/lib/auth/example.ts", "../data/access/../internal/client"],
+  ["scripts/example.ts", "../src/lib/data/internal/setup/../client"],
+];
+
+// Spellings of the access modules that both guards must accept.
+const accessSpellings: [file: string, specifier: string][] = [
+  ["src/app/example/route.ts", "@/lib/data/access/requests"],
+  ["src/app/example/route.ts", "@/lib/data/access/requests.ts"],
+  ["src/app/example/route.ts", "@/lib/data/access"],
+  ["src/app/example/route.ts", "../../lib/data/access/requests"],
+  ["src/lib/auth/example.ts", "../data/access/requests"],
+];
 
 describe("data access boundary", () => {
   it("scans the application, test, script and configuration files", () => {
@@ -107,6 +144,14 @@ describe("data access boundary", () => {
     expect(dataTarget("scripts/setup.ts", "../src/lib/data/internal/setup")).toBe("internal/setup");
     expect(dataTarget("src/app/page.tsx", "@/lib/data")).toBe("");
     expect(dataTarget("src/app/page.tsx", "@/lib/auth/session")).toBeNull();
+  });
+
+  it.each(internalSpellings)("refuses %s importing %s", (file, specifier) => {
+    expect(violationsIn(file, `import { value } from "${specifier}";`)).toHaveLength(1);
+  });
+
+  it.each(accessSpellings)("accepts %s importing %s", (file, specifier) => {
+    expect(violationsIn(file, `import { value } from "${specifier}";`)).toEqual([]);
   });
 
   it.each(scannedFiles)("%s respects the data boundary", (file) => {
@@ -151,7 +196,17 @@ describe("the no-restricted-imports rule", () => {
     ["tests/data/example.test.ts", 'import { value } from "mongodb";'],
     ["tests/integration/example.test.ts", 'import { value } from "@/lib/data/internal/setup";'],
   ])("rejects %s importing: %s", async (filePath, code) => {
-    expect(await restrictedImportErrors(filePath, code)).toBe(1);
+    expect(await restrictedImportErrors(filePath, code)).toBeGreaterThan(0);
+  });
+
+  it.each(internalSpellings)("rejects %s importing %s", async (filePath, specifier) => {
+    const code = `import { value } from ${JSON.stringify(specifier)};`;
+    expect(await restrictedImportErrors(filePath, code)).toBeGreaterThan(0);
+  });
+
+  it.each(accessSpellings)("allows %s importing %s", async (filePath, specifier) => {
+    const code = `import { value } from ${JSON.stringify(specifier)};`;
+    expect(await restrictedImportErrors(filePath, code)).toBe(0);
   });
 
   it.each([

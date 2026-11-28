@@ -36,7 +36,8 @@ describe("the exampleItems validator", () => {
   });
 
   it("rejects a document missing a required field", async () => {
-    const { title: _title, ...withoutTitle } = validItem();
+    const withoutTitle: Partial<ReturnType<typeof validItem>> = validItem();
+    delete withoutTitle.title;
     await expect(items().insertOne(withoutTitle)).rejects.toMatchObject(validationFailed);
   });
 

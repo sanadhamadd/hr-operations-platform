@@ -17,12 +17,27 @@ const driverRestrictions = {
   patterns: [{ group: ["mongodb/*"], message: driverMessage }],
 };
 
+// A lint rule sees the specifier as written and cannot resolve it, so spellings that hide where an
+// import goes are refused outright: a ./ or ../ segment after a directory name (such as
+// "@/lib/data/access/../internal/client") and backslashes. The lib/data patterns below then only
+// ever see normalised paths.
+const normalisedPathMessage =
+  "Write import paths without ./ or ../ after a directory name and without backslashes.";
+const normalisedPathPatterns = [
+  { regex: "(^|/)[^./][^/]*/(.*/)?\\.\\.?(/|$)", message: normalisedPathMessage },
+  { regex: "\\\\", message: normalisedPathMessage },
+];
+
 function dataRestriction(regexes, message) {
   return [
     "error",
     {
       ...driverRestrictions,
-      patterns: [...driverRestrictions.patterns, ...regexes.map((regex) => ({ regex, message }))],
+      patterns: [
+        ...driverRestrictions.patterns,
+        ...normalisedPathPatterns,
+        ...regexes.map((regex) => ({ regex, message })),
+      ],
     },
   ];
 }
