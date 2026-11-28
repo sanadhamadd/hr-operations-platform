@@ -12,6 +12,8 @@ import { forbiddenRequest, seeOther } from "@/lib/auth/http";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { createClient } from "@/lib/supabase/server";
 
+import { clearRecoveryMarker, hasRecoveryMarker } from "../recovery-marker";
+
 export async function POST(request: NextRequest) {
   if (!isSameOriginRequest(request)) {
     return forbiddenRequest();
@@ -36,6 +38,12 @@ export async function POST(request: NextRequest) {
 
   const { error } = await supabase.auth.updateUser({ password });
   if (error) return retry("rejected");
+
+  if (hasRecoveryMarker(request)) {
+    // A reset may follow a compromise, so it ends every session of the account, this one included.
+    await supabase.auth.signOut({ scope: "global" });
+    return clearRecoveryMarker(seeOther(`${loginPath}?notice=password-reset`));
+  }
 
   const { data } = await supabase.rpc("current_membership");
   const membership = parseMembership(data);
