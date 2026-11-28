@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { rootUrlFromEnvironment } from "./environment";
-import { notReadyMessage } from "./global-setup";
+import { notReadyMessage, wrongPasswordMessage } from "./global-setup";
 
 const script = join(process.cwd(), "scripts", "data-env.mjs");
 
@@ -32,6 +32,15 @@ describe("the root password script", () => {
     expect(output).not.toContain(password);
   });
 
+  it("restricts a hand-made file to its owner", () => {
+    const directory = freshDirectory();
+    const path = join(directory, ".env.data");
+    writeFileSync(path, `MONGODB_ROOT_PASSWORD=${"x".repeat(40)}\n`, { mode: 0o644 });
+
+    expect(runScript(directory).status).toBe(0);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+
   it("keeps an existing valid password", () => {
     const directory = freshDirectory();
     runScript(directory);
@@ -45,6 +54,16 @@ describe("the root password script", () => {
     ["a missing value", "OTHER_SETTING=1\n", ""],
     ["an empty value", "MONGODB_ROOT_PASSWORD=\n", ""],
     ["a short value", "MONGODB_ROOT_PASSWORD=short-secret-value\n", "short-secret-value"],
+    [
+      "a quoted value",
+      'MONGODB_ROOT_PASSWORD="a-long-enough-quoted-secret-value"\n',
+      "a-long-enough-quoted-secret-value",
+    ],
+    [
+      "a value with a dollar sign",
+      "MONGODB_ROOT_PASSWORD=a-long-enough-secret-$value-here\n",
+      "a-long-enough-secret-$value-here",
+    ],
     [
       "a value with spaces",
       "MONGODB_ROOT_PASSWORD=a long secret value with spaces\n",
@@ -106,7 +125,11 @@ describe("the data tests' root connection", () => {
       missing = (error as Error).message;
     }
 
-    for (const message of [missing, notReadyMessage(120_000, "MongoServerSelectionError")]) {
+    for (const message of [
+      missing,
+      notReadyMessage(120_000, "MongoServerSelectionError"),
+      wrongPasswordMessage,
+    ]) {
       expect(message).not.toBe("");
       expect(message).not.toContain(secret);
       expect(message).not.toContain(url);
