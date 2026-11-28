@@ -420,3 +420,36 @@ describe("the no-restricted-imports rule", () => {
     expect(await restrictedImportErrors(filePath, code)).toBe(0);
   });
 });
+
+/**
+ * The access matrix's meta-test discovers modules at the top level of src/lib/data/access, by
+ * .ts file name. A subfolder or a .tsx file there would hold access functions it never sees, so
+ * the layout itself is checked (Hunter T5b M1).
+ */
+function accessLayoutViolations(entries: { name: string; isDirectory: boolean }[]): string[] {
+  return entries.flatMap(({ name, isDirectory }) => {
+    if (isDirectory) return [`subfolder ${name}`];
+    if (name.endsWith(".tsx")) return [`.tsx file ${name}`];
+    return [];
+  });
+}
+
+describe("the access folder layout", () => {
+  it("has no subfolders and no .tsx files, so every access module is discovered", () => {
+    const entries = readdirSync(join(root, "src/lib/data/access"), { withFileTypes: true }).map(
+      (entry) => ({ name: entry.name, isDirectory: entry.isDirectory() }),
+    );
+    expect(entries.length).toBeGreaterThan(3);
+    expect(accessLayoutViolations(entries)).toEqual([]);
+  });
+
+  it("would refuse a subfolder or a .tsx file (fixture)", () => {
+    expect(
+      accessLayoutViolations([
+        { name: "people.ts", isDirectory: false },
+        { name: "hidden", isDirectory: true },
+        { name: "widgets.tsx", isDirectory: false },
+      ]),
+    ).toEqual(["subfolder hidden", ".tsx file widgets.tsx"]);
+  });
+});
