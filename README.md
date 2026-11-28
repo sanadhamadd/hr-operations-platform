@@ -102,8 +102,12 @@ evaluation of answer quality and citations, and possibly n8n for selected extern
 These are candidate directions. No AI model, retrieval pipeline or automation service is integrated
 or chosen yet.
 
+**Decided, not yet implemented:** memberships and HR data will move to MongoDB, with Supabase Auth
+kept for sign-in. The reasoning, the options considered and what replaces each PostgreSQL guarantee
+are in [Decisions](docs/decisions/0001-mongodb-for-hr-data.md).
+
 The engineering goals behind the project are secure authentication and authorization, careful
-PostgreSQL data modelling with transactional workflows, reliable automation, testable code and a
+data modelling with transactional workflows, reliable automation, testable code and a
 clear, accessible interface.
 
 ### Authentication and authorization
@@ -136,8 +140,9 @@ clear, accessible interface.
 The next milestones build on the current foundation. Their order and scope may change as the
 project develops.
 
-1. **HR data model:** the PostgreSQL schema for policies, forms, requests and review items, using
-   the authorization approach already tested in `authorization-feasibility.test.sql`.
+1. **HR data model:** the MongoDB data model for memberships, policies, forms, requests and review
+   items, with authorization enforced and tested as described in the
+   [decision record](docs/decisions/0001-mongodb-for-hr-data.md).
 2. **Policy knowledge and assistant:** a curated policy and FAQ knowledge base with source-grounded
    answers, citations, a clear response when no policy applies, and an evaluation set to measure
    answer quality.
