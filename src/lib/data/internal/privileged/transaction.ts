@@ -156,6 +156,29 @@ export function transactionContext(db: Db, session: ClientSession): Tx {
   });
 }
 
+/** A transaction, with every retry, ran past its time limit and was abandoned. */
+export class TransactionTimeLimit extends Error {
+  constructor(limitMs: number) {
+    super(`The transaction did not finish within ${limitMs} ms and was abandoned.`);
+    this.name = "TransactionTimeLimit";
+  }
+}
+
+/** The default time limit for one transaction, every retry and the commit included. */
+export const defaultTransactionTimeLimitMs = 10_000;
+
+/** Rejects with TransactionTimeLimit at `deadline` unless `work` settles first. */
+function beforeDeadline<T>(work: Promise<T>, deadline: number, limitMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new TransactionTimeLimit(limitMs)),
+      Math.max(0, deadline - Date.now()),
+    );
+  });
+  return Promise.race([work, expiry]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Runs `work` as one multi-document transaction: snapshot reads, majority writes, primary only.
  *
@@ -164,6 +187,10 @@ export function transactionContext(db: Db, session: ClientSession): Tx {
  * contain database work through `tx` only: a Supabase call, an email or an outbox send inside it
  * would run again on every retry.
  *
+ * Every attempt and the commit share one time limit. An attempt that is still running at the
+ * limit is abandoned with TransactionTimeLimit, which is not retried, so the driver aborts the
+ * transaction instead of retrying for up to two minutes; no attempt starts after the limit.
+ *
  * The client is the people admin user's. Privileged modules must not query it directly; the scan
  * in transaction.test.ts refuses .db(), .collection() and sessions anywhere else in privileged/.
  */
@@ -171,13 +198,22 @@ export async function inTransaction<T>(
   client: MongoClient,
   database: string,
   work: (tx: Tx) => Promise<T>,
+  { timeLimitMs = defaultTransactionTimeLimitMs }: { timeLimitMs?: number } = {},
 ): Promise<T> {
   const db = client.db(database);
+  const deadline = Date.now() + timeLimitMs;
   return client.withSession((session) =>
-    session.withTransaction(() => work(transactionContext(db, session)), {
-      readConcern: { level: "snapshot" },
-      writeConcern: { w: "majority" },
-      readPreference: "primary",
-    }),
+    session.withTransaction(
+      () => {
+        if (Date.now() >= deadline) throw new TransactionTimeLimit(timeLimitMs);
+        return beforeDeadline(work(transactionContext(db, session)), deadline, timeLimitMs);
+      },
+      {
+        readConcern: { level: "snapshot" },
+        writeConcern: { w: "majority" },
+        readPreference: "primary",
+        maxCommitTimeMS: timeLimitMs,
+      },
+    ),
   );
 }

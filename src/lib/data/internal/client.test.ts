@@ -32,4 +32,10 @@ describe("getDatabase (Hunter T5a L2)", () => {
     expect(otherDatabase.databaseName).toBe("cache_c");
     expect(otherServer.client).not.toBe(first.client);
   });
+
+  it("gives up on an unreachable server after about two seconds", () => {
+    expect(getDatabase(settings(27104, "cache_d")).client.options.serverSelectionTimeoutMS).toBe(
+      2_000,
+    );
+  });
 });

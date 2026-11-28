@@ -5,13 +5,16 @@
  * See AI_POLICY.md.
  */
 
+import { MongoClient } from "mongodb";
 import { describe, expect, it } from "vitest";
 
 import {
   checkedClient,
+  insecureProcessMessage,
   insecureTransportMessage,
   isValidDatabaseName,
   readDataConfig,
+  requireSecureTransport,
 } from "./config";
 import { createMongoClient } from "./connection";
 
@@ -130,5 +133,29 @@ describe("transport security", () => {
   it("refuses in createMongoClient and accepts the local container URL there", () => {
     expect(() => createMongoClient("mongodb://db.example.com/")).toThrow(insecureTransportMessage);
     expect(() => createMongoClient(valid.MONGODB_URL)).not.toThrow();
+  });
+});
+
+describe("NODE_TLS_REJECT_UNAUTHORIZED=0", () => {
+  const off = { NODE_TLS_REJECT_UNAUTHORIZED: "0" };
+  const remote = new MongoClient("mongodb://app:secret@db.example.com:27017/?tls=true");
+  const local = new MongoClient("mongodb://app:secret@127.0.0.1:27018/?directConnection=true");
+
+  it("is refused for a remote host, even with TLS on", () => {
+    expect(() => requireSecureTransport(remote, off)).toThrow(insecureProcessMessage);
+  });
+
+  it("is refused in production, even for the local container", () => {
+    expect(() => requireSecureTransport(local, { ...off, NODE_ENV: "production" })).toThrow(
+      insecureProcessMessage,
+    );
+  });
+
+  it("is tolerated for the local container in development", () => {
+    expect(() => requireSecureTransport(local, off)).not.toThrow();
+  });
+
+  it("names no credential in its message", () => {
+    expect(insecureProcessMessage).not.toContain("secret");
   });
 });

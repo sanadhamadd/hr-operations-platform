@@ -56,6 +56,8 @@ export function assertLocalTarget(url: string, env: Record<string, string | unde
 const stableId = (kind: string, key: string) =>
   new ObjectId(createHash("sha256").update(`larkspur:${kind}:${key}`).digest("hex").slice(0, 24));
 
+const seedTimeLimitMs = 30_000;
+
 export type SeedResult = { inserted: number; guardsRestored: number };
 
 /**
@@ -72,11 +74,32 @@ export async function seedOrganisation(
   const client = new MongoClient(url, { writeConcern: { w: "majority" } });
   try {
     await assertMigrated(client.db(database));
+    // One time limit for every attempt and the commit, so a stalled seed is abandoned rather than
+    // retried by the driver for up to two minutes.
+    const deadline = Date.now() + seedTimeLimitMs;
     return await client.withSession((session) =>
-      session.withTransaction(() => seedIn(client.db(database), session), {
-        readConcern: { level: "snapshot" },
-        writeConcern: { w: "majority" },
-      }),
+      session.withTransaction(
+        async () => {
+          if (Date.now() >= deadline) throw new SeedRefused("The seed ran past its time limit.");
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const expiry = new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new SeedRefused("The seed ran past its time limit.")),
+              Math.max(0, deadline - Date.now()),
+            );
+          });
+          try {
+            return await Promise.race([seedIn(client.db(database), session), expiry]);
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+        {
+          readConcern: { level: "snapshot" },
+          writeConcern: { w: "majority" },
+          maxCommitTimeMS: seedTimeLimitMs,
+        },
+      ),
     );
   } finally {
     await client.close();

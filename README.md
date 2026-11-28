@@ -191,6 +191,8 @@ npm ci
 npm run supabase:start     # requires Docker
 npm run db:migrate
 cp .env.example .env.local # then fill in the keys shown by `npm run supabase:status`
+npm run data:start         # local MongoDB, with a generated root password
+npm run data:setup         # MongoDB roles, users (passwords from .env.local) and migrations
 npm run auth:provision -- create jordan.lee@example.com employee
 npm run auth:provision -- create sam.rivera@example.com hr
 npm run dev
@@ -239,6 +241,7 @@ images. Everything runs locally; no hosted Supabase project is used.
 | `npm run db:test`          | Run the database tests against the local database                                                                                               |
 | `npm run db:stop`          | Stop the local Supabase containers (data is kept)                                                                                               |
 | `npm run auth:provision`   | Create, invite, re-enable or disable local accounts                                                                                             |
+| `npm run data:setup`       | Create or update the MongoDB roles and users and apply pending migrations                                                                       |
 | `npm run data:seed`        | Add the synthetic Larkspur Works organisation (30 people, no accounts, so its managers take new reports only once invited) to the local MongoDB |
 
 ## Testing and CI
