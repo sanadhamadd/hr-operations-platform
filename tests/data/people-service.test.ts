@@ -131,7 +131,7 @@ describe("who may change people", () => {
     const target = await addPerson();
 
     await expect(
-      service.updatePerson(user, target._id as never, 1, { jobTitle: "Changed" }),
+      service.updatePerson(user, String(target._id), 1, { jobTitle: "Changed" }),
     ).rejects.toMatchObject({ code: "not_authorized" });
     expect(await personNow(target._id)).toMatchObject({
       jobTitle: "Payroll specialist",
@@ -143,7 +143,7 @@ describe("who may change people", () => {
   it("refuses an account without a membership", async () => {
     const target = await addPerson();
     await expect(
-      service.updatePerson(actingUser({ userId: uuid() }), target._id as never, 1, {
+      service.updatePerson(actingUser({ userId: uuid() }), String(target._id), 1, {
         jobTitle: "x",
       }),
     ).rejects.toMatchObject({ code: "not_authorized" });
@@ -151,9 +151,9 @@ describe("who may change people", () => {
 
   it("lets active HR with people.manage change a person and records one audit event", async () => {
     const target = await addPerson();
-    const result = await service.updatePerson(hr.user, target._id as never, 1, {
+    const result = await service.updatePerson(hr.user, String(target._id), 1, {
       jobTitle: "Senior payroll specialist",
-      departmentId: org.otherDepartmentId as never,
+      departmentId: String(org.otherDepartmentId),
     });
 
     expect(result).toEqual({ version: 2 });
@@ -180,7 +180,7 @@ describe("who may change people", () => {
 describe("audit records", () => {
   it("never hold names or job titles, only that they changed", async () => {
     const target = await addPerson();
-    await service.updatePerson(hr.user, target._id as never, 1, {
+    await service.updatePerson(hr.user, String(target._id), 1, {
       name: { given: "Rowan", family: "Ellis" },
       jobTitle: "Benefits lead",
     });
@@ -194,7 +194,7 @@ describe("audit records", () => {
     const target = await addPerson();
     const other = await addMember();
     await expect(
-      service.updatePerson(hr.user, target._id as never, 1, {
+      service.updatePerson(hr.user, String(target._id), 1, {
         jobTitle: "x",
         actor: { kind: "person", personId: other.person._id },
       } as never),
@@ -205,13 +205,13 @@ describe("audit records", () => {
 
 describe("references", () => {
   it.each([
-    ["an unknown department", () => ({ departmentId: objectId() })],
-    ["an unknown location", () => ({ locationId: objectId() })],
-    ["an unknown manager", () => ({ managerId: objectId() })],
+    ["an unknown department", () => ({ departmentId: String(objectId()) })],
+    ["an unknown location", () => ({ locationId: String(objectId()) })],
+    ["an unknown manager", () => ({ managerId: String(objectId()) })],
   ])("refuses %s", async (_case, changes) => {
     const target = await addPerson();
     await expect(
-      service.updatePerson(hr.user, target._id as never, 1, changes()),
+      service.updatePerson(hr.user, String(target._id), 1, changes()),
     ).rejects.toMatchObject({ code: "invalid_reference" });
     expect((await personNow(target._id))?.version).toBe(1);
   });
@@ -219,7 +219,7 @@ describe("references", () => {
   it("refuses a person as their own manager", async () => {
     const target = await addPerson();
     await expect(
-      service.updatePerson(hr.user, target._id as never, 1, { managerId: target._id as never }),
+      service.updatePerson(hr.user, String(target._id), 1, { managerId: String(target._id) }),
     ).rejects.toMatchObject({ code: "invalid_reference" });
   });
 
@@ -233,7 +233,7 @@ describe("references", () => {
     const manager = await makeManager();
     const target = await addPerson();
     await expect(
-      service.updatePerson(hr.user, target._id as never, 1, { managerId: manager._id as never }),
+      service.updatePerson(hr.user, String(target._id), 1, { managerId: String(manager._id) }),
     ).rejects.toMatchObject({ code: "invalid_reference" });
   });
 
@@ -243,8 +243,8 @@ describe("references", () => {
     const guards = root.collection<{ _id: string; version: number }>(collections.orgGuards);
     const before = (await guards.findOne({ _id: "reportingLines" }))!.version;
 
-    await service.updatePerson(hr.user, target._id as never, 1, {
-      managerId: manager._id as never,
+    await service.updatePerson(hr.user, String(target._id), 1, {
+      managerId: String(manager._id),
     });
 
     expect((await personNow(target._id))?.managerId).toEqual(manager._id);
@@ -255,16 +255,16 @@ describe("references", () => {
 describe("changes to one's own record", () => {
   it.each([
     ["manager", () => ({ managerId: null })],
-    ["department", () => ({ departmentId: org.otherDepartmentId })],
+    ["department", () => ({ departmentId: String(org.otherDepartmentId) })],
   ])("refuses an HR member changing their own %s", async (_case, changes) => {
     await expect(
-      service.updatePerson(hr.user, hr.person._id as never, 1, changes() as never),
+      service.updatePerson(hr.user, String(hr.person._id), 1, changes() as never),
     ).rejects.toMatchObject({ code: "self_change" });
   });
 
   it("still lets an HR member correct their own job title", async () => {
     await expect(
-      service.updatePerson(hr.user, hr.person._id as never, 1, { jobTitle: "HR lead" }),
+      service.updatePerson(hr.user, String(hr.person._id), 1, { jobTitle: "HR lead" }),
     ).resolves.toEqual({ version: 2 });
   });
 });
@@ -273,26 +273,26 @@ describe("leaving dates", () => {
   it("refuses a leaving date for someone who is not terminated", async () => {
     const target = await addPerson();
     await expect(
-      service.updatePerson(hr.user, target._id as never, 1, { leftOn: new Date("2026-06-30") }),
+      service.updatePerson(hr.user, String(target._id), 1, { leftOn: new Date("2026-06-30") }),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
   it("refuses terminating someone without a leaving date", async () => {
     const target = await addPerson();
     await expect(
-      service.updatePerson(hr.user, target._id as never, 1, { employmentStatus: "terminated" }),
+      service.updatePerson(hr.user, String(target._id), 1, { employmentStatus: "terminated" }),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
   it("terminates with a leaving date, and clears it when the person returns", async () => {
     const target = await addPerson();
-    await service.updatePerson(hr.user, target._id as never, 1, {
+    await service.updatePerson(hr.user, String(target._id), 1, {
       employmentStatus: "terminated",
       leftOn: new Date("2026-06-30"),
     });
     expect((await personNow(target._id))?.leftOn).toEqual(new Date("2026-06-30"));
 
-    await service.updatePerson(hr.user, target._id as never, 2, { employmentStatus: "active" });
+    await service.updatePerson(hr.user, String(target._id), 2, { employmentStatus: "active" });
     const after = await personNow(target._id);
     expect(after?.employmentStatus).toBe("active");
     expect(after).not.toHaveProperty("leftOn");
@@ -301,7 +301,7 @@ describe("leaving dates", () => {
   it("refuses changes to an anonymised record", async () => {
     const target = await addAnonymised();
     await expect(
-      service.updatePerson(hr.user, target._id as never, 1, { jobTitle: "x" }),
+      service.updatePerson(hr.user, String(target._id), 1, { jobTitle: "x" }),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 });
@@ -309,9 +309,9 @@ describe("leaving dates", () => {
 describe("versions", () => {
   it("refuses a stale version without changing anything", async () => {
     const target = await addPerson();
-    await service.updatePerson(hr.user, target._id as never, 1, { jobTitle: "First" });
+    await service.updatePerson(hr.user, String(target._id), 1, { jobTitle: "First" });
     await expect(
-      service.updatePerson(hr.user, target._id as never, 1, { jobTitle: "Second" }),
+      service.updatePerson(hr.user, String(target._id), 1, { jobTitle: "Second" }),
     ).rejects.toMatchObject({ code: "conflict" });
     expect(await personNow(target._id)).toMatchObject({ jobTitle: "First", version: 2 });
     expect(await eventsFor(target._id)).toHaveLength(1);
@@ -320,8 +320,8 @@ describe("versions", () => {
   it("lets exactly one of two concurrent changes from the same version commit", async () => {
     const target = await addPerson();
     const results = await Promise.allSettled([
-      service.updatePerson(hr.user, target._id as never, 1, { jobTitle: "From the first form" }),
-      service.updatePerson(hr.user, target._id as never, 1, { jobTitle: "From the second form" }),
+      service.updatePerson(hr.user, String(target._id), 1, { jobTitle: "From the first form" }),
+      service.updatePerson(hr.user, String(target._id), 1, { jobTitle: "From the second form" }),
     ]);
 
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
@@ -329,5 +329,114 @@ describe("versions", () => {
     expect(refused.reason).toMatchObject({ code: "conflict" });
     expect((await personNow(target._id))?.version).toBe(2);
     expect(await eventsFor(target._id)).toHaveLength(1);
+  });
+});
+
+describe("hardened inputs", () => {
+  it("refuses a person id that is an operator object, selecting nobody", async () => {
+    const target = await addPerson();
+    await expect(
+      service.updatePerson(hr.user, { $ne: null } as never, 1, { jobTitle: "Changed" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    expect(await personNow(target._id)).toMatchObject({
+      jobTitle: "Payroll specialist",
+      version: 1,
+    });
+  });
+
+  it.each([
+    ["an ObjectId instead of its string", (id: unknown) => id],
+    ["an uppercase id", (id: unknown) => String(id).toUpperCase()],
+    ["an id with extra characters", (id: unknown) => `${String(id)}0`],
+  ])("refuses %s as the person id", async (_case, shape) => {
+    const target = await addPerson();
+    await expect(
+      service.updatePerson(hr.user, shape(target._id) as never, 1, { jobTitle: "x" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
+
+  it("refuses an operator object in a reference field", async () => {
+    const target = await addPerson();
+    await expect(
+      service.updatePerson(hr.user, String(target._id), 1, { managerId: { $ne: null } } as never),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
+
+  it("refuses an acting user whose id is not an account id", async () => {
+    const target = await addPerson();
+    const forged = { authUserId: { $ne: null } } as never;
+    await expect(
+      service.updatePerson(forged, String(target._id), 1, { jobTitle: "x" }),
+    ).rejects.toMatchObject({ code: "not_authorized" });
+    expect(() => actingUser({ userId: "not-a-uuid" })).toThrow();
+  });
+
+  it("ignores inherited fields and refuses getters", async () => {
+    const target = await addPerson();
+    const inherited = Object.create({
+      managerId: null,
+      departmentId: String(org.otherDepartmentId),
+    });
+    inherited.jobTitle = "Inherited test";
+    await expect(
+      service.updatePerson(hr.user, String(target._id), 1, inherited),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+
+    const withGetter = Object.defineProperty({}, "jobTitle", {
+      get: () => "From a getter",
+      enumerable: true,
+    });
+    await expect(
+      service.updatePerson(hr.user, String(target._id), 1, withGetter),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    expect((await personNow(target._id))?.version).toBe(1);
+  });
+});
+
+describe("leaving dates and start dates", () => {
+  it("refuses a leaving date before the start date", async () => {
+    const target = await addPerson();
+    await expect(
+      service.updatePerson(hr.user, String(target._id), 1, {
+        employmentStatus: "terminated",
+        leftOn: new Date("2025-12-31"),
+      }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
+
+  it("refuses moving the start date after an existing leaving date", async () => {
+    const target = await addPerson({
+      employmentStatus: "terminated",
+      leftOn: new Date("2026-06-30"),
+    });
+    await expect(
+      service.updatePerson(hr.user, String(target._id), 1, { startDate: new Date("2026-07-01") }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
+
+  it("accepts a leaving date on the start date", async () => {
+    const target = await addPerson();
+    await expect(
+      service.updatePerson(hr.user, String(target._id), 1, {
+        employmentStatus: "terminated",
+        leftOn: new Date("2026-01-05"),
+      }),
+    ).resolves.toEqual({ version: 2 });
+  });
+});
+
+describe("an acting HR member who has left", () => {
+  it("is refused even with an active membership and people.manage", async () => {
+    const leaver = await addMember();
+    await root
+      .collection(collections.people)
+      .updateOne(
+        { _id: leaver.person._id as never },
+        { $set: { employmentStatus: "terminated", leftOn: new Date("2026-06-30") } },
+      );
+    const target = await addPerson();
+    await expect(
+      service.updatePerson(leaver.user, String(target._id), 1, { jobTitle: "x" }),
+    ).rejects.toMatchObject({ code: "not_authorized" });
   });
 });

@@ -22,7 +22,7 @@ function sourceFiles(directory: string): string[] {
 const unusedClient = {} as MongoClient;
 const service = createPeopleService({ client: unusedClient, database: "unused" });
 const user = actingUser({ userId: "00000000-0000-4000-8000-000000000001" });
-const someId = { _bsontype: "ObjectId" } as never;
+const someId = "64b7f0c2a1b2c3d4e5f60718";
 
 describe("people service input", () => {
   it.each([
@@ -30,8 +30,10 @@ describe("people service input", () => {
     ["an attempt to set the actor", { actor: { kind: "cli" } }],
     ["an attempt to set the version", { version: 7 }],
     ["an attempt to set the id", { _id: someId }],
+    ["an inherited-only object", Object.create({ jobTitle: "inherited" })],
     ["no changes at all", {}],
-    ["a department id that is not an ObjectId", { departmentId: "64b7f0c2a1b2c3d4e5f60718" }],
+    ["a department id that is an operator object", { departmentId: { $ne: null } }],
+    ["a department id of the wrong shape", { departmentId: "64B7F0C2A1B2C3D4E5F60718" }],
     ["a start date that is not a date", { startDate: "2026-01-05" }],
     ["an unknown employment status", { employmentStatus: "retired" }],
   ])("refuses %s before touching the database", async (_case, changes) => {
@@ -50,6 +52,7 @@ describe("people service input", () => {
     expect(Object.keys(user)).toEqual(["authUserId"]);
     // @ts-expect-error: a plain object is not an ActingUser.
     void service.updatePerson({ authUserId: "x" }, someId, 1, { jobTitle: "x" }).catch(() => {});
+    expect(() => actingUser({ userId: "not-an-account-id" })).toThrow();
   });
 });
 
