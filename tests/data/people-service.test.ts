@@ -302,7 +302,12 @@ describe("leaving dates", () => {
     });
     expect((await personNow(target._id))?.leftOn).toEqual(new Date("2026-06-30"));
 
-    await service.updatePerson(hr.user, String(target._id), 2, { employmentStatus: "active" });
+    // A returning person is placed again, so they need a valid manager (Hunter T3b2 M1).
+    const { person: manager } = await addMember({ role: "manager", permissions: [] });
+    await service.updatePerson(hr.user, String(target._id), 2, {
+      employmentStatus: "active",
+      managerId: String(manager._id),
+    });
     const after = await personNow(target._id);
     expect(after?.employmentStatus).toBe("active");
     expect(after).not.toHaveProperty("leftOn");
