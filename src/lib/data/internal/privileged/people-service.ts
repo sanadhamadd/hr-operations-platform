@@ -14,7 +14,7 @@ import { supabaseAuthAdmin, type AuthAdmin } from "@/lib/auth/admin";
 
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
-import { inTransaction, type Tx } from "./transaction";
+import { inTransaction, type OrgGuardId, type Tx } from "./transaction";
 
 /*
  * The privileged writer of people records, and the only module that reads
@@ -226,6 +226,59 @@ function sameId(a: unknown, b: unknown): boolean {
   return a != null && b != null && String(a) === String(b);
 }
 
+const touchedGuards = new WeakMap<Tx, Set<OrgGuardId>>();
+
+/** Touches each guard at most once per transaction attempt, so one change counts once. */
+async function touchOnce(tx: Tx, names: OrgGuardId[]): Promise<void> {
+  const touched = touchedGuards.get(tx) ?? new Set<OrgGuardId>();
+  touchedGuards.set(tx, touched);
+  const fresh = names.filter((name) => !touched.has(name));
+  for (const name of fresh) touched.add(name);
+  if (fresh.length > 0) await tx.touchGuards(fresh);
+}
+
+/** The deepest reporting chain the cycle check follows before refusing the change. */
+const maxReportingDepth = 256;
+
+const currentPeople = { employmentStatus: { $ne: "terminated" }, anonymisedAt: { $exists: false } };
+
+/** Counts current people without a manager, other than `excludeId`. */
+const countRoots = (tx: Tx, excludeId: unknown) =>
+  tx.people.countDocuments({ _id: { $ne: excludeId }, managerId: null, ...currentPeople });
+
+/**
+ * Checks a change of `person`'s manager: no reporting cycle, and exactly one root (a current
+ * person without a manager) in the organisation. Callers touch reportingLines in the same
+ * transaction, so two concurrent changes cannot both pass on stale reads.
+ */
+async function checkReportingLine(
+  tx: Tx,
+  person: Record<string, unknown>,
+  managerId: ObjectId | null,
+): Promise<void> {
+  const isCurrent = person.employmentStatus !== "terminated" && !person.anonymisedAt;
+  if (managerId === null) {
+    if (person.managerId != null && isCurrent && (await countRoots(tx, person._id)) > 0) {
+      fail("invalid_reference", "Only one person may have no manager, and one already has none.");
+    }
+    return;
+  }
+
+  let cursor: unknown = managerId;
+  for (let step = 0; cursor != null; step += 1) {
+    if (step >= maxReportingDepth) fail("invalid_reference", "The reporting chain is too deep.");
+    if (sameId(cursor, person._id)) {
+      fail("invalid_reference", "This would create a reporting cycle.");
+    }
+    const above = await tx.people.findOne({ _id: cursor }, { projection: { managerId: 1 } });
+    cursor = above?.managerId ?? null;
+  }
+
+  if (person.managerId == null && isCurrent && (await countRoots(tx, person._id)) === 0) {
+    fail("invalid_reference", "The organisation's only root changes through transferRoot.");
+  }
+}
+
 export type PeopleService = {
   /**
    * Changes one person, identified by their id as a hexadecimal string. Fails with "conflict"
@@ -259,6 +312,15 @@ export type PeopleService = {
   disable(user: ActingUser, userId: string, expectedVersion: number): Promise<{ version: number }>;
   /** Lifts the ban, then re-activates the membership. */
   enable(user: ActingUser, userId: string, expectedVersion: number): Promise<{ version: number }>;
+  /**
+   * Makes another person the organisation's root in one change: the new root loses their manager
+   * and the current root reports to them, so there is never no root or two.
+   */
+  transferRoot(
+    user: ActingUser,
+    toPersonId: string,
+    versions: { currentRoot: number; newRoot: number },
+  ): Promise<void>;
 };
 
 export type Role = "employee" | "manager" | "hr";
@@ -321,6 +383,7 @@ async function changeMembership(
   expectedVersion: number,
   change: Partial<MembershipState>,
   action: string,
+  requestId: string,
   hooks: ConcurrencyTestHooks = {},
 ): Promise<{ version: number; unchanged: boolean }> {
   if (userId === actor.authUserId) {
@@ -348,7 +411,7 @@ async function changeMembership(
 
   await hooks.beforeGuard?.();
   if (managesPeople(membership) || managesPeople(next)) {
-    await tx.touchGuards(["activePeopleManagers"]);
+    await touchOnce(tx, ["activePeopleManagers"]);
   }
   if (managesPeople(membership) && !managesPeople(next)) {
     const others = await tx.memberships.countDocuments({
@@ -370,6 +433,7 @@ async function changeMembership(
   }
   await tx.auditEvents.insertOne(
     membershipEvent(
+      requestId,
       actor,
       action,
       userId,
@@ -386,6 +450,7 @@ async function changeMembership(
 const pick = ({ role, status, permissions }: MembershipState) => ({ role, status, permissions });
 
 function membershipEvent(
+  requestId: string,
   actor: Actor,
   action: string,
   userId: string,
@@ -404,7 +469,7 @@ function membershipEvent(
     target: { type: "membership", id: userId },
     before,
     after,
-    requestId: randomUUID(),
+    requestId,
   };
 }
 
@@ -434,10 +499,20 @@ export function createPeopleService({
 }): PeopleService {
   assertPeopleAdminClient(client, database);
 
-  /** Runs one transaction, reporting a validator rejection as invalid input. */
-  async function transact<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+  /**
+   * Runs one transaction, reporting a validator rejection as invalid input. A write also touches
+   * activePeopleManagers: the actor's authority was read from the snapshot, and a concurrent
+   * revoke, demotion or disabling of the actor touches the same guard, so one of the two is
+   * retried and the retry sees the actor's current authority. Privileged writes are therefore
+   * serialised, which suits the organisation's size.
+   */
+  async function transact<T>(work: (tx: Tx) => Promise<T>, write = true): Promise<T> {
     try {
-      return await inTransaction(client, database, work);
+      return await inTransaction(client, database, async (tx) => {
+        const result = await work(tx);
+        if (write) await touchOnce(tx, ["activePeopleManagers"]);
+        return result;
+      });
     } catch (error) {
       if (isServerError(error, errorCodes.documentValidationFailure)) {
         fail("invalid_input", "The change does not match the record's rules.");
@@ -455,79 +530,75 @@ export function createPeopleService({
       }
       const requestId = options.requestId ?? randomUUID();
 
-      try {
-        return await inTransaction(client, database, async (tx) => {
-          const actor = await loadActor(tx, user);
-          const person = await tx.people.findOne({ _id: personId });
-          if (!person) return fail("not_found", "No such person.");
-          if (person.anonymisedAt) {
-            return fail("invalid_input", "An anonymised record cannot be changed.");
-          }
-
-          if (
-            sameId(person._id, actor.personId) &&
-            (has(changes, "managerId") || has(changes, "departmentId"))
-          ) {
-            fail("self_change", "HR members cannot change their own manager or department.");
-          }
-
-          await checkReferences(tx, personId, changes);
-
-          const status = changes.employmentStatus ?? person.employmentStatus;
-          const leftOn: Date | null | undefined = has(changes, "leftOn")
-            ? changes.leftOn
-            : person.leftOn;
-          const clearLeftOn =
-            status !== "terminated" && person.leftOn !== undefined && !has(changes, "leftOn");
-          if (status === "terminated" && !leftOn) {
-            fail("invalid_input", "A terminated person needs a leaving date.");
-          }
-          if (status !== "terminated" && leftOn && !clearLeftOn) {
-            fail("invalid_input", "Only a terminated person can have a leaving date.");
-          }
-          const startDate: Date = changes.startDate ?? person.startDate;
-          if (status === "terminated" && leftOn && leftOn < startDate) {
-            fail("invalid_input", "The leaving date cannot be before the start date.");
-          }
-
-          const set: Record<string, unknown> = { updatedAt: new Date() };
-          const unset: Record<string, ""> = {};
-          for (const [field, value] of Object.entries(changes)) {
-            if (field === "leftOn" && value === null) unset.leftOn = "";
-            else set[field] = value;
-          }
-          if (clearLeftOn) unset.leftOn = "";
-
-          const updated = await tx.people.updateOne(
-            { _id: personId, version: expectedVersion },
-            {
-              $set: set,
-              $inc: { version: 1 },
-              ...(Object.keys(unset).length ? { $unset: unset } : {}),
-            },
-          );
-          if (updated.matchedCount === 0) {
-            fail("conflict", "The person was changed by someone else; reload and try again.");
-          }
-
-          if (has(changes, "managerId") && !sameId(changes.managerId, person.managerId)) {
-            // Reporting lines are an organisation-wide rule: touching their guard makes concurrent
-            // manager changes conflict. The cycle and single-root checks are added with the manager
-            // rules (T3b), inside this same transaction.
-            await tx.touchGuards(["reportingLines"]);
-          }
-
-          await tx.auditEvents.insertOne(
-            auditEvent(actor, person, changes, clearLeftOn, expectedVersion, requestId),
-          );
-          return { version: expectedVersion + 1 };
-        });
-      } catch (error) {
-        if (isServerError(error, errorCodes.documentValidationFailure)) {
-          fail("invalid_input", "The change does not match the person record's rules.");
+      return transact(async (tx) => {
+        testHooks.attempt?.();
+        const actor = await loadActor(tx, user);
+        const person = await tx.people.findOne({ _id: personId });
+        if (!person) return fail("not_found", "No such person.");
+        if (person.anonymisedAt) {
+          return fail("invalid_input", "An anonymised record cannot be changed.");
         }
-        throw error;
-      }
+
+        if (
+          sameId(person._id, actor.personId) &&
+          (has(changes, "managerId") || has(changes, "departmentId"))
+        ) {
+          fail("self_change", "HR members cannot change their own manager or department.");
+        }
+
+        await checkReferences(tx, personId, changes);
+
+        const status = changes.employmentStatus ?? person.employmentStatus;
+        const leftOn: Date | null | undefined = has(changes, "leftOn")
+          ? changes.leftOn
+          : person.leftOn;
+        const clearLeftOn =
+          status !== "terminated" && person.leftOn !== undefined && !has(changes, "leftOn");
+        if (status === "terminated" && !leftOn) {
+          fail("invalid_input", "A terminated person needs a leaving date.");
+        }
+        if (status !== "terminated" && leftOn && !clearLeftOn) {
+          fail("invalid_input", "Only a terminated person can have a leaving date.");
+        }
+        const startDate: Date = changes.startDate ?? person.startDate;
+        if (status === "terminated" && leftOn && leftOn < startDate) {
+          fail("invalid_input", "The leaving date cannot be before the start date.");
+        }
+
+        const managerChanges =
+          has(changes, "managerId") && !sameId(changes.managerId, person.managerId);
+        if (managerChanges) await checkReportingLine(tx, person, changes.managerId ?? null);
+        await testHooks.beforeGuard?.();
+        if (managerChanges) {
+          await touchOnce(tx, ["reportingLines"]);
+          await testHooks.afterGuard?.();
+        }
+
+        const set: Record<string, unknown> = { updatedAt: new Date() };
+        const unset: Record<string, ""> = {};
+        for (const [field, value] of Object.entries(changes)) {
+          if (field === "leftOn" && value === null) unset.leftOn = "";
+          else set[field] = value;
+        }
+        if (clearLeftOn) unset.leftOn = "";
+
+        const updated = await tx.people.updateOne(
+          { _id: personId, version: expectedVersion },
+          {
+            $set: set,
+            $inc: { version: 1 },
+            ...(Object.keys(unset).length ? { $unset: unset } : {}),
+          },
+        );
+        if (updated.matchedCount === 0) {
+          fail("conflict", "The person was changed by someone else; reload and try again.");
+        }
+
+        await tx.auditEvents.insertOne(
+          auditEvent(actor, person, changes, clearLeftOn, expectedVersion, requestId),
+        );
+        return { version: expectedVersion + 1 };
+      });
     },
 
     async setRole(user, userIdInput, expectedVersion, role) {
@@ -544,6 +615,7 @@ export function createPeopleService({
           expectedVersion,
           { role },
           "membership.role",
+          randomUUID(),
           testHooks,
         );
         if (result.unchanged) fail("invalid_input", "The membership already has this role.");
@@ -564,6 +636,7 @@ export function createPeopleService({
           expectedVersion,
           { permissions: [] },
           "membership.permissions",
+          randomUUID(),
         );
         if (result.unchanged)
           fail("invalid_input", "The membership does not hold this permission.");
@@ -590,9 +663,11 @@ export function createPeopleService({
           return fail("invalid_input", "This person already has a membership.");
         }
         return { email: String(person.workEmail), version: Number(person.version) };
-      });
+      }, false);
 
       const userId = accountId(await auth.inviteByEmail(email));
+      // Both audit events of this invitation share one request id.
+      const requestId = randomUUID();
 
       // The account exists from here on. If the membership is not written, the account has no
       // membership and every request refuses it; the error says so for reconciliation.
@@ -616,13 +691,14 @@ export function createPeopleService({
           if (linked.matchedCount === 0)
             fail("conflict", "The person changed during the invitation.");
           await tx.auditEvents.insertOne(
-            membershipEvent(actor, "membership.create", userId, null, {
+            membershipEvent(requestId, actor, "membership.create", userId, null, {
               ...membership,
               version: 1,
             }),
           );
           await tx.auditEvents.insertOne({
             ...membershipEvent(
+              requestId,
               actor,
               "person.update",
               userId,
@@ -660,6 +736,7 @@ export function createPeopleService({
           expectedVersion,
           { status: "disabled" },
           "membership.status",
+          randomUUID(),
         );
       });
       try {
@@ -687,7 +764,7 @@ export function createPeopleService({
           fail("conflict", "The membership was changed by someone else; reload and try again.");
         }
         if (membership.status === "disabled") await assertCurrentPerson(tx, membership.personId);
-      });
+      }, false);
       // The ban is lifted first: if the membership change then fails, the account is unbanned but
       // still disabled, and every request still refuses it.
       try {
@@ -704,11 +781,75 @@ export function createPeopleService({
           expectedVersion,
           { status: "active" },
           "membership.status",
+          randomUUID(),
         );
       });
       return { version: result.version };
     },
+
+    async transferRoot(user, toPersonIdInput, versions) {
+      const newRootId = toObjectId(toPersonIdInput, "toPersonId");
+      checkVersion(versions?.currentRoot);
+      checkVersion(versions?.newRoot);
+      const requestId = randomUUID();
+      await transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        const roots = await tx.people.findMany({ managerId: null, ...currentPeople }, { limit: 2 });
+        if (roots.length !== 1)
+          fail("invalid_reference", "The organisation must have exactly one root.");
+        const [currentRoot] = roots;
+        if (sameId(currentRoot._id, newRootId))
+          fail("invalid_input", "This person is already the root.");
+        if (sameId(currentRoot._id, actor.personId) || sameId(newRootId, actor.personId)) {
+          fail("self_change", "HR members cannot change their own manager.");
+        }
+        await assertValidManager(tx, newRootId);
+        const newRoot = await tx.people.findOne({ _id: newRootId });
+
+        await touchOnce(tx, ["reportingLines"]);
+        const now = new Date();
+        const moves: [Record<string, unknown>, ObjectId | null, number][] = [
+          [newRoot!, null, versions.newRoot],
+          [currentRoot, newRootId, versions.currentRoot],
+        ];
+        for (const [person, managerId, version] of moves) {
+          const updated = await tx.people.updateOne(
+            { _id: person._id, version },
+            { $set: { managerId, updatedAt: now }, $inc: { version: 1 } },
+          );
+          if (updated.matchedCount === 0) {
+            fail("conflict", "A person was changed by someone else; reload and try again.");
+          }
+          await tx.auditEvents.insertOne({
+            at: now,
+            actor: {
+              kind: "person",
+              personId: actor.personId,
+              authUserId: actor.authUserId,
+              role: actor.role,
+            },
+            action: "person.update",
+            target: { type: "person", id: person._id },
+            before: { version, managerId: person.managerId ?? null },
+            after: { version: version + 1, managerId, changed: ["managerId"] },
+            requestId,
+          });
+        }
+      });
+    },
   };
+}
+
+/** A manager is a current person whose membership is active with role manager or hr. */
+async function assertValidManager(tx: Tx, managerId: unknown): Promise<void> {
+  const manager = await tx.people.findOne({ _id: managerId });
+  if (!manager || manager.employmentStatus === "terminated" || manager.anonymisedAt) {
+    fail("invalid_reference", "The manager must be a current person.");
+  }
+  const membership = await tx.memberships.findOne({ personId: managerId });
+  if (membership?.status !== "active" || !["manager", "hr"].includes(membership.role)) {
+    fail("invalid_reference", "The manager must have an active manager or HR membership.");
+  }
 }
 
 async function checkReferences(tx: Tx, personId: ObjectId, changes: ParsedChanges): Promise<void> {
@@ -722,10 +863,7 @@ async function checkReferences(tx: Tx, personId: ObjectId, changes: ParsedChange
   if (changes.managerId) {
     if (sameId(changes.managerId, personId))
       fail("invalid_reference", "Nobody can manage themself.");
-    const manager = await tx.people.findOne({ _id: changes.managerId });
-    if (!manager || manager.employmentStatus === "terminated" || manager.anonymisedAt) {
-      fail("invalid_reference", "The manager must be a current person.");
-    }
+    await assertValidManager(tx, changes.managerId);
   }
 }
 

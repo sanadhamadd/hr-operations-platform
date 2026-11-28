@@ -101,7 +101,15 @@ describe("the people admin check (Hunter M4)", () => {
 
   it("offers no way to grant people.manage", () => {
     expect(Object.keys(service).sort()).toEqual(
-      ["disable", "enable", "invite", "revokePermission", "setRole", "updatePerson"].sort(),
+      [
+        "disable",
+        "enable",
+        "invite",
+        "revokePermission",
+        "setRole",
+        "transferRoot",
+        "updatePerson",
+      ].sort(),
     );
   });
 });
