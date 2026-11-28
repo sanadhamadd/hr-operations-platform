@@ -6,9 +6,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { hostname } from "node:os";
 
-import type { Db } from "mongodb";
+import type { Db, Document } from "mongodb";
 
 import { collections } from "../collections";
 import { errorCodes, isServerError } from "../connection";
@@ -23,10 +22,14 @@ const lockId = "migrations";
 export type ApplyOptions = {
   /** How long a lock stays valid; a runner that crashed releases it after this time. */
   lockTtlMs?: number;
+  /** How often the holder renews its lease while migrations run; shorter than lockTtlMs. */
+  lockRenewMs?: number;
   /** How long to wait for another runner's lock before giving up. */
   lockTimeoutMs?: number;
   lockPollMs?: number;
   owner?: string;
+  /** Test-only: runs before each renewal, so a test can make one fail. */
+  beforeRenew?: () => Promise<void>;
 };
 
 export type ApplyResult = { applied: number[] };
@@ -39,6 +42,12 @@ export type ApplyResult = { applied: number[] };
  * migration the code does not have, or records an id under a different name. It stops at the
  * first failing migration, which stays unrecorded, so later migrations do not run and the next
  * run retries from that point.
+ *
+ * The lock is a lease the holder keeps renewing while migrations run. If a renewal fails, or the
+ * lease expired or was taken over, the run stops before the next migration (fencing): a migration
+ * is recorded only in a transaction that also proves the lease is still this runner's, so a
+ * migration that ran while the lease was lost stays unrecorded and is repeated next time (every
+ * up() is idempotent). A migration already running cannot be interrupted.
  */
 export async function applyMigrations(
   db: Db,
@@ -46,14 +55,20 @@ export async function applyMigrations(
   options: ApplyOptions = {},
 ): Promise<ApplyResult> {
   assertOrdered(migrations);
+  const ttlMs = options.lockTtlMs ?? 10 * 60_000;
+  const renewMs = options.lockRenewMs ?? Math.floor(ttlMs / 3);
+  if (!(renewMs > 0 && renewMs < ttlMs)) {
+    throw new MigrationError("lockRenewMs must be greater than zero and shorter than lockTtlMs.");
+  }
   await ensureBookkeeping(db);
 
-  const owner = options.owner ?? `${hostname()}:${process.pid}:${randomUUID()}`;
+  const owner = options.owner ?? randomUUID();
   await acquireLock(db, owner, {
-    ttlMs: options.lockTtlMs ?? 10 * 60_000,
+    ttlMs,
     timeoutMs: options.lockTimeoutMs ?? 60_000,
     pollMs: options.lockPollMs ?? 250,
   });
+  const lease = new Lease(db, owner, ttlMs, renewMs, options.beforeRenew);
 
   try {
     const records = db.collection<MigrationRecord>(collections.schemaMigrations);
@@ -66,6 +81,7 @@ export async function applyMigrations(
     for (const migration of migrations) {
       if (recordedIds.has(migration.id)) continue;
 
+      await lease.renew();
       try {
         await migration.up(db);
       } catch (error) {
@@ -74,13 +90,103 @@ export async function applyMigrations(
         });
       }
 
-      await records.insertOne({ _id: migration.id, name: migration.name, appliedAt: new Date() });
+      lease.assertHeld();
+      await lease.record({ _id: migration.id, name: migration.name, appliedAt: new Date() });
       applied.push(migration.id);
     }
 
     return { applied };
   } finally {
+    lease.stop();
     await releaseLock(db, owner);
+  }
+}
+
+const lostLock = (why: string) =>
+  new MigrationError(`Lost the migration lock (${why}); no further migration runs.`);
+
+/** The filter that matches the lock only while this runner holds an unexpired lease. */
+const heldBy = (owner: string): Document => ({
+  _id: lockId,
+  owner,
+  $expr: { $gt: ["$expiresAt", "$$NOW"] },
+});
+
+/** Sets this runner as the holder for another `ttlMs`, on the server's clock. */
+const leaseFor = (owner: string, ttlMs: number): Document[] => [
+  { $set: { owner, expiresAt: { $add: ["$$NOW", ttlMs] } } },
+];
+
+/**
+ * Keeps the lease while migrations run. Each renewal is scheduled only after the previous one
+ * finishes, so renewals never overlap. Once a renewal fails the lease is treated as lost for good.
+ */
+class Lease {
+  private lost: string | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private stopped = false;
+
+  constructor(
+    private readonly db: Db,
+    private readonly owner: string,
+    private readonly ttlMs: number,
+    private readonly renewMs: number,
+    private readonly beforeRenew?: () => Promise<void>,
+  ) {
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.stopped || this.lost) return;
+    this.timer = setTimeout(() => {
+      this.renew()
+        .catch(() => {})
+        .finally(() => this.schedule());
+    }, this.renewMs);
+    this.timer.unref?.();
+  }
+
+  /** Throws when a renewal has failed, or when the lease is no longer this runner's. */
+  assertHeld(): void {
+    if (this.lost) throw lostLock(this.lost);
+  }
+
+  async renew(): Promise<void> {
+    this.assertHeld();
+    try {
+      await this.beforeRenew?.();
+      const { matchedCount } = await this.db
+        .collection(collections.schemaMigrationLocks)
+        .updateOne(heldBy(this.owner), leaseFor(this.owner, this.ttlMs));
+      if (matchedCount === 0) this.lost ??= "it expired or another runner took it";
+    } catch {
+      this.lost ??= "a renewal failed";
+    }
+    this.assertHeld();
+  }
+
+  /** Records a migration only together with a renewal that proves the lease is still held. */
+  async record(record: MigrationRecord): Promise<void> {
+    const db = this.db;
+    await db.client.withSession((session) =>
+      session.withTransaction(async () => {
+        const { matchedCount } = await db
+          .collection(collections.schemaMigrationLocks)
+          .updateOne(heldBy(this.owner), leaseFor(this.owner, this.ttlMs), { session });
+        if (matchedCount === 0) {
+          this.lost ??= "it expired or another runner took it";
+          throw lostLock(this.lost);
+        }
+        await db.collection<MigrationRecord>(collections.schemaMigrations).insertOne(record, {
+          session,
+        });
+      }),
+    );
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
   }
 }
 
@@ -149,26 +255,33 @@ async function acquireLock(
   owner: string,
   timing: { ttlMs: number; timeoutMs: number; pollMs: number },
 ): Promise<void> {
-  const locks = db.collection<MigrationLock>(collections.schemaMigrationLocks);
+  const locks = db.collection(collections.schemaMigrationLocks);
   const deadline = Date.now() + timing.timeoutMs;
 
   for (;;) {
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + timing.ttlMs);
-
+    // One step on the server's clock: create the lock, or take over one whose lease has expired
+    // (its holder crashed or stalled); a held, unexpired lock is left as it is. The returned owner
+    // says which happened.
+    const free = { $or: [{ $not: ["$expiresAt"] }, { $lt: ["$expiresAt", "$$NOW"] }] };
+    let lock: Document | null = null;
     try {
-      await locks.insertOne({ _id: lockId, owner, expiresAt });
-      return;
+      lock = await locks.findOneAndUpdate(
+        { _id: lockId } as Document,
+        [
+          {
+            $set: {
+              owner: { $cond: [free, owner, "$owner"] },
+              expiresAt: { $cond: [free, { $add: ["$$NOW", timing.ttlMs] }, "$expiresAt"] },
+            },
+          },
+        ],
+        { upsert: true, returnDocument: "after" },
+      );
     } catch (error) {
+      // Two first runners upserting at once: the loser sees the winner's lock on the next pass.
       if (!isServerError(error, errorCodes.duplicateKey)) throw error;
     }
-
-    // The holder's lock has expired, so it crashed or stalled: take the lock over atomically.
-    const takenOver = await locks.findOneAndUpdate(
-      { _id: lockId, expiresAt: { $lt: now } },
-      { $set: { owner, expiresAt } },
-    );
-    if (takenOver) return;
+    if (lock?.owner === owner) return;
 
     if (Date.now() >= deadline) {
       throw new MigrationError("Another migration runner holds the lock; try again later.");
