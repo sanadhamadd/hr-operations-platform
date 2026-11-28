@@ -31,6 +31,9 @@ afterEach(async () => {
 
 // Short leases, so a test outlives several of them.
 const timing = { lockTtlMs: 300, lockRenewMs: 100 };
+// For the test that must keep its lease: wide enough that a loaded machine, running other test
+// files in parallel, never delays one renewal past the lease.
+const steady = { lockTtlMs: 1_000, lockRenewMs: 200 };
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function migration(id: number, calls: number[], up: () => Promise<void> = async () => {}) {
@@ -76,17 +79,17 @@ describe("the migration lock lease", () => {
           const other = await db.connectAdmin();
           // Settled at once into a value, so its expected rejection is never left unhandled.
           second = applyMigrations(other, [migration(1, [])], {
-            ...timing,
-            lockTimeoutMs: 600,
+            ...steady,
+            lockTimeoutMs: 1_500,
             lockPollMs: 50,
           }).then(
             () => "applied",
             (error: unknown) => error,
           );
-          await sleep(1_000);
+          await sleep(3_000);
         }),
       ],
-      timing,
+      steady,
     );
 
     await expect(first).resolves.toEqual({ applied: [1] });
