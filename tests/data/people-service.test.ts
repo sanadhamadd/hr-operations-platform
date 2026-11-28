@@ -5,7 +5,7 @@
  * See AI_POLICY.md.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
@@ -16,6 +16,9 @@ import {
 } from "@/lib/data/internal/privileged/people-service";
 
 import { createTestDatabase, type TestDatabase } from "./support";
+
+// The account operations module is server-only; outside Next.js the marker package would throw.
+vi.mock("server-only", () => ({}));
 
 let db: TestDatabase;
 let root: Db;

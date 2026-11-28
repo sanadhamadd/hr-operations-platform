@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { ObjectId, type MongoClient } from "mongodb";
 
 import type { Viewer } from "@/lib/auth/access";
+import { supabaseAuthAdmin, type AuthAdmin } from "@/lib/auth/admin";
 
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
@@ -37,7 +38,9 @@ export class PeopleServiceError extends Error {
       | "invalid_reference"
       | "invalid_input"
       | "conflict"
-      | "not_found",
+      | "not_found"
+      | "last_people_manager"
+      | "account_pending",
     message: string,
   ) {
     super(message);
@@ -236,15 +239,213 @@ export type PeopleService = {
     changes: PersonChanges,
     options?: { requestId?: string },
   ): Promise<{ version: number }>;
+  /** Changes a membership's role. Moving away from hr removes its permissions. */
+  setRole(
+    user: ActingUser,
+    userId: string,
+    expectedVersion: number,
+    role: Role,
+  ): Promise<{ version: number }>;
+  /** Removes people.manage. Granting it is not possible here: only the command line grants it. */
+  revokePermission(
+    user: ActingUser,
+    userId: string,
+    expectedVersion: number,
+    permission: "people.manage",
+  ): Promise<{ version: number }>;
+  /** Invites a person who has no account yet: the Supabase invitation, then the membership. */
+  invite(user: ActingUser, personId: string, role: Role): Promise<{ userId: string }>;
+  /** Disables the membership, which ends access on the next request, then bans the account. */
+  disable(user: ActingUser, userId: string, expectedVersion: number): Promise<{ version: number }>;
+  /** Lifts the ban, then re-activates the membership. */
+  enable(user: ActingUser, userId: string, expectedVersion: number): Promise<{ version: number }>;
 };
+
+export type Role = "employee" | "manager" | "hr";
+const roles: readonly string[] = ["employee", "manager", "hr"];
+
+type MembershipState = { role: Role; status: "active" | "disabled"; permissions: string[] };
+
+function accountId(value: unknown): string {
+  if (typeof value !== "string" || !userIdPattern.test(value)) {
+    return fail("invalid_input", "The account id must be a lowercase UUID.");
+  }
+  return value;
+}
+
+function checkVersion(expectedVersion: number): void {
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    fail("invalid_input", "expectedVersion must be a positive integer.");
+  }
+}
+
+const managesPeople = (membership: Partial<MembershipState> | null) =>
+  membership?.role === "hr" &&
+  membership.status === "active" &&
+  Array.isArray(membership.permissions) &&
+  membership.permissions.includes("people.manage");
+
+/** Refuses to re-activate a membership whose person has left or been anonymised. */
+async function assertCurrentPerson(tx: Tx, personId: unknown): Promise<void> {
+  const person = await tx.people.findOne({ _id: personId });
+  if (!person || person.employmentStatus === "terminated" || person.anonymisedAt) {
+    fail("invalid_input", "A membership can be active only for a current person.");
+  }
+}
+
+/** The people admin database user, as setup.ts creates it; a data test keeps the two equal. */
+export const peopleAdminUser = "hr-people-admin";
+
+/**
+ * Points where a concurrency test can pause a membership change, to force two transactions to
+ * overlap in a known order. Production code never passes them.
+ */
+export type ConcurrencyTestHooks = {
+  /** At the start of every attempt of a membership change's transaction. */
+  attempt?: () => void;
+  /** After the target membership has been read, before the guard is touched. */
+  beforeGuard?: () => Promise<void>;
+  /** After the guard is touched and the remaining members are counted. */
+  afterGuard?: () => Promise<void>;
+};
+
+/**
+ * Applies one membership change in the caller's transaction. Any change to a membership that
+ * manages people touches the activePeopleManagers guard, so two such changes conflict and the
+ * retried one counts again; the last active member who manages people cannot stop doing so.
+ */
+async function changeMembership(
+  tx: Tx,
+  actor: Actor,
+  userId: string,
+  expectedVersion: number,
+  change: Partial<MembershipState>,
+  action: string,
+  hooks: ConcurrencyTestHooks = {},
+): Promise<{ version: number; unchanged: boolean }> {
+  if (userId === actor.authUserId) {
+    fail("self_change", "HR members cannot change their own membership.");
+  }
+  const membership = (await tx.memberships.findOne({ _id: userId })) as
+    (MembershipState & { version: number }) | null;
+  if (!membership) return fail("not_found", "No such membership.");
+
+  const next: MembershipState = {
+    role: change.role ?? membership.role,
+    status: change.status ?? membership.status,
+    permissions: change.permissions ?? membership.permissions,
+  };
+  if (next.role !== "hr") next.permissions = [];
+  const unchanged =
+    next.role === membership.role &&
+    next.status === membership.status &&
+    next.permissions.join() === membership.permissions.join();
+  if (unchanged) return { version: membership.version, unchanged: true };
+
+  if (next.status === "active" && membership.status !== "active") {
+    await assertCurrentPerson(tx, (membership as { personId?: unknown }).personId);
+  }
+
+  await hooks.beforeGuard?.();
+  if (managesPeople(membership) || managesPeople(next)) {
+    await tx.touchGuards(["activePeopleManagers"]);
+  }
+  if (managesPeople(membership) && !managesPeople(next)) {
+    const others = await tx.memberships.countDocuments({
+      _id: { $ne: userId },
+      role: "hr",
+      status: "active",
+      permissions: "people.manage",
+    });
+    if (others < 1) fail("last_people_manager", "The last member who manages people must stay.");
+  }
+  await hooks.afterGuard?.();
+
+  const updated = await tx.memberships.updateOne(
+    { _id: userId, version: expectedVersion },
+    { $set: { ...next, updatedAt: new Date() }, $inc: { version: 1 } },
+  );
+  if (updated.matchedCount === 0) {
+    fail("conflict", "The membership was changed by someone else; reload and try again.");
+  }
+  await tx.auditEvents.insertOne(
+    membershipEvent(
+      actor,
+      action,
+      userId,
+      { ...pick(membership), version: expectedVersion },
+      {
+        ...next,
+        version: expectedVersion + 1,
+      },
+    ),
+  );
+  return { version: expectedVersion + 1, unchanged: false };
+}
+
+const pick = ({ role, status, permissions }: MembershipState) => ({ role, status, permissions });
+
+function membershipEvent(
+  actor: Actor,
+  action: string,
+  userId: string,
+  before: Record<string, unknown> | null,
+  after: Record<string, unknown>,
+) {
+  return {
+    at: new Date(),
+    actor: {
+      kind: "person",
+      personId: actor.personId,
+      authUserId: actor.authUserId,
+      role: actor.role,
+    },
+    action,
+    target: { type: "membership", id: userId },
+    before,
+    after,
+    requestId: randomUUID(),
+  };
+}
+
+/**
+ * Refuses a client that is not authenticated as the people admin user of `database` (Hunter M4).
+ * The driver authenticates exactly as these credentials or not at all, so checking them at
+ * start-up proves which user every operation runs as. The message names no URL or credential.
+ */
+function assertPeopleAdminClient(client: MongoClient, database: string): void {
+  const credentials = client.options?.credentials;
+  if (credentials?.username !== peopleAdminUser || credentials.source !== database) {
+    throw new Error("The people service must connect as the people admin user of its database.");
+  }
+}
 
 export function createPeopleService({
   client,
   database,
+  auth = supabaseAuthAdmin(),
+  testHooks = {},
 }: {
   client: MongoClient;
   database: string;
+  auth?: AuthAdmin;
+  /** For concurrency tests only. */
+  testHooks?: ConcurrencyTestHooks;
 }): PeopleService {
+  assertPeopleAdminClient(client, database);
+
+  /** Runs one transaction, reporting a validator rejection as invalid input. */
+  async function transact<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+    try {
+      return await inTransaction(client, database, work);
+    } catch (error) {
+      if (isServerError(error, errorCodes.documentValidationFailure)) {
+        fail("invalid_input", "The change does not match the record's rules.");
+      }
+      throw error;
+    }
+  }
+
   return {
     async updatePerson(user, personIdInput, expectedVersion, input, options = {}) {
       const personId = toObjectId(personIdInput, "personId");
@@ -327,6 +528,185 @@ export function createPeopleService({
         }
         throw error;
       }
+    },
+
+    async setRole(user, userIdInput, expectedVersion, role) {
+      const userId = accountId(userIdInput);
+      checkVersion(expectedVersion);
+      if (!roles.includes(role)) fail("invalid_input", "Unknown role.");
+      return transact(async (tx) => {
+        testHooks.attempt?.();
+        const actor = await loadActor(tx, user);
+        const result = await changeMembership(
+          tx,
+          actor,
+          userId,
+          expectedVersion,
+          { role },
+          "membership.role",
+          testHooks,
+        );
+        if (result.unchanged) fail("invalid_input", "The membership already has this role.");
+        return { version: result.version };
+      });
+    },
+
+    async revokePermission(user, userIdInput, expectedVersion, permission) {
+      const userId = accountId(userIdInput);
+      checkVersion(expectedVersion);
+      if (permission !== "people.manage") fail("invalid_input", "Unknown permission.");
+      return transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        const result = await changeMembership(
+          tx,
+          actor,
+          userId,
+          expectedVersion,
+          { permissions: [] },
+          "membership.permissions",
+        );
+        if (result.unchanged)
+          fail("invalid_input", "The membership does not hold this permission.");
+        return { version: result.version };
+      });
+    },
+
+    async invite(user, personIdInput, role) {
+      const personId = toObjectId(personIdInput, "personId");
+      if (!roles.includes(role)) fail("invalid_input", "Unknown role.");
+
+      // Checked first, so an unauthorized or invalid request never sends an email.
+      const { email, version } = await transact(async (tx) => {
+        await loadActor(tx, user);
+        const person = await tx.people.findOne({ _id: personId });
+        if (!person) return fail("not_found", "No such person.");
+        if (person.anonymisedAt || person.employmentStatus === "terminated" || !person.workEmail) {
+          return fail("invalid_input", "Only a current person can be invited.");
+        }
+        if (person.authUserId) return fail("invalid_input", "This person already has an account.");
+        // A membership for this person means an earlier invitation got as far as the database:
+        // refuse before a second invitation is sent.
+        if (await tx.memberships.findOne({ personId })) {
+          return fail("invalid_input", "This person already has a membership.");
+        }
+        return { email: String(person.workEmail), version: Number(person.version) };
+      });
+
+      const userId = accountId(await auth.inviteByEmail(email));
+
+      // The account exists from here on. If the membership is not written, the account has no
+      // membership and every request refuses it; the error says so for reconciliation.
+      try {
+        return await transact(async (tx) => {
+          const actor = await loadActor(tx, user);
+          const now = new Date();
+          const membership = { role, status: "active" as const, permissions: [] as string[] };
+          await tx.memberships.insertOne({
+            _id: userId,
+            personId,
+            ...membership,
+            createdAt: now,
+            updatedAt: now,
+            version: 1,
+          });
+          const linked = await tx.people.updateOne(
+            { _id: personId, version, authUserId: { $exists: false } },
+            { $set: { authUserId: userId, updatedAt: now }, $inc: { version: 1 } },
+          );
+          if (linked.matchedCount === 0)
+            fail("conflict", "The person changed during the invitation.");
+          await tx.auditEvents.insertOne(
+            membershipEvent(actor, "membership.create", userId, null, {
+              ...membership,
+              version: 1,
+            }),
+          );
+          await tx.auditEvents.insertOne({
+            ...membershipEvent(
+              actor,
+              "person.update",
+              userId,
+              { version },
+              {
+                version: version + 1,
+                authUserId: userId,
+                changed: ["authUserId"],
+              },
+            ),
+            target: { type: "person", id: personId },
+          });
+          return { userId };
+        });
+      } catch (error) {
+        throw new PeopleServiceError(
+          "account_pending",
+          `The account was invited but has no membership, so it cannot sign in (${
+            error instanceof PeopleServiceError ? error.code : "database error"
+          }).`,
+        );
+      }
+    },
+
+    async disable(user, userIdInput, expectedVersion) {
+      const userId = accountId(userIdInput);
+      checkVersion(expectedVersion);
+      // The membership first: access ends on the next request even if the ban below fails.
+      const result = await transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        return changeMembership(
+          tx,
+          actor,
+          userId,
+          expectedVersion,
+          { status: "disabled" },
+          "membership.status",
+        );
+      });
+      try {
+        await auth.ban(userId);
+      } catch {
+        fail(
+          "account_pending",
+          "The membership is disabled, but the sign-in ban failed; disable again to finish.",
+        );
+      }
+      return { version: result.version };
+    },
+
+    async enable(user, userIdInput, expectedVersion) {
+      const userId = accountId(userIdInput);
+      checkVersion(expectedVersion);
+      await transact(async (tx) => {
+        await loadActor(tx, user);
+        if (userId === user.authUserId)
+          fail("self_change", "HR members cannot change their own membership.");
+        const membership = await tx.memberships.findOne({ _id: userId });
+        if (!membership) return fail("not_found", "No such membership.");
+        // Checked before the ban is lifted, so a stale request never unbans anyone.
+        if (membership.version !== expectedVersion) {
+          fail("conflict", "The membership was changed by someone else; reload and try again.");
+        }
+        if (membership.status === "disabled") await assertCurrentPerson(tx, membership.personId);
+      });
+      // The ban is lifted first: if the membership change then fails, the account is unbanned but
+      // still disabled, and every request still refuses it.
+      try {
+        await auth.unban(userId);
+      } catch {
+        fail("account_pending", "The ban could not be lifted; nothing was changed.");
+      }
+      const result = await transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        return changeMembership(
+          tx,
+          actor,
+          userId,
+          expectedVersion,
+          { status: "active" },
+          "membership.status",
+        );
+      });
+      return { version: result.version };
     },
   };
 }
