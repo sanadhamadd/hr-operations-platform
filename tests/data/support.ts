@@ -30,17 +30,42 @@ export function testDatabaseName(
   return `test_${readable}_${random}`;
 }
 
+export type TestUser = "root" | "admin" | "app";
+
 export type TestDatabase = {
   name: string;
-  root: Db;
-  admin: Db;
-  app: Db;
-  /** Connects as root to another database on the same server. */
+  /**
+   * The database as `user`, after asserting through connectionStatus that the connection is
+   * authenticated as exactly that user, so no test can pass while connected as someone else.
+   */
+  as(user: TestUser): Promise<Db>;
+  /** Root's client, for reaching another database on the same server. */
   rootClient: MongoClient;
-  /** Opens an additional connection as the migration user, for concurrency tests. */
-  connectAdmin(): MongoClient;
+  /** An additional, asserted connection as the migration user, for concurrency tests. */
+  connectAdmin(): Promise<Db>;
   drop(): Promise<void>;
 };
+
+type AuthenticatedUser = { user: string; db: string };
+
+async function assertConnectedAs(db: Db, expected: AuthenticatedUser): Promise<Db> {
+  const status = await db.command({ connectionStatus: 1 });
+  const users = (status.authInfo as { authenticatedUsers: AuthenticatedUser[] }).authenticatedUsers;
+  if (users.length !== 1 || users[0].user !== expected.user || users[0].db !== expected.db) {
+    throw new Error(
+      `Expected a connection as ${expected.user}@${expected.db}, got ${JSON.stringify(users)}.`,
+    );
+  }
+  return db;
+}
+
+function rootUser(rootUrl: string): AuthenticatedUser {
+  const url = new URL(rootUrl);
+  return {
+    user: decodeURIComponent(url.username),
+    db: url.searchParams.get("authSource") ?? "admin",
+  };
+}
 
 /**
  * Creates a fresh database with the project's roles and users, prepared by the same setup code
@@ -74,12 +99,16 @@ export async function createTestDatabase(
   });
 
   const extraClients: MongoClient[] = [];
+  const clients = { root: rootClient, admin: adminClient, app: appClient };
+  const expected: Record<TestUser, AuthenticatedUser> = {
+    root: rootUser(rootUrl),
+    admin: { user: userNames.admin, db: name },
+    app: { user: userNames.app, db: name },
+  };
 
   return {
     name,
-    root: rootClient.db(name),
-    admin: adminClient.db(name),
-    app: appClient.db(name),
+    as: (user) => assertConnectedAs(clients[user].db(name), expected[user]),
     rootClient,
     connectAdmin() {
       const client = createUserClient(rootUrl, name, {
@@ -87,7 +116,7 @@ export async function createTestDatabase(
         password: adminPassword,
       });
       extraClients.push(client);
-      return client;
+      return assertConnectedAs(client.db(name), expected.admin);
     },
     async drop() {
       await Promise.all([appClient, adminClient, ...extraClients].map((client) => client.close()));

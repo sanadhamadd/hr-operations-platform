@@ -24,19 +24,23 @@ export type RoleSpec = { name: string; grants: readonly Grant[] };
 export type Privilege = { resource: { db: string; collection: string }; actions: string[] };
 
 /**
- * The application role reads and writes application collections and nothing else: no deletes, no
- * schema or index changes, no migration bookkeeping, no other database. Later roles (provisioner,
- * change-stream worker, an insert-and-find-only audit log) are further entries here.
+ * The application role only reads people and organisation data: no writes, deletes, schema or
+ * index changes, migration bookkeeping, example data or other databases. Writes to people go
+ * through a separate privileged role; later roles (that writer, the change-stream worker, the
+ * insert-only audit grant) are further entries here.
  */
 export const appRole: RoleSpec = {
   name: "hrApp",
-  grants: [{ collection: collections.exampleItems, actions: ["find", "insert", "update"] }],
+  grants: [collections.departments, collections.locations, collections.people].map(
+    (collection): Grant => ({ collection, actions: ["find"] }),
+  ),
 };
 
 /**
  * The migration role changes schema and indexes and keeps the migration records. It reads the
- * application collections only so that a tightened validator can be checked against existing
- * documents; it cannot write them, and it cannot manage users or roles.
+ * application collections, people included, only so that a tightened validator can be checked
+ * against existing documents before it is kept; without that read a migration could leave invalid
+ * documents behind unnoticed. It cannot write them, and it cannot manage users or roles.
  */
 export const adminRole: RoleSpec = {
   name: "hrAdmin",
