@@ -14,7 +14,6 @@ import { supabaseAuthAdmin, type AuthAdmin } from "@/lib/auth/admin";
 
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
-import { userNames } from "../setup";
 import { inTransaction, type Tx } from "./transaction";
 
 /*
@@ -286,6 +285,30 @@ const managesPeople = (membership: Partial<MembershipState> | null) =>
   Array.isArray(membership.permissions) &&
   membership.permissions.includes("people.manage");
 
+/** Refuses to re-activate a membership whose person has left or been anonymised. */
+async function assertCurrentPerson(tx: Tx, personId: unknown): Promise<void> {
+  const person = await tx.people.findOne({ _id: personId });
+  if (!person || person.employmentStatus === "terminated" || person.anonymisedAt) {
+    fail("invalid_input", "A membership can be active only for a current person.");
+  }
+}
+
+/** The people admin database user, as setup.ts creates it; a data test keeps the two equal. */
+export const peopleAdminUser = "hr-people-admin";
+
+/**
+ * Points where a concurrency test can pause a membership change, to force two transactions to
+ * overlap in a known order. Production code never passes them.
+ */
+export type ConcurrencyTestHooks = {
+  /** At the start of every attempt of a membership change's transaction. */
+  attempt?: () => void;
+  /** After the target membership has been read, before the guard is touched. */
+  beforeGuard?: () => Promise<void>;
+  /** After the guard is touched and the remaining members are counted. */
+  afterGuard?: () => Promise<void>;
+};
+
 /**
  * Applies one membership change in the caller's transaction. Any change to a membership that
  * manages people touches the activePeopleManagers guard, so two such changes conflict and the
@@ -298,6 +321,7 @@ async function changeMembership(
   expectedVersion: number,
   change: Partial<MembershipState>,
   action: string,
+  hooks: ConcurrencyTestHooks = {},
 ): Promise<{ version: number; unchanged: boolean }> {
   if (userId === actor.authUserId) {
     fail("self_change", "HR members cannot change their own membership.");
@@ -318,6 +342,11 @@ async function changeMembership(
     next.permissions.join() === membership.permissions.join();
   if (unchanged) return { version: membership.version, unchanged: true };
 
+  if (next.status === "active" && membership.status !== "active") {
+    await assertCurrentPerson(tx, (membership as { personId?: unknown }).personId);
+  }
+
+  await hooks.beforeGuard?.();
   if (managesPeople(membership) || managesPeople(next)) {
     await tx.touchGuards(["activePeopleManagers"]);
   }
@@ -330,6 +359,7 @@ async function changeMembership(
     });
     if (others < 1) fail("last_people_manager", "The last member who manages people must stay.");
   }
+  await hooks.afterGuard?.();
 
   const updated = await tx.memberships.updateOne(
     { _id: userId, version: expectedVersion },
@@ -385,7 +415,7 @@ function membershipEvent(
  */
 function assertPeopleAdminClient(client: MongoClient, database: string): void {
   const credentials = client.options?.credentials;
-  if (credentials?.username !== userNames.peopleAdmin || credentials.source !== database) {
+  if (credentials?.username !== peopleAdminUser || credentials.source !== database) {
     throw new Error("The people service must connect as the people admin user of its database.");
   }
 }
@@ -394,10 +424,13 @@ export function createPeopleService({
   client,
   database,
   auth = supabaseAuthAdmin(),
+  testHooks = {},
 }: {
   client: MongoClient;
   database: string;
   auth?: AuthAdmin;
+  /** For concurrency tests only. */
+  testHooks?: ConcurrencyTestHooks;
 }): PeopleService {
   assertPeopleAdminClient(client, database);
 
@@ -502,6 +535,7 @@ export function createPeopleService({
       checkVersion(expectedVersion);
       if (!roles.includes(role)) fail("invalid_input", "Unknown role.");
       return transact(async (tx) => {
+        testHooks.attempt?.();
         const actor = await loadActor(tx, user);
         const result = await changeMembership(
           tx,
@@ -510,6 +544,7 @@ export function createPeopleService({
           expectedVersion,
           { role },
           "membership.role",
+          testHooks,
         );
         if (result.unchanged) fail("invalid_input", "The membership already has this role.");
         return { version: result.version };
@@ -549,6 +584,11 @@ export function createPeopleService({
           return fail("invalid_input", "Only a current person can be invited.");
         }
         if (person.authUserId) return fail("invalid_input", "This person already has an account.");
+        // A membership for this person means an earlier invitation got as far as the database:
+        // refuse before a second invitation is sent.
+        if (await tx.memberships.findOne({ personId })) {
+          return fail("invalid_input", "This person already has a membership.");
+        }
         return { email: String(person.workEmail), version: Number(person.version) };
       });
 
@@ -641,7 +681,12 @@ export function createPeopleService({
         if (userId === user.authUserId)
           fail("self_change", "HR members cannot change their own membership.");
         const membership = await tx.memberships.findOne({ _id: userId });
-        if (!membership) fail("not_found", "No such membership.");
+        if (!membership) return fail("not_found", "No such membership.");
+        // Checked before the ban is lifted, so a stale request never unbans anyone.
+        if (membership.version !== expectedVersion) {
+          fail("conflict", "The membership was changed by someone else; reload and try again.");
+        }
+        if (membership.status === "disabled") await assertCurrentPerson(tx, membership.personId);
       });
       // The ban is lifted first: if the membership change then fails, the account is unbanned but
       // still disabled, and every request still refuses it.

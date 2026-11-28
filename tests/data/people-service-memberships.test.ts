@@ -5,7 +5,7 @@
  * See AI_POLICY.md.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AuthAdmin } from "@/lib/auth/admin";
 import { collections } from "@/lib/data/internal/collections";
@@ -13,10 +13,17 @@ import type { Db, Document } from "@/lib/data/internal/connection";
 import {
   actingUser,
   createPeopleService,
+  peopleAdminUser,
+  type ConcurrencyTestHooks,
   type PeopleService,
 } from "@/lib/data/internal/privileged/people-service";
+import { inTransaction } from "@/lib/data/internal/privileged/transaction";
+import { userNames } from "@/lib/data/internal/setup";
 
 import { createTestDatabase, type TestDatabase } from "./support";
+
+// The account operations module is server-only; outside Next.js the marker package would throw.
+vi.mock("server-only", () => ({}));
 
 let db: TestDatabase;
 let root: Db;
@@ -53,12 +60,14 @@ function fakeAuth() {
     async unban(userId) {
       calls.push(`unban ${userId}`);
       if (failing.has("unban")) throw new Error("unban failed");
+      await onUnban?.(userId);
     },
   };
   return { auth, calls, failing };
 }
 
 let nextInvitedId: string | undefined;
+let onUnban: ((userId: string) => Promise<void>) | undefined;
 let fake: ReturnType<typeof fakeAuth>;
 let service: PeopleService;
 
@@ -120,6 +129,7 @@ let hr: Awaited<ReturnType<typeof addMember>>;
 beforeEach(async () => {
   await root.collection(collections.memberships).deleteMany({});
   nextInvitedId = undefined;
+  onUnban = undefined;
   fake = fakeAuth();
   service = createPeopleService({ client: peopleAdmin.client, database: db.name, auth: fake.auth });
   hr = await addMember();
@@ -201,25 +211,138 @@ describe("the members who manage people", () => {
       service.revokePermission(hr.user, employee.userId, 1, "people.manage"),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
+});
 
-  it("can never all be removed by concurrent changes", async () => {
-    for (let round = 0; round < 5; round += 1) {
-      await root.collection(collections.memberships).deleteMany({});
-      const a = await addMember();
-      const b = await addMember();
-      const before = await guardVersion();
+/** A one-shot latch whose wait fails with its name instead of hanging. */
+function latch(name: string, timeoutMs = 5_000) {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return {
+    open: () => open(),
+    async wait() {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${name}`)), timeoutMs);
+      });
+      try {
+        await Promise.race([opened, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
 
-      const results = await Promise.allSettled([
-        service.setRole(a.user, b.userId, 1, "employee"),
-        service.setRole(b.user, a.userId, 1, "employee"),
-      ]);
+/**
+ * Two members who manage people each demote the other at the same time, in a forced order:
+ * T1 touches the guard and counts, then waits until T2 has read; T2's snapshot still sees both
+ * managing people, and it waits until T1 has committed before it writes.
+ */
+describe("two members who manage people demoting each other at once", () => {
+  it("with the guard: exactly one commits, and the other is retried and refused", async () => {
+    // Only the two of them manage people.
+    await root.collection(collections.memberships).deleteMany({});
+    const a = await addMember();
+    const b = await addMember();
+    const before = await guardVersion();
+    const t1Ready = latch("T1 to touch the guard");
+    const t2Read = latch("T2 to read");
+    const t1Committed = latch("T1 to commit");
+    let t1Attempts = 0;
+    let t2Attempts = 0;
 
-      // Whichever commits first wins; the other is retried on a fresh snapshot and refused,
-      // either because its actor no longer manages people or because it would remove the last.
-      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-      expect(await activeManagers()).toBe(1);
-      expect(await guardVersion()).toBe(before + 1);
-    }
+    const serviceFor = async (testHooks: ConcurrencyTestHooks) =>
+      createPeopleService({
+        client: (await db.connect("peopleAdmin")).client,
+        database: db.name,
+        auth: fake.auth,
+        testHooks,
+      });
+    const first = await serviceFor({
+      attempt: () => void (t1Attempts += 1),
+      afterGuard: async () => {
+        t1Ready.open();
+        await t2Read.wait();
+      },
+    });
+    const second = await serviceFor({
+      attempt: () => void (t2Attempts += 1),
+      beforeGuard: async () => {
+        if (t2Attempts > 1) return;
+        await t1Ready.wait();
+        t2Read.open();
+        await t1Committed.wait();
+      },
+    });
+
+    const [one, two] = await Promise.allSettled([
+      first.setRole(a.user, b.userId, 1, "employee").finally(() => t1Committed.open()),
+      second.setRole(b.user, a.userId, 1, "employee"),
+    ]);
+
+    expect(one.status).toBe("fulfilled");
+    expect(t1Attempts).toBe(1);
+    // T2's guard write conflicts with T1's commit; on the retry its actor no longer manages people.
+    expect(t2Attempts).toBe(2);
+    expect((two as PromiseRejectedResult).reason).toMatchObject({ code: "not_authorized" });
+    expect(await activeManagers()).toBe(1);
+    expect(await guardVersion()).toBe(before + 1);
+  });
+
+  it("without the guard (control): both commit and nobody manages people", async () => {
+    // Only the two of them manage people.
+    await root.collection(collections.memberships).deleteMany({});
+    const a = await addMember();
+    const b = await addMember();
+    const before = await guardVersion();
+    const t1Ready = latch("T1 to count");
+    const t2Read = latch("T2 to read");
+    const t1Committed = latch("T1 to commit");
+
+    // The same steps as the service, minus the guard: check the actor, count, demote the target.
+    const demote = (actorId: string, targetId: string, hooks: ConcurrencyTestHooks) =>
+      inTransaction(peopleAdmin.client, db.name, async (tx) => {
+        const actor = await tx.memberships.findOne({ _id: actorId });
+        if (actor?.role !== "hr" || !actor.permissions.includes("people.manage")) {
+          throw new Error("not authorized");
+        }
+        await hooks.beforeGuard?.();
+        const others = await tx.memberships.countDocuments({
+          _id: { $ne: targetId },
+          role: "hr",
+          status: "active",
+          permissions: "people.manage",
+        });
+        if (others < 1) throw new Error("last people manager");
+        await hooks.afterGuard?.();
+        await tx.memberships.updateOne(
+          { _id: targetId },
+          { $set: { role: "employee", permissions: [] }, $inc: { version: 1 } },
+        );
+      });
+
+    let t2Waited = false;
+    const results = await Promise.allSettled([
+      demote(a.userId, b.userId, {
+        afterGuard: async () => {
+          t1Ready.open();
+          await t2Read.wait();
+        },
+      }).finally(() => t1Committed.open()),
+      demote(b.userId, a.userId, {
+        beforeGuard: async () => {
+          if (t2Waited) return;
+          t2Waited = true;
+          await t1Ready.wait();
+          t2Read.open();
+          await t1Committed.wait();
+        },
+      }),
+    ]);
+
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(await activeManagers()).toBe(0);
+    expect(await guardVersion()).toBe(before);
   });
 });
 
@@ -323,7 +446,14 @@ describe("disabling and enabling", () => {
 
   it("leaves the account disabled when the membership change fails after the unban", async () => {
     const other = await addMember({ role: "employee", permissions: [], status: "disabled" });
-    await expect(service.enable(hr.user, other.userId, 7)).rejects.toMatchObject({
+    // Someone changes the membership while the unban is in flight, so the write that follows
+    // conflicts: the account is unbanned but its membership is still disabled.
+    onUnban = async () => {
+      await root
+        .collection<{ _id: string } & Document>(collections.memberships)
+        .updateOne({ _id: other.userId }, { $inc: { version: 1 } });
+    };
+    await expect(service.enable(hr.user, other.userId, 1)).rejects.toMatchObject({
       code: "conflict",
     });
     expect(fake.calls).toEqual([`unban ${other.userId}`]);
@@ -337,5 +467,78 @@ describe("the connection (Hunter M4)", () => {
     expect(() =>
       createPeopleService({ client: app.client, database: db.name, auth: fake.auth }),
     ).toThrow(/people admin user/);
+  });
+});
+
+describe("attempt 2 fixes", () => {
+  it("refuses a second invitation before sending it (Hunter M2)", async () => {
+    const person = await addPerson();
+    await service.invite(hr.user, String(person._id), "employee");
+    await expect(service.invite(hr.user, String(person._id), "employee")).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it("refuses an invitation for a person who already has a membership but no account link", async () => {
+    const person = await addPerson();
+    await root.collection<{ _id: string } & Document>(collections.memberships).insertOne({
+      _id: uuid(),
+      personId: person._id,
+      role: "employee",
+      permissions: [],
+      status: "active",
+      ...tracked(),
+    });
+    await expect(service.invite(hr.user, String(person._id), "employee")).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it.each([["has left", { employmentStatus: "terminated", leftOn: new Date("2026-06-30") }]])(
+    "refuses to enable a membership whose person %s, without unbanning (Hunter M1)",
+    async (_case, change) => {
+      const other = await addMember({ role: "employee", permissions: [], status: "disabled" });
+      await root
+        .collection(collections.people)
+        .updateOne({ _id: other.person._id as never }, { $set: change });
+      await expect(service.enable(hr.user, other.userId, 1)).rejects.toMatchObject({
+        code: "invalid_input",
+      });
+      expect(fake.calls).toEqual([]);
+      expect(await membershipOf(other.userId)).toMatchObject({ status: "disabled", version: 1 });
+    },
+  );
+
+  it("refuses to enable a membership whose person is anonymised (Hunter M1)", async () => {
+    const other = await addMember({ role: "employee", permissions: [], status: "disabled" });
+    await root.collection(collections.people).updateOne(
+      { _id: other.person._id as never },
+      {
+        $set: {
+          employmentStatus: "terminated",
+          leftOn: new Date("2026-06-30"),
+          anonymisedAt: new Date(),
+        },
+        $unset: { name: "", workEmail: "" },
+      },
+    );
+    await expect(service.enable(hr.user, other.userId, 1)).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("checks the version before lifting the ban (Hunter L4)", async () => {
+    const other = await addMember({ role: "employee", permissions: [], status: "disabled" });
+    await expect(service.enable(hr.user, other.userId, 7)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("names the same people admin user as the setup code (Hunter L6)", () => {
+    expect(peopleAdminUser).toBe(userNames.peopleAdmin);
   });
 });

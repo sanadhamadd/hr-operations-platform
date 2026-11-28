@@ -29,6 +29,10 @@ const keyHolders = [
   join("src", "lib", "auth", "admin.ts"),
 ];
 
+// Static imports and re-exports, dynamic import() and require(), in any quote style.
+const adminImport =
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)["'`][^"'`]*auth\/admin(?:\.ts)?["'`]/;
+
 const applicationFiles = allFiles.filter((path) => !keyHolders.includes(path));
 
 describe("privileged credential isolation", () => {
@@ -44,10 +48,20 @@ describe("privileged credential isolation", () => {
     expect(source).not.toMatch(/from ["'][^"']*provisioning["']/);
   });
 
+  it("recognises every way of loading the account operations", () => {
+    for (const source of [
+      'import { supabaseAuthAdmin } from "@/lib/auth/admin";',
+      'export { supabaseAuthAdmin } from "../auth/admin.ts";',
+      'const admin = await import("@/lib/auth/admin");',
+      "const admin = require(`../auth/admin`);",
+    ]) {
+      expect(adminImport.test(source)).toBe(true);
+    }
+    expect(adminImport.test('import { x } from "@/lib/auth/administration";')).toBe(false);
+  });
+
   it("lets only the people service import the account operations", () => {
-    const importers = allFiles.filter((path) =>
-      /from ["'][^"']*auth\/admin["']/.test(readFileSync(path, "utf8")),
-    );
+    const importers = allFiles.filter((path) => adminImport.test(readFileSync(path, "utf8")));
     expect(importers).toEqual([
       join("src", "lib", "data", "internal", "privileged", "people-service.ts"),
     ]);

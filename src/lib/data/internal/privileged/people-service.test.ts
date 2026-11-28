@@ -9,9 +9,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 import type { MongoClient } from "mongodb";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { actingUser, createPeopleService, peopleService } from "./people-service";
+
+// The account operations module is server-only; outside Next.js the marker package would throw.
+vi.mock("server-only", () => ({}));
 
 const root = process.cwd();
 

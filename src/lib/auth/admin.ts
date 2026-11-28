@@ -5,6 +5,8 @@
  * See AI_POLICY.md.
  */
 
+import "server-only";
+
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 /**
