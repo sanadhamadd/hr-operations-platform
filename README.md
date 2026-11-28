@@ -1,31 +1,152 @@
 # HR Operations Platform
 
-An HR knowledge and operations platform for employees and HR administrators.
+HR Operations Platform is an independently developed full-stack application that aims to bring
+employee HR support and HR administration into one connected system.
 
-**Status: early application foundation.** The repository currently contains a Next.js application
-with navigable employee and HR administration portal shells, a small design-token system, unit
-tests, a CI workflow definition and a local PostgreSQL database for development. Every portal page
-is a clearly labelled placeholder that describes planned functionality. The application schema,
-authentication, the HR assistant, policy search, forms, approvals, analytics and deployment are not
-implemented yet.
+In many organizations, policy questions, HR forms, approvals and follow-ups are spread across
+shared drives, email threads and manual tracking. Employees struggle to find reliable answers or
+the right form. HR staff answer the same questions repeatedly and track requests by hand. This
+project explores how one platform could combine source-grounded AI policy assistance, digital HR
+forms, request tracking, human review, knowledge management and workflow automation, while keeping
+HR staff in control of what employees are told.
 
-All demonstration content refers to Larkspur Works, a fictional organization.
+**Status: under active development.** The current implementation provides the application
+foundation: employee and HR administration portals, invitation-only sign-in, role-based access
+control enforced on the server and in PostgreSQL, and automated unit, database and integration
+tests with CI. Every portal page is still a clearly labelled placeholder. The HR assistant, forms,
+approvals, request tracking, analytics and hosted deployment are planned and not implemented yet.
 
-## Routes
+All demonstration content refers to Larkspur Works, a fictional organization, and uses synthetic
+data only.
 
-| Route              | Portal            | Status                      |
-| ------------------ | ----------------- | --------------------------- |
-| `/`                | Portal selection  | Available                   |
-| `/chat`            | Employee          | Placeholder                 |
-| `/forms`           | Employee          | Placeholder                 |
-| `/requests`        | Employee          | Placeholder                 |
-| `/admin`           | HR administration | Redirects to `/admin/inbox` |
-| `/admin/inbox`     | HR administration | Placeholder                 |
-| `/admin/people`    | HR administration | Placeholder                 |
-| `/admin/questions` | HR administration | Placeholder                 |
-| `/admin/analytics` | HR administration | Placeholder                 |
+## Planned product experience
 
-Sign-in is not enabled yet, so both portals are openly reachable in this preview.
+The platform is designed around two connected workspaces. Everything in this section describes
+intended functionality, not features that work today.
+
+**Employee workspace**
+
+- Ask questions about company policies in natural language and get answers that cite their sources.
+- Find the HR forms they are allowed to use, then complete and submit them digitally.
+- Track submitted requests and their approval status.
+- Receive notifications about decisions and corrections.
+- Flag answers that look incomplete or wrong for HR review.
+
+**HR administration workspace**
+
+- Manage employee accounts, roles and permissions.
+- Maintain policies and curated FAQ knowledge.
+- Review unanswered or flagged questions, correct answers and notify the affected employees.
+- Manage forms, who can use them and how they are approved.
+- Work through pending requests in an administrative inbox.
+- Monitor service activity and operational analytics.
+
+**How the two connect (illustrative)**
+
+An employee asks about the business-travel policy. The assistant answers from the published policy,
+cites the relevant section and suggests the travel request form. The employee submits the form. HR
+sees it in the administrative inbox and approves it, rejects it or asks for changes. The employee is
+notified and can follow the request until it is resolved. If an answer looks wrong, the employee can
+flag it, and HR can correct it and notify the employees affected.
+
+## Current development status
+
+| Area                                      | Status                                                                                           |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Next.js, React and TypeScript foundation  | Implemented                                                                                      |
+| Employee and HR administration portals    | Implemented as navigable layouts; every page is a placeholder                                    |
+| Shared navigation, UI components, tokens  | Implemented, with light and dark themes                                                          |
+| Invitation-only sign-in                   | Implemented and tested against local Supabase services                                           |
+| Role-based access (employee, HR admin)    | Implemented on the server and in PostgreSQL, tested locally                                      |
+| Account provisioning                      | Command-line tool for local, synthetic accounts; no administration interface yet                 |
+| Authorization model for future HR data    | Tested experimentally with pgTAP on a temporary synthetic schema; not yet applied to real tables |
+| Unit, database and integration tests, CI  | Implemented                                                                                      |
+| HR data model (forms, requests, policies) | Planned                                                                                          |
+| AI policy assistant with citations        | Planned                                                                                          |
+| Digital forms and approvals               | Planned                                                                                          |
+| Request tracking and notifications        | Planned                                                                                          |
+| People management and analytics           | Planned                                                                                          |
+| External workflow automation              | Planned                                                                                          |
+| Hosted deployment                         | Planned; everything currently runs locally                                                       |
+
+### Routes
+
+| Route                | Access                      | Status                                  |
+| -------------------- | --------------------------- | --------------------------------------- |
+| `/`                  | Public                      | Portal selection                        |
+| `/login`             | Public                      | Email and password sign-in              |
+| `/auth/set-password` | Invited user with a session | Choose a password after an invitation   |
+| `/access-denied`     | Signed-in user              | Explains why access was refused         |
+| `/chat`              | Active employee or HR admin | Placeholder                             |
+| `/forms`             | Active employee or HR admin | Placeholder                             |
+| `/requests`          | Active employee or HR admin | Placeholder                             |
+| `/admin`             | Active HR administrator     | Redirects to `/admin/inbox`             |
+| `/admin/inbox`       | Active HR administrator     | Placeholder                             |
+| `/admin/people`      | Active HR administrator     | Placeholder                             |
+| `/admin/questions`   | Active HR administrator     | Placeholder                             |
+| `/admin/analytics`   | Active HR administrator     | Placeholder                             |
+| `/api/session`       | Active employee or HR admin | The caller's own role and status (JSON) |
+| `/api/admin/access`  | Active HR administrator     | Confirms HR access (JSON)               |
+
+Visitors without a session are redirected to `/login`; API routes answer `401`. Signed-in users
+without access to a page are redirected to `/access-denied`; API routes answer `403`.
+
+## Technical approach
+
+**In use today:** Next.js (App Router) with React and TypeScript, CSS modules with design tokens,
+Supabase Auth and PostgreSQL run locally through the pinned Supabase CLI, SQL migrations, pgTAP
+database tests, Vitest, ESLint, Prettier and GitHub Actions.
+
+**Under consideration:** source-grounded AI generation over a curated policy knowledge base, with
+evaluation of answer quality and citations, and possibly n8n for selected external automations.
+These are candidate directions. No AI model, retrieval pipeline or automation service is integrated
+or chosen yet.
+
+The engineering goals behind the project are secure authentication and authorization, careful
+PostgreSQL data modelling with transactional workflows, reliable automation, testable code and a
+clear, accessible interface.
+
+### Authentication and authorization
+
+- **Invitation only.** Public sign-up and anonymous sign-in are disabled in the Auth service
+  (`supabase/config.toml`), not only hidden in the interface. Accounts are created with the
+  provisioning command below.
+- **Memberships decide access.** `app_private.memberships` records each account's role
+  (`employee` or `hr_admin`) and status (`active` or `disabled`). It lives in a private schema that
+  the database API does not expose. Signed-in users read only their own membership through
+  `public.current_membership()`; memberships are written only through
+  `public.provision_membership()`, which only the server-side secret key can call. Both functions
+  run as dedicated non-login owner roles with forced row level security.
+- **Checked on every request.** Pages, layouts and API routes call the server-side access layer in
+  `src/lib/auth/session.ts`. It verifies the user with the Auth server and reads the membership
+  from the database each time, so a role or status change applies to the next request even while
+  an older session token is still valid. Roles in cookies, request headers, user metadata or JWT
+  claims are never used.
+- **Sessions** are kept in HttpOnly, SameSite=Lax cookies (Secure in production) and refreshed by
+  `src/proxy.ts`, which also sends visitors without a session to `/login`. The proxy is not the
+  authorization check.
+- **No Supabase client or key in the browser.** Sign-in, sign-out and password changes are HTML
+  forms handled by route handlers, which reject submissions from other sites. Redirect targets
+  from requests are limited to paths on this site.
+- **The secret key** is used only by `src/lib/auth/provisioning.ts`, which the application never
+  imports.
+
+## Development roadmap
+
+The next milestones build on the current foundation. Their order and scope may change as the
+project develops.
+
+1. **HR data model:** the PostgreSQL schema for policies, forms, requests and review items, using
+   the authorization approach already tested in `authorization-feasibility.test.sql`.
+2. **Policy knowledge and assistant:** a curated policy and FAQ knowledge base with source-grounded
+   answers, citations, a clear response when no policy applies, and an evaluation set to measure
+   answer quality.
+3. **Forms and approvals:** digital forms with access rules, submission and an HR approval
+   workflow.
+4. **Tracking, review and notifications:** employee request tracking, the HR inbox for flagged
+   answers and pending requests, and notifications for decisions and corrections.
+5. **Administration and analytics:** people management in the interface and operational reporting.
+6. **Deployment:** a hosted demonstration environment with synthetic data.
 
 ## Project structure
 
@@ -34,62 +155,117 @@ Sign-in is not enabled yet, so both portals are openly reachable in this preview
 - `src/components/portal-shell` – the shared portal layout and navigation.
 - `src/components/ui` – small shared UI primitives.
 - `src/lib/navigation.ts` – portal navigation definitions.
+- `src/lib/auth` – access decisions, the server-side access layer, redirect and request checks,
+  and the provisioning command.
+- `src/lib/supabase` – Supabase clients for server rendering and the proxy.
+- `src/proxy.ts` – session refresh and sign-in redirects.
 - `src/app/globals.css` – design tokens (colour, spacing, typography) with light and dark themes.
 - `supabase/config.toml` – local Supabase configuration.
+- `supabase/migrations` – versioned database migrations.
+- `supabase/templates` – the invitation email.
 - `supabase/tests/database` – database tests written with pgTAP.
-
-## Requirements
-
-- Node.js 24 (see `.nvmrc`)
-- npm 11
-- Docker Desktop, for the local database only
+- `tests/integration` – tests that run against the local Supabase services and a production build.
 
 ## Getting started
 
+### Requirements
+
+- Node.js 24 (see `.nvmrc`)
+- npm 11
+- Docker Desktop, for the local Supabase services
+
+### Setup
+
 ```bash
 npm ci
+npm run supabase:start     # requires Docker
+npm run db:migrate
+cp .env.example .env.local # then fill in the keys shown by `npm run supabase:status`
+npm run auth:provision -- create jordan.lee@example.com employee
+npm run auth:provision -- create sam.rivera@example.com hr_admin
 npm run dev
 ```
 
-The development server runs at <http://localhost:3000>.
+The development server runs at <http://127.0.0.1:3000>. The `create` command prints a generated
+password for the local account.
 
-No environment variables are required at this stage. `.env.example` lists placeholders as they
-become necessary.
+### Provisioning accounts
 
-## Commands
+```bash
+npm run auth:provision -- invite <email> <employee|hr_admin>  # sends an invitation email
+npm run auth:provision -- create <email> <employee|hr_admin>  # creates an account with a generated password
+npm run auth:provision -- grant <email> <employee|hr_admin>   # sets the role and re-enables the account
+npm run auth:provision -- disable <email>                     # disables the membership and blocks sign-in
+```
 
-| Command                | Purpose                                                   |
-| ---------------------- | --------------------------------------------------------- |
-| `npm run dev`          | Start the local development server                        |
-| `npm run build`        | Create a production build                                 |
-| `npm run start`        | Serve the production build                                |
-| `npm run lint`         | Run ESLint                                                |
-| `npm run format`       | Format files with Prettier                                |
-| `npm run format:check` | Check formatting without writing changes                  |
-| `npm run typecheck`    | Generate Next.js route types and run the TypeScript check |
-| `npm test`             | Run unit tests with Vitest                                |
-| `npm run db:start`     | Start the local PostgreSQL database (requires Docker)     |
-| `npm run db:test`      | Run the database tests against the local database         |
-| `npm run db:stop`      | Stop the local database containers                        |
+Only synthetic `example.com` addresses are accepted. Invitation emails are captured by the local
+email inbox at <http://127.0.0.1:54324>; nothing is sent externally.
 
-## Local database
+### Local services
 
-The Supabase CLI is installed as a pinned development dependency. `npm run db:start` starts only the
-PostgreSQL container on port 54322; the other Supabase services are not started. The first start
-downloads the required container images.
+The Supabase CLI is installed as a pinned development dependency. `npm run supabase:start` starts
+PostgreSQL (port 54322), Auth and the database API behind the API gateway (port 54321), and the
+local email inbox (port 54324). Studio, Storage, Realtime, Edge Functions and analytics are not
+started. `npm run db:start` starts only PostgreSQL. The first start downloads the required container
+images. Everything runs locally; no hosted Supabase project is used.
 
-`supabase/tests/database/authorization-feasibility.test.sql` checks the planned authorization
-approach against the local database: separate non-login roles that own the tables and the
-privileged functions, forced row level security, narrowly scoped `SECURITY DEFINER` functions,
-explicit privileges, and positive and negative access checks that run as the non-privileged
-`authenticated`, `anon` and owner roles. It uses a temporary synthetic schema and rolls back every
-change.
+### Commands
 
-## Continuous integration
+| Command                    | Purpose                                                      |
+| -------------------------- | ------------------------------------------------------------ |
+| `npm run dev`              | Start the local development server                           |
+| `npm run build`            | Create a production build                                    |
+| `npm run start`            | Serve the production build                                   |
+| `npm run lint`             | Run ESLint                                                   |
+| `npm run format`           | Format files with Prettier                                   |
+| `npm run format:check`     | Check formatting without writing changes                     |
+| `npm run typecheck`        | Generate Next.js route types and run the TypeScript check    |
+| `npm test`                 | Run unit tests with Vitest                                   |
+| `npm run test:integration` | Run integration tests (needs the local services and a build) |
+| `npm run supabase:start`   | Start PostgreSQL, Auth, the database API and the email inbox |
+| `npm run supabase:status`  | Show local service URLs and keys                             |
+| `npm run db:start`         | Start only the local PostgreSQL database                     |
+| `npm run db:migrate`       | Apply pending migrations to the local database               |
+| `npm run db:test`          | Run the database tests against the local database            |
+| `npm run db:stop`          | Stop the local Supabase containers (data is kept)            |
+| `npm run auth:provision`   | Create, invite, re-enable or disable local accounts          |
 
-`.github/workflows/ci.yml` runs two jobs. The first runs `npm ci`, linting, the formatting check,
-type checking, unit tests and a production build. The second starts the local database and runs the
-database tests.
+## Testing and CI
+
+- **Unit tests** (`npm test`) cover the portal pages and shell, navigation, access decisions,
+  redirect and request-origin checks, the provisioning command, and a check that no Supabase
+  settings are exposed to browser code through `NEXT_PUBLIC_` variables.
+- **Database tests** (`npm run db:test`) use pgTAP.
+  `supabase/tests/database/auth-memberships.test.sql` checks the memberships migration: owner role
+  attributes, privileges, that the caller's identity is read exactly as `auth.uid()` reads it, and
+  the access employees, HR administrators, disabled accounts, accounts without a membership,
+  anonymous callers and the provisioning role each have.
+  `supabase/tests/database/authorization-feasibility.test.sql` checks the planned authorization
+  approach for future HR data: separate non-login roles that own the tables and the privileged
+  functions, forced row level security, narrowly scoped `SECURITY DEFINER` functions, explicit
+  privileges, and positive and negative access checks that run as the non-privileged
+  `authenticated`, `anon` and owner roles. It uses a temporary synthetic schema and rolls back
+  every change.
+- **Integration tests** (`npm run test:integration`) run against the local Supabase services and a
+  production build. They cover route access by role and status, sign-in outcomes, rejection of forged role
+  information, provisioning, session cookies, refresh, expiry
+  and sign-out, role and status changes taking effect on the next request, invitations, refused
+  public and anonymous sign-up, and browser bundles that contain no Supabase keys.
+
+`.github/workflows/ci.yml` runs three jobs. The first runs `npm ci`, linting, the formatting check,
+type checking, unit tests and a production build. The second starts the local database, applies
+the migrations and runs the database tests. The third starts the local Supabase services, builds
+the application and runs the integration tests against `next start`.
+
+## Current limitations
+
+- All employee and HR portal pages are placeholders. There is no AI assistant, policy content,
+  form, request, approval, notification, people-management screen or analytics yet.
+- The only application data is account memberships. The HR data model has not been built; the
+  broader authorization approach has been tested only on a temporary synthetic schema.
+- Accounts are managed with a command-line tool, not through the interface.
+- No AI model, retrieval system or external automation is integrated.
+- The application runs only locally. There is no hosted deployment.
 
 ## Telemetry
 
@@ -97,4 +273,4 @@ Next.js collects anonymous usage telemetry by default. To opt out locally, set
 `NEXT_TELEMETRY_DISABLED=1` in your shell. The CI workflow sets it for every job.
 
 The Supabase CLI also collects usage telemetry by default. Set `DO_NOT_TRACK=1` in your shell, or
-run `npx supabase telemetry disable`, to opt out. The database CI job sets `DO_NOT_TRACK=1`.
+run `npx supabase telemetry disable`, to opt out. The database and integration CI jobs set `DO_NOT_TRACK=1`.
