@@ -47,6 +47,45 @@ const anyLibData = "(^|/)lib/data(/(?!access(/|$))|$)";
 // Files elsewhere in src/lib can reach the module as ./data or ../data without naming lib/data.
 const siblingData = "^(\\./|(\\.\\./)+)data(/(?!access(/|$))|$)";
 
+// no-restricted-imports checks only static import and export declarations, so dynamic loading is
+// guarded separately: a computed import() or require() specifier is refused, and so is any dynamic
+// load of the driver or of a data path, which must use a static import instead.
+const dynamicMessage =
+  "Load the data layer and the driver only with static imports, so the boundary rules apply.";
+const dynamicImportSelectors = [
+  { selector: "ImportExpression[source.type!='Literal']", message: dynamicMessage },
+  { selector: "ImportExpression[source.value=/mongodb|data/]", message: dynamicMessage },
+  {
+    selector: "CallExpression[callee.name='require'][arguments.0.type!='Literal']",
+    message: dynamicMessage,
+  },
+  {
+    selector: "CallExpression[callee.name='require'][arguments.0.value=/mongodb|data/]",
+    message: dynamicMessage,
+  },
+];
+
+// Access modules may use the internal modules but never hand them on: no re-export from internal
+// or the driver, no export of the raw client functions, and no exported signature typed with a
+// driver handle. This cannot see a handle passed on through an object, an inferred return type or
+// an intermediate variable; import-boundary.test.ts catches some of those forms, and the database
+// roles remain the layer underneath, since the application user can only find, insert and update
+// the collections its role names.
+const rawHandle = "/^(getDatabase|createMongoClient|createUserClient)$/";
+const driverType = "/^(Db|MongoClient|Collection|ClientSession)$/";
+const accessMessageExports =
+  "Access modules must not pass on the database client, a driver handle or internal modules.";
+const accessExportSelectors = [
+  "ExportNamedDeclaration[source.value=/internal|mongodb/]",
+  "ExportAllDeclaration[source.value=/internal|mongodb/]",
+  `ExportNamedDeclaration > ExportSpecifier[local.name=${rawHandle}]`,
+  `ExportDefaultDeclaration > Identifier[name=${rawHandle}]`,
+  `ExportNamedDeclaration VariableDeclarator[init.type='Identifier'][init.name=${rawHandle}]`,
+  `ExportNamedDeclaration > FunctionDeclaration > TSTypeAnnotation TSTypeReference[typeName.name=${driverType}]`,
+  `ExportNamedDeclaration > VariableDeclaration > VariableDeclarator > Identifier > TSTypeAnnotation TSTypeReference[typeName.name=${driverType}]`,
+  `ExportNamedDeclaration > VariableDeclaration > VariableDeclarator > ArrowFunctionExpression > TSTypeAnnotation TSTypeReference[typeName.name=${driverType}]`,
+].map((selector) => ({ selector, message: accessMessageExports }));
+
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
@@ -74,8 +113,17 @@ const eslintConfig = defineConfig([
     rules: { "no-restricted-imports": ["error", driverRestrictions] },
   },
   {
+    files: ["**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
+    ignores: ["src/lib/data/**"],
+    rules: { "no-restricted-syntax": ["error", ...dynamicImportSelectors] },
+  },
+  {
     files: ["src/lib/data/**"],
     rules: { "no-restricted-imports": "off" },
+  },
+  {
+    files: ["src/lib/data/access/**"],
+    rules: { "no-restricted-syntax": ["error", ...accessExportSelectors] },
   },
   globalIgnores([".next/**", "out/**", "build/**", "coverage/**", "next-env.d.ts"]),
 ]);

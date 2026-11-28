@@ -27,12 +27,26 @@ const scannedFiles = [
   ...rootConfigFiles,
 ].map((path) => toPosix(relative(root, path)));
 
-// Static imports and re-exports, side-effect imports, dynamic imports and require calls.
+// Static imports and re-exports, side-effect imports, dynamic imports and require calls, with any
+// quote style.
 const specifierPattern =
-  /(?:\bfrom\s*|\bimport\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)["']([^"']+)["']/g;
+  /(?:\bfrom\s*|\bimport\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)(["'`])([^"'`]+)\1/g;
 
 function importedSpecifiers(source: string): string[] {
-  return [...source.matchAll(specifierPattern)].map((match) => match[1]);
+  return [...source.matchAll(specifierPattern)].map((match) => match[2]);
+}
+
+// import() or require() whose specifier is not one plain string literal, so the target cannot be
+// checked: a variable, an expression or a template with ${...}.
+const computedLoadPattern = /\b(?:import|require)\s*\(\s*(?!(["'])[^"'`]*\1\s*\)|`[^`$]*`\s*\))/g;
+
+// Comments may mention import() or require() in prose. A "//" preceded by ":" (a URL) is kept.
+function withoutComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+function computedLoads(source: string): string[] {
+  return [...withoutComments(source).matchAll(computedLoadPattern)].map((match) => match[0]);
 }
 
 /**
@@ -60,20 +74,103 @@ function dataTarget(file: string, specifier: string): string | null {
 
 const isDriver = (specifier: string) => specifier === "mongodb" || specifier.startsWith("mongodb/");
 
+const driverTypes = /\b(Db|MongoClient|Collection|ClientSession)\b/;
+
+function localNames(clause: string): string[] {
+  const names: string[] = [];
+  const named = clause.match(/\{([^}]*)\}/);
+  for (const part of named ? named[1].split(",") : []) {
+    const name = part
+      .replace(/^\s*type\s+/, "")
+      .trim()
+      .split(/\s+as\s+/)
+      .pop()
+      ?.trim();
+    if (name) names.push(name);
+  }
+  const outside = clause.replace(/\{[^}]*\}/, "").replace(/^\s*type\s+/, "");
+  const namespace = outside.match(/\*\s*as\s+(\w+)/);
+  if (namespace) names.push(namespace[1]);
+  const defaultName = outside.match(/^\s*(\w+)/);
+  if (defaultName) names.push(defaultName[1]);
+  return names;
+}
+
+/**
+ * Access modules may use the internal modules but must not pass on what they import from them or
+ * from the driver: no "export ... from" of either, no re-export of an imported binding, and no
+ * exported signature typed with a driver handle. A scan cannot see a handle passed on inside an
+ * object, through an intermediate variable or through an inferred return type; the lint rule in
+ * eslint.config.mjs covers the same forms, and the database roles stay the layer underneath.
+ */
+function accessExportViolations(file: string, source: string): string[] {
+  const found: string[] = [];
+  const isInternal = (specifier: string) =>
+    isDriver(specifier) || (dataTarget(file, specifier) ?? "").startsWith("internal");
+
+  for (const match of source.matchAll(
+    /\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*(["'`])([^"'`]+)\1/g,
+  )) {
+    if (isInternal(match[2])) found.push(`${file} re-exports ${match[2]}`);
+  }
+
+  const imported = new Set<string>();
+  for (const match of source.matchAll(/\bimport\s+([^;]*?)\s+from\s*(["'`])([^"'`]+)\2/g)) {
+    if (isInternal(match[3])) for (const name of localNames(match[1])) imported.add(name);
+  }
+
+  for (const match of source.matchAll(/\bexport\s+(?:type\s+)?\{([^}]*)\}(?!\s*from)/g)) {
+    for (const part of match[1].split(",")) {
+      const local = part
+        .replace(/^\s*type\s+/, "")
+        .trim()
+        .split(/\s+as\s+/)[0]
+        ?.trim();
+      if (local && imported.has(local)) found.push(`${file} re-exports ${local}`);
+    }
+  }
+  for (const match of source.matchAll(
+    /\bexport\s+(?:default\s+|(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*)(\w+)\s*;/g,
+  )) {
+    if (imported.has(match[1])) found.push(`${file} exports ${match[1]}`);
+  }
+
+  const typedExports = [
+    /\bexport\s+(?:async\s+)?function\s*\w*\s*(?:<[^>]*>)?\([^)]*\)\s*:\s*([^{]+)\{/g,
+    /\bexport\s+(?:const|let|var)\s+\w+\s*:\s*([^=]+)=/g,
+    /\bexport\s+(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?\([^)]*\)\s*:\s*([^=]+)=>/g,
+  ];
+  for (const pattern of typedExports) {
+    for (const match of source.matchAll(pattern)) {
+      if (driverTypes.test(match[1])) found.push(`${file} exports a driver handle: ${match[0]}`);
+    }
+  }
+
+  return found;
+}
+
 function violationsIn(file: string, source: string): string[] {
   const inData = file.startsWith("src/lib/data/");
   const inDataTests = file.startsWith("tests/data/");
   const inScripts = file.startsWith("scripts/");
 
-  return importedSpecifiers(source).flatMap((specifier) => {
-    if (isDriver(specifier)) return inData ? [] : [`${file} imports ${specifier}`];
+  if (file.startsWith("src/lib/data/access/")) return accessExportViolations(file, source);
 
-    const target = dataTarget(file, specifier);
-    if (target === null || inData || inDataTests) return [];
-    if (target === "access" || target.startsWith("access/")) return [];
-    if (inScripts && target === "internal/setup") return [];
-    return [`${file} imports internal data module ${specifier}`];
-  });
+  const computed = inData
+    ? []
+    : computedLoads(source).map((load) => `${file} loads a computed specifier: ${load}`);
+
+  return computed.concat(
+    importedSpecifiers(source).flatMap((specifier) => {
+      if (isDriver(specifier)) return inData ? [] : [`${file} imports ${specifier}`];
+
+      const target = dataTarget(file, specifier);
+      if (target === null || inData || inDataTests) return [];
+      if (target === "access" || target.startsWith("access/")) return [];
+      if (inScripts && target === "internal/setup") return [];
+      return [`${file} imports internal data module ${specifier}`];
+    }),
+  );
 }
 
 const violations = (file: string) => violationsIn(file, readFileSync(join(root, file), "utf8"));
@@ -95,6 +192,51 @@ const internalSpellings: [file: string, specifier: string][] = [
   ["src/lib/auth/example.ts", "../data/access/../internal/client"],
   ["scripts/example.ts", "../src/lib/data/internal/setup/../client"],
 ];
+
+// Dynamic loads from application code that both guards must refuse.
+const dynamicLoads: [file: string, code: string][] = [
+  ["src/app/example/route.ts", "const data = await import(`@/lib/data/internal/client`);"],
+  ["src/app/example/route.ts", "const data = await import(`@/lib/data/${name}/client`);"],
+  ["src/app/example/route.ts", "const data = await import(modulePath);"],
+  ["src/app/example/route.ts", 'const data = await import("@/lib/data/" + "internal/client");'],
+  ["src/app/example/route.ts", 'const data = await import("@/lib/data/internal/client");'],
+  ["src/app/example/route.ts", "const data = require(modulePath);"],
+  ["src/app/example/route.ts", 'const data = require("mongodb");'],
+];
+
+// Access modules that hand on the raw client or a driver handle; both guards must refuse them.
+const leakingAccessModules: [code: string][] = [
+  ['export { getDatabase } from "../internal/client";'],
+  ['export * from "../internal/client";'],
+  ['export { getDatabase as database } from "@/lib/data/internal/client";'],
+  ['export { MongoClient } from "mongodb";'],
+  ['export type { Db } from "mongodb";'],
+  ['import { getDatabase } from "../internal/client";\nexport { getDatabase };'],
+  ['import { getDatabase } from "../internal/client";\nexport default getDatabase;'],
+  ['import { getDatabase } from "../internal/client";\nexport const database = getDatabase;'],
+  [
+    'import type { Db } from "mongodb";\nimport { getDatabase } from "../internal/client";\n' +
+      "export function raw(): Db {\n  return getDatabase();\n}",
+  ],
+  [
+    'import type { Collection } from "mongodb";\nimport { getDatabase } from "../internal/client";\n' +
+      'export async function items(): Promise<Collection> {\n  return getDatabase().collection("exampleItems");\n}',
+  ],
+  [
+    'import type { Db } from "mongodb";\nimport { getDatabase } from "../internal/client";\n' +
+      "export const raw = (): Db => getDatabase();",
+  ],
+];
+
+// An access module that uses the client internally and exports only scoped results.
+const scopedAccessModule = [
+  'import { getDatabase } from "../internal/client";',
+  "",
+  "export async function listTitles(): Promise<string[]> {",
+  '  const items = await getDatabase().collection("exampleItems").find({}).toArray();',
+  "  return items.map((item) => String(item.title));",
+  "}",
+].join("\n");
 
 // Spellings of the access modules that both guards must accept.
 const accessSpellings: [file: string, specifier: string][] = [
@@ -154,6 +296,22 @@ describe("data access boundary", () => {
     expect(violationsIn(file, `import { value } from "${specifier}";`)).toEqual([]);
   });
 
+  it.each(dynamicLoads)("refuses %s loading dynamically: %s", (file, code) => {
+    expect(violationsIn(file, code).length).toBeGreaterThan(0);
+  });
+
+  it("accepts a dynamic import of an unrelated module by a plain literal", () => {
+    expect(violationsIn("src/app/example/route.ts", 'await import("next/headers");')).toEqual([]);
+  });
+
+  it.each(leakingAccessModules)("refuses an access module that hands on a handle: %s", (code) => {
+    expect(violationsIn("src/lib/data/access/example.ts", code).length).toBeGreaterThan(0);
+  });
+
+  it("accepts an access module that keeps the client to itself", () => {
+    expect(violationsIn("src/lib/data/access/example.ts", scopedAccessModule)).toEqual([]);
+  });
+
   it.each(scannedFiles)("%s respects the data boundary", (file) => {
     expect(violations(file)).toEqual([]);
   });
@@ -202,6 +360,28 @@ describe("the no-restricted-imports rule", () => {
   it.each(internalSpellings)("rejects %s importing %s", async (filePath, specifier) => {
     const code = `import { value } from ${JSON.stringify(specifier)};`;
     expect(await restrictedImportErrors(filePath, code)).toBeGreaterThan(0);
+  });
+
+  async function syntaxErrors(filePath: string, code: string): Promise<number> {
+    const [result] = await eslint.lintText(`${code}\n`, { filePath });
+    return result.messages.filter((message) => message.ruleId === "no-restricted-syntax").length;
+  }
+
+  it.each(dynamicLoads)("rejects %s loading dynamically: %s", async (filePath, code) => {
+    expect(await syntaxErrors(filePath, `export async function load() {\n${code}\n}`)).toBe(1);
+  });
+
+  it("allows a dynamic import of an unrelated module by a plain literal", async () => {
+    const code = 'export async function load() {\n  return import("next/headers");\n}';
+    expect(await syntaxErrors("src/app/example/route.ts", code)).toBe(0);
+  });
+
+  it.each(leakingAccessModules)("rejects an access module that hands on: %s", async (code) => {
+    expect(await syntaxErrors("src/lib/data/access/example.ts", code)).toBeGreaterThan(0);
+  });
+
+  it("allows an access module that keeps the client to itself", async () => {
+    expect(await syntaxErrors("src/lib/data/access/example.ts", scopedAccessModule)).toBe(0);
   });
 
   it.each(accessSpellings)("allows %s importing %s", async (filePath, specifier) => {
