@@ -49,6 +49,10 @@ export const insecureTransportMessage =
   "MongoDB connections to a non-local host must use TLS with certificate and hostname checks: " +
   "add tls=true or use a mongodb+srv URL.";
 
+export const insecureProcessMessage =
+  "NODE_TLS_REJECT_UNAUTHORIZED=0 turns off certificate checks for the whole process; it is " +
+  "refused for MongoDB outside local development.";
+
 /**
  * Refuses a client that would reach a non-local host without TLS, or with certificate or hostname
  * checks turned off. It reads the options the driver parsed, so the driver's own rules apply: option
@@ -58,7 +62,10 @@ export const insecureTransportMessage =
  * loopback spellings such as [::1], Unix sockets, srv URLs and seed lists mixing local and remote
  * hosts. The message names no host and repeats nothing from the URL, so it cannot carry credentials.
  */
-export function requireSecureTransport(client: MongoClient): void {
+export function requireSecureTransport(
+  client: MongoClient,
+  env: Record<string, string | undefined> = process.env,
+): void {
   const options = client.options;
   const local =
     !options.srvHost &&
@@ -66,6 +73,12 @@ export function requireSecureTransport(client: MongoClient): void {
     options.hosts.every(
       (host) => !host.socketPath && localHosts.has((host.host ?? "").toLowerCase()),
     );
+
+  // NODE_TLS_REJECT_UNAUTHORIZED=0 turns off certificate checks for every TLS connection in the
+  // process, which the client options cannot show. It is tolerated only for local development.
+  if (env.NODE_TLS_REJECT_UNAUTHORIZED === "0" && (!local || env.NODE_ENV === "production")) {
+    throw new Error(insecureProcessMessage);
+  }
   if (local) return;
 
   const verified =

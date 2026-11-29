@@ -78,7 +78,11 @@ describe("the people admin connection", () => {
     const readers = sourceFiles(join(root, "src")).filter((file) =>
       readFileSync(join(root, file), "utf8").includes("MONGODB_PEOPLE_ADMIN_URL"),
     );
-    expect(readers).toEqual(["src/lib/data/internal/privileged/people-service.ts"]);
+    expect(readers.sort()).toEqual([
+      // data:setup writes this value into .env.local for the developer; it never reads it.
+      "src/lib/data/internal/privileged/people-service.ts",
+      "src/lib/data/internal/run-setup.ts",
+    ]);
   });
 
   it("refuses to start without its URL, or with a remote URL without TLS", () => {

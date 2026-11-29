@@ -95,51 +95,76 @@ export type Tx = {
   touchGuards(names: readonly OrgGuardId[]): Promise<void>;
 };
 
-function bind(collection: Collection<StoredDocument>, session: ClientSession): Handle {
+function bind(
+  collection: Collection<StoredDocument>,
+  session: ClientSession,
+  assertOpen: () => void,
+): Handle {
+  // Every call first checks that its attempt is still open, so a callback that outlives its
+  // attempt (abandoned at the time limit, or replaced by a retry) can no longer write.
   return Object.freeze({
-    findOne: (filter, options) => collection.findOne(filter, { ...options, session }),
+    findOne: async (filter, options) => {
+      assertOpen();
+      return collection.findOne(filter, { ...options, session });
+    },
     findMany: async (filter, options) => {
+      assertOpen();
       const { limit, projection, sort } = options ?? {};
       if (!Number.isInteger(limit) || limit < 1 || limit > maxFindManyLimit) {
         throw new Error(`findMany needs a limit between 1 and ${maxFindManyLimit}.`);
       }
       return collection.find(filter, { limit, projection, sort, session }).toArray();
     },
-    countDocuments: (filter, options) => collection.countDocuments(filter, { ...options, session }),
+    countDocuments: async (filter, options) => {
+      assertOpen();
+      return collection.countDocuments(filter, { ...options, session });
+    },
     insertOne: async (document, options) => {
+      assertOpen();
       const { acknowledged, insertedId } = await collection.insertOne(document, {
         ...options,
         session,
       });
       return { acknowledged, insertedId };
     },
-    updateOne: (filter, update, options) =>
-      collection.updateOne(filter, update, { ...options, session }),
-    updateMany: (filter, update, options) =>
-      collection.updateMany(filter, update, { ...options, session }),
-    findOneAndUpdate: (filter, update, options) =>
-      collection.findOneAndUpdate(filter, update, {
+    updateOne: async (filter, update, options) => {
+      assertOpen();
+      return collection.updateOne(filter, update, { ...options, session });
+    },
+    updateMany: async (filter, update, options) => {
+      assertOpen();
+      return collection.updateMany(filter, update, { ...options, session });
+    },
+    findOneAndUpdate: async (filter, update, options) => {
+      assertOpen();
+      return collection.findOneAndUpdate(filter, update, {
         ...options,
         includeResultMetadata: false,
         session,
-      }),
+      });
+    },
   } satisfies Handle);
 }
 
 /** Builds the transaction context for one attempt. Exported for the shape tests only. */
-export function transactionContext(db: Db, session: ClientSession): Tx {
+export function transactionContext(
+  db: Db,
+  session: ClientSession,
+  assertOpen: () => void = () => {},
+): Tx {
   const guards = db.collection<{ _id: string; version: number; updatedAt: Date }>(
     collections.orgGuards,
   );
 
   return Object.freeze({
-    people: bind(db.collection<StoredDocument>(collections.people), session),
-    memberships: bind(db.collection<StoredDocument>(collections.memberships), session),
-    auditEvents: bind(db.collection<StoredDocument>(collections.auditEvents), session),
-    departments: bind(db.collection<StoredDocument>(collections.departments), session),
-    locations: bind(db.collection<StoredDocument>(collections.locations), session),
+    people: bind(db.collection<StoredDocument>(collections.people), session, assertOpen),
+    memberships: bind(db.collection<StoredDocument>(collections.memberships), session, assertOpen),
+    auditEvents: bind(db.collection<StoredDocument>(collections.auditEvents), session, assertOpen),
+    departments: bind(db.collection<StoredDocument>(collections.departments), session, assertOpen),
+    locations: bind(db.collection<StoredDocument>(collections.locations), session, assertOpen),
     async touchGuards(names: readonly OrgGuardId[]) {
       for (const name of names) {
+        assertOpen();
         if (!(orgGuardIds as readonly string[]).includes(name)) {
           throw new Error(`Unknown organisation guard: ${name}.`);
         }
@@ -156,6 +181,49 @@ export function transactionContext(db: Db, session: ClientSession): Tx {
   });
 }
 
+/** A transaction, with every retry, ran past its time limit and was abandoned. */
+export class TransactionTimeLimit extends Error {
+  constructor(limitMs: number) {
+    super(`The transaction did not finish within ${limitMs} ms and was abandoned.`);
+    this.name = "TransactionTimeLimit";
+  }
+}
+
+/** The default time limit for one transaction, every retry and the commit included. */
+export const defaultTransactionTimeLimitMs = 10_000;
+
+/**
+ * Runs one attempt of `work` until it settles or the deadline passes. When either happens the
+ * attempt is closed: its handles refuse every further call, so an abandoned callback cannot write
+ * outside the transaction or into a retry. A late failure of the abandoned callback is ignored.
+ */
+function attempt<T>(
+  work: (assertOpen: () => void) => Promise<T>,
+  deadline: number,
+  limitMs: number,
+): Promise<T> {
+  let open = true;
+  const assertOpen = () => {
+    if (!open) throw new TransactionTimeLimit(limitMs);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => {
+        open = false;
+        reject(new TransactionTimeLimit(limitMs));
+      },
+      Math.max(0, deadline - Date.now()),
+    );
+  });
+  const running = work(assertOpen);
+  running.catch(() => {});
+  return Promise.race([running, expiry]).finally(() => {
+    open = false;
+    clearTimeout(timer);
+  });
+}
+
 /**
  * Runs `work` as one multi-document transaction: snapshot reads, majority writes, primary only.
  *
@@ -164,6 +232,10 @@ export function transactionContext(db: Db, session: ClientSession): Tx {
  * contain database work through `tx` only: a Supabase call, an email or an outbox send inside it
  * would run again on every retry.
  *
+ * Every attempt and the commit share one time limit. An attempt that is still running at the
+ * limit is abandoned with TransactionTimeLimit, which is not retried, so the driver aborts the
+ * transaction instead of retrying for up to two minutes; no attempt starts after the limit.
+ *
  * The client is the people admin user's. Privileged modules must not query it directly; the scan
  * in transaction.test.ts refuses .db(), .collection() and sessions anywhere else in privileged/.
  */
@@ -171,13 +243,26 @@ export async function inTransaction<T>(
   client: MongoClient,
   database: string,
   work: (tx: Tx) => Promise<T>,
+  { timeLimitMs = defaultTransactionTimeLimitMs }: { timeLimitMs?: number } = {},
 ): Promise<T> {
   const db = client.db(database);
+  const deadline = Date.now() + timeLimitMs;
   return client.withSession((session) =>
-    session.withTransaction(() => work(transactionContext(db, session)), {
-      readConcern: { level: "snapshot" },
-      writeConcern: { w: "majority" },
-      readPreference: "primary",
-    }),
+    session.withTransaction(
+      () => {
+        if (Date.now() >= deadline) throw new TransactionTimeLimit(timeLimitMs);
+        return attempt(
+          (assertOpen) => work(transactionContext(db, session, assertOpen)),
+          deadline,
+          timeLimitMs,
+        );
+      },
+      {
+        readConcern: { level: "snapshot" },
+        writeConcern: { w: "majority" },
+        readPreference: "primary",
+        maxCommitTimeMS: timeLimitMs,
+      },
+    ),
   );
 }

@@ -55,7 +55,7 @@ const navItems = [...employeePortal.navigation, ...adminPortal.navigation];
 const viewer = {
   userId: "00000000-0000-4000-8000-000000000001",
   email: "jordan.lee@example.com",
-  membership: { role: "hr_admin", status: "active" },
+  membership: { role: "hr", status: "active" },
 };
 
 // Stands in for the redirect that the real guard throws when access is denied.
