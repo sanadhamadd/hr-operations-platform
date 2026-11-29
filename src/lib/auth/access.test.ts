@@ -32,21 +32,11 @@ describe("decideAccess", () => {
       "employee",
       "disabled",
     ],
-    [
-      "a disabled HR administrator",
-      viewer({ role: "hr_admin", status: "disabled" }),
-      "hr",
-      "disabled",
-    ],
+    ["a disabled HR administrator", viewer({ role: "hr", status: "disabled" }), "hr", "disabled"],
     ["an active employee", viewer({ role: "employee", status: "active" }), "employee", "allow"],
     ["an active employee", viewer({ role: "employee", status: "active" }), "hr", "forbidden"],
-    [
-      "an active HR administrator",
-      viewer({ role: "hr_admin", status: "active" }),
-      "employee",
-      "allow",
-    ],
-    ["an active HR administrator", viewer({ role: "hr_admin", status: "active" }), "hr", "allow"],
+    ["an active HR administrator", viewer({ role: "hr", status: "active" }), "employee", "allow"],
+    ["an active HR administrator", viewer({ role: "hr", status: "active" }), "hr", "allow"],
   ] as const)("gives %s in the %s area: %s", (_label, input, area, expected) => {
     expect(decideAccess(input, area)).toBe(expected);
   });
@@ -55,7 +45,7 @@ describe("decideAccess", () => {
 describe("parseMembership", () => {
   it("reads a single known membership row", () => {
     expect(parseMembership([{ role: "hr_admin", status: "active" }])).toEqual({
-      role: "hr_admin",
+      role: "hr",
       status: "active",
     });
   });
@@ -82,7 +72,7 @@ describe("parseMembership", () => {
 describe("homePathFor", () => {
   it("sends each role to its own portal", () => {
     expect(homePathFor("employee")).toBe("/chat");
-    expect(homePathFor("hr_admin")).toBe("/admin/inbox");
+    expect(homePathFor("hr")).toBe("/admin/inbox");
   });
 });
 

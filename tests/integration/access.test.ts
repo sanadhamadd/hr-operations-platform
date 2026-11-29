@@ -35,7 +35,7 @@ let hrBrowser: Browser;
 
 beforeAll(async () => {
   employee = await createTestUser("employee");
-  hrAdmin = await createTestUser("hr_admin");
+  hrAdmin = await createTestUser("hr");
   employeeBrowser = await signedInBrowser(employee);
   hrBrowser = await signedInBrowser(hrAdmin);
 });
@@ -165,7 +165,7 @@ describe("an active HR administrator", () => {
     const response = await hrBrowser.get("/api/admin/access");
 
     expect(response.status).toBe(200);
-    expect(JSON.parse(response.body)).toEqual({ role: "hr_admin" });
+    expect(JSON.parse(response.body)).toEqual({ role: "hr" });
   });
 });
 
@@ -270,11 +270,11 @@ describe("redirect targets", () => {
 describe("forged role information", () => {
   it("ignores role cookies and headers sent by the browser", async () => {
     const forged = employeeBrowser.clone();
-    forged.cookies.set("role", "hr_admin");
-    forged.cookies.set("user_role", "hr_admin");
+    forged.cookies.set("role", "hr");
+    forged.cookies.set("user_role", "hr");
 
-    const page = await forged.get("/admin/inbox", { "x-user-role": "hr_admin" });
-    const api = await forged.get("/api/admin/access", { "x-user-role": "hr_admin" });
+    const page = await forged.get("/admin/inbox", { "x-user-role": "hr" });
+    const api = await forged.get("/api/admin/access", { "x-user-role": "hr" });
 
     expect(page.location).toBe("/access-denied");
     expect(api.status).toBe(403);
@@ -292,8 +292,8 @@ describe("forged role information", () => {
           ...claims,
           sub: hrAdmin.userId,
           email: hrAdmin.email,
-          user_metadata: { role: "hr_admin" },
-          app_metadata: { role: "hr_admin" },
+          user_metadata: { role: "hr" },
+          app_metadata: { role: "hr" },
         }),
       ).toString("base64url"),
       signature,
@@ -326,9 +326,9 @@ describe("forged role information", () => {
       password: user.password,
     });
     expect(signInError).toBeNull();
-    const { data, error } = await client.auth.updateUser({ data: { role: "hr_admin" } });
+    const { data, error } = await client.auth.updateUser({ data: { role: "hr" } });
     expect(error).toBeNull();
-    expect(data.user?.user_metadata.role).toBe("hr_admin");
+    expect(data.user?.user_metadata.role).toBe("hr");
 
     const browser = await signedInBrowser(user);
 
@@ -369,7 +369,7 @@ describe("provisioning", () => {
   });
 
   it("creates accounts whose membership the database reports", async () => {
-    const { userId, password } = await createMember(admin, uniqueEmail("provisioned"), "hr_admin");
+    const { userId, password } = await createMember(admin, uniqueEmail("provisioned"), "hr");
     trackUser(userId, password);
 
     const { data } = await admin.auth.admin.getUserById(userId);

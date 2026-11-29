@@ -114,7 +114,7 @@ describe("session refresh and expiry", () => {
 
 describe("role and status changes", () => {
   it("removes HR access on the next request while the old session is still in use", async () => {
-    const hrAdmin = await createTestUser("hr_admin");
+    const hrAdmin = await createTestUser("hr");
     const browser = await signedInBrowser(hrAdmin);
     expect((await browser.get("/admin/inbox")).status).toBe(200);
     expect((await browser.get("/api/admin/access")).status).toBe(200);
@@ -129,7 +129,7 @@ describe("role and status changes", () => {
   });
 
   it("removes all access on the next request when only the membership is disabled", async () => {
-    const user = await createTestUser("hr_admin");
+    const user = await createTestUser("hr");
     const browser = await signedInBrowser(user);
     expect((await browser.get("/chat")).status).toBe(200);
 
@@ -149,7 +149,7 @@ describe("role and status changes", () => {
   });
 
   it("ends the session and blocks sign-in when the provisioning module disables an account", async () => {
-    const user = await createTestUser("hr_admin");
+    const user = await createTestUser("hr");
     const browser = await signedInBrowser(user);
     expect((await browser.get("/admin/inbox")).status).toBe(200);
 

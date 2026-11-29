@@ -25,7 +25,8 @@
     "db:migrate": "supabase migration up --local",
     "db:test": "supabase test db",
     "data:start": "node scripts/data-env.mjs && docker compose --env-file .env.data down --volumes --remove-orphans && docker compose --env-file .env.data up --detach --wait --wait-timeout 180",
-    "data:seed": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env.local src/lib/data/internal/seed/run.ts",
+    "data:setup": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning src/lib/data/internal/run-setup.ts",
+    "data:seed": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/lib/data/internal/seed/run.ts",
     "data:stop": "node scripts/data-env.mjs && docker compose --env-file .env.data down --volumes --remove-orphans",
     "auth:provision": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env.local src/lib/auth/provisioning.ts"
   },

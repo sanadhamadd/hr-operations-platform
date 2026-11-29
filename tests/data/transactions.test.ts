@@ -9,7 +9,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
-import { inTransaction, type Tx } from "@/lib/data/internal/privileged/transaction";
+import {
+  inTransaction,
+  TransactionTimeLimit,
+  type Tx,
+} from "@/lib/data/internal/privileged/transaction";
 
 import { createTestDatabase, type TestDatabase } from "./support";
 
@@ -286,5 +290,56 @@ describe.each([
       expect(activeHr).toBe(0);
       expect(guardAfter).toBe(guardBefore);
     }
+  });
+});
+
+describe("the transaction time limit", () => {
+  it("abandons a transaction that runs past it, writing nothing", async () => {
+    const member = membership();
+    await expect(
+      inTransaction(
+        peopleAdmin.client,
+        db.name,
+        async (tx) => {
+          await tx.memberships.insertOne(member);
+          await new Promise((resolve) => setTimeout(resolve, 600));
+        },
+        { timeLimitMs: 200 },
+      ),
+    ).rejects.toBeInstanceOf(TransactionTimeLimit);
+
+    expect(await stored(collections.memberships, { _id: member._id })).toBe(0);
+  });
+
+  it("refuses every write an abandoned callback tries after the limit", async () => {
+    const first = membership();
+    const late = membership();
+    let lateWrite: Promise<unknown> | undefined;
+    await expect(
+      inTransaction(
+        peopleAdmin.client,
+        db.name,
+        async (tx) => {
+          await tx.memberships.insertOne(first);
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          lateWrite = tx.memberships.insertOne(late);
+          await lateWrite;
+        },
+        { timeLimitMs: 150 },
+      ),
+    ).rejects.toBeInstanceOf(TransactionTimeLimit);
+
+    // Let the abandoned callback reach its second insert, which must be refused.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await expect(lateWrite).rejects.toBeInstanceOf(TransactionTimeLimit);
+    expect(await stored(collections.memberships, { _id: { $in: [first._id, late._id] } })).toBe(0);
+  });
+
+  it("lets a transaction within the limit commit", async () => {
+    const member = membership();
+    await inTransaction(peopleAdmin.client, db.name, (tx) => tx.memberships.insertOne(member), {
+      timeLimitMs: 5_000,
+    });
+    expect(await stored(collections.memberships, { _id: member._id })).toBe(1);
   });
 });

@@ -9,9 +9,9 @@
  * Account provisioning for the local environment. This is the only module that uses the Supabase
  * secret key. The application never imports it; it is run from the command line:
  *
- *   npm run auth:provision -- invite <email> <employee|hr_admin>
- *   npm run auth:provision -- create <email> <employee|hr_admin>
- *   npm run auth:provision -- grant <email> <employee|hr_admin>
+ *   npm run auth:provision -- invite <email> <employee|hr>
+ *   npm run auth:provision -- create <email> <employee|hr>
+ *   npm run auth:provision -- grant <email> <employee|hr>
  *   npm run auth:provision -- disable <email>
  *
  * Only synthetic example.com addresses are accepted.
@@ -20,9 +20,9 @@ import { randomBytes } from "node:crypto";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-export type ProvisionedRole = "employee" | "hr_admin";
+export type ProvisionedRole = "employee" | "hr";
 
-const roles: readonly string[] = ["employee", "hr_admin"];
+const roles: readonly string[] = ["employee", "hr"];
 // Long enough that a disabled account cannot sign in again until it is re-enabled.
 const disabledBanDuration = "876000h";
 
@@ -63,7 +63,8 @@ async function setMembership(
 ): Promise<void> {
   const { error } = await admin.rpc("provision_membership", {
     target_user_id: userId,
-    new_role: role,
+    // PostgreSQL stores the HR role as "hr_admin" until its membership table is retired.
+    new_role: role === "hr" ? "hr_admin" : role,
     new_status: status,
   });
   if (error) throw new Error(`Could not update the membership: ${error.message}`);
@@ -167,7 +168,7 @@ async function main(args: string[]): Promise<void> {
       console.log(`${email} is disabled.`);
       return;
     default:
-      throw new Error("Usage: invite|create|grant <email> <employee|hr_admin>, or disable <email>");
+      throw new Error("Usage: invite|create|grant <email> <employee|hr>, or disable <email>");
   }
 }
 

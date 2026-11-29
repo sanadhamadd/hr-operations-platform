@@ -6,7 +6,7 @@
  */
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, openSync } from "node:fs";
+import { existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,6 +20,7 @@ declare module "vitest" {
     secretKey: string;
     mailpitUrl: string;
     serverLogPath: string;
+    mongoDatabase: string;
   }
 }
 
@@ -57,12 +58,43 @@ async function waitForServer(url: string, timeoutMs: number): Promise<void> {
   throw new Error(`The application did not start at ${url}.`);
 }
 
+/** The MongoDB database the integration suite prepares with `npm run data:setup`. */
+const mongoDatabase = "hr_integration";
+
+/**
+ * Runs `npm run data:setup` for the integration database as a developer would, with passwords it
+ * generates itself, and returns the application's connection settings it wrote. It needs the
+ * MongoDB container (`npm run data:start`); the root password comes from .env.data.
+ */
+function setUpMongo(): Record<string, string> {
+  const file = join(mkdtempSync(join(tmpdir(), "hr-integration-mongo-")), "settings.json");
+  try {
+    execFileSync("npm", ["run", "--silent", "data:setup", "--", "--generate-into", file], {
+      env: { ...process.env, MONGODB_DATABASE: mongoDatabase },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const settings = JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
+    return {
+      MONGODB_URL: settings.appUrl,
+      MONGODB_PEOPLE_ADMIN_URL: settings.peopleAdminUrl,
+      MONGODB_DATABASE: settings.database,
+    };
+  } catch {
+    throw new Error(
+      "MongoDB setup failed: start the container with `npm run data:start`, then run the suite again.",
+    );
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+
 export default async function setup(project: TestProject) {
   if (!existsSync(join(process.cwd(), ".next", "BUILD_ID"))) {
     throw new Error("Create a production build first: npm run build");
   }
 
   const status = readSupabaseStatus();
+  const mongo = setUpMongo();
   const port = process.env.INTEGRATION_APP_PORT ?? "3100";
   const appUrl = `http://127.0.0.1:${port}`;
 
@@ -89,6 +121,7 @@ export default async function setup(project: TestProject) {
         SUPABASE_URL: status.API_URL,
         SUPABASE_PUBLISHABLE_KEY: status.PUBLISHABLE_KEY,
         SUPABASE_SECRET_KEY: status.SECRET_KEY,
+        ...mongo,
       },
       stdio: ["ignore", log, log],
     },
@@ -107,6 +140,7 @@ export default async function setup(project: TestProject) {
   project.provide("secretKey", status.SECRET_KEY);
   project.provide("mailpitUrl", status.MAILPIT_URL);
   project.provide("serverLogPath", serverLogPath);
+  project.provide("mongoDatabase", mongoDatabase);
 
   return () => {
     server.kill();

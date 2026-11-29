@@ -40,7 +40,9 @@ export function getDatabase(env: Record<string, string | undefined> = process.en
   let connection = connections.get(key);
   if (!connection) {
     const { url, database } = readDataConfig(env);
-    const client = createMongoClient(url);
+    // A short server selection: when MongoDB is unreachable, a request fails closed within about
+    // two seconds instead of the driver's default thirty.
+    const client = createMongoClient(url, { serverSelectionTimeoutMS: 2_000 });
     connection = { client, db: client.db(database) };
     connections.set(key, connection);
   }

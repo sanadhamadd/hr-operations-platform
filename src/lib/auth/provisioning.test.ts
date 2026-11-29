@@ -26,7 +26,7 @@ describe("provisioning input checks", () => {
 
   it("accepts only the two membership roles", () => {
     expect(assertRole("employee")).toBe("employee");
-    expect(assertRole("hr_admin")).toBe("hr_admin");
+    expect(assertRole("hr")).toBe("hr");
     expect(() => assertRole("admin")).toThrow();
     expect(() => assertRole("")).toThrow();
   });
