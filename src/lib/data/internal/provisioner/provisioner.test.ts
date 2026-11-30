@@ -48,7 +48,12 @@ const provisionerFile = "src/lib/data/internal/provisioner/provisioner.ts";
 
 describe("the provisioner connection", () => {
   // data:setup writes the value into .env.data for the command line; it never reads it.
-  const readers = [provisionerFile, "src/lib/data/internal/run-setup.ts"];
+  // The application's client names it only to refuse it (Hunter T6a3 L1).
+  const readers = [
+    provisionerFile,
+    "src/lib/data/internal/run-setup.ts",
+    "src/lib/data/internal/client.ts",
+  ];
 
   it("is named by the provisioner and the setup command alone", () => {
     expect(unexpectedNamers("MONGODB_PROVISIONER_URL", readers, applicationFiles)).toEqual([]);
