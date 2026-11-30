@@ -328,6 +328,22 @@ async function acquireLock(
   const deadline = Date.now() + timing.timeoutMs;
 
   for (;;) {
+    // While another runner holds an unexpired lease, wait with reads only. Writing the held lock
+    // on every poll (as a no-op takeover) contended with the holder's renewals; under load one
+    // renewal stalled past the lease and the holder lost a lock it was still using.
+    const held = await locks.findOne({
+      _id: lockId,
+      owner: { $ne: owner },
+      $expr: { $gt: ["$expiresAt", "$$NOW"] },
+    } as Document);
+    if (held) {
+      if (Date.now() >= deadline) {
+        throw new MigrationError("Another migration runner holds the lock; try again later.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, timing.pollMs));
+      continue;
+    }
+
     // One step on the server's clock: create the lock, or take over one whose lease has expired
     // (its holder crashed or stalled); a held, unexpired lock is left as it is. The returned owner
     // says which happened.

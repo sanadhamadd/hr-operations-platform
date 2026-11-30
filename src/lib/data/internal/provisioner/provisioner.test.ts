@@ -84,6 +84,27 @@ describe("the provisioner connection", () => {
   });
 });
 
+describe("the provisioner module", () => {
+  const importers = ["src/lib/auth/provisioning.ts"];
+
+  it("is imported by the provisioning command line alone", () => {
+    expect(unexpectedNamers("provisioner/provisioner", importers, applicationFiles)).toEqual([]);
+  });
+
+  it("would catch another file importing it", () => {
+    const fixture = new Map([
+      [
+        "src/app/admin/actions.ts",
+        'import { openProvisioner } from "@/lib/data/internal/provisioner/provisioner";',
+      ],
+      ["src/lib/auth/provisioning.ts", 'from "../data/internal/provisioner/provisioner";'],
+    ]);
+    expect(unexpectedNamers("provisioner/provisioner", importers, fixture)).toEqual([
+      "src/app/admin/actions.ts",
+    ]);
+  });
+});
+
 describe("the provisioner's writable transaction", () => {
   const allowed = ["src/lib/data/internal/privileged/transaction.ts", provisionerFile];
 

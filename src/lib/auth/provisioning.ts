@@ -1,18 +1,52 @@
 /**
- * Account provisioning for the local environment. This is the only module that uses the Supabase
- * secret key. The application never imports it; it is run from the command line:
+ * Account provisioning from the command line. This is the only module that uses the Supabase
+ * secret key and the only one that imports the MongoDB provisioner, the sole writer of
+ * people.manage. The application never imports it:
  *
- *   npm run auth:provision -- invite <email> <employee|hr>
- *   npm run auth:provision -- create <email> <employee|hr>
- *   npm run auth:provision -- grant <email> <employee|hr>
- *   npm run auth:provision -- disable <email>
+ *   npm run auth:provision -- ensure-person <employee number> <email> --given <name>
+ *       --family <name> --title <job title> --department <code> --location <code>
+ *       (--manager <employee number> | --root)
+ *   npm run auth:provision -- invite|create <email> <employee|manager|hr> [--person <number>]
+ *   npm run auth:provision -- role <email> <employee|manager|hr> [--reassign-to <number>]
+ *   npm run auth:provision -- grant|revoke <email>          (people.manage)
+ *   npm run auth:provision -- disable <email> [--reassign-to <number>]
+ *   npm run auth:provision -- enable <email>
+ *   npm run auth:provision -- move-permissions
+ *   npm run auth:provision -- reset-authenticator <email> --operator <email>
+ *
+ * reset-authenticator ends an HR member's sessions (their refresh tokens go with them) and removes
+ * their MFA factors until none remain, so they enrol again at the next sign-in. An access token
+ * already issued can still be used until it expires, and the next enrolment is not yet a
+ * controlled flow; T10 records and closes both windows. --operator names the HR member who
+ * asked for the reset; anyone running the command can name anyone, so the audit event records it
+ * as declared, for attribution only.
+ *
+ * The first HR member of a freshly seeded database: the seed has a root person and no accounts, so
+ * attach the account to that person and grant it, `create <email> hr --person <root's number>`
+ * then `grant <email>`. Everyone else follows: ensure-person under an existing manager, create or
+ * invite, and grant for HR members who manage people.
+ *
+ * Until the session reads MongoDB (T6b), memberships live in PostgreSQL too. The store the session
+ * reads is narrowed first and widened last: a disable or demotion changes PostgreSQL, then
+ * MongoDB, then bans in Supabase; an invite, create, enable or promotion runs Supabase, MongoDB,
+ * then PostgreSQL. A failure part way therefore leaves the account with no more access than
+ * before, and rerunning the command finishes it.
  *
  * Only synthetic example.com addresses are accepted.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
+import {
+  openProvisioner,
+  ProvisioningError,
+  type Provisioner,
+} from "../data/internal/provisioner/provisioner";
+
+/** The PostgreSQL membership roles, used by the fixtures until T6a5 moves them to MongoDB. */
 export type ProvisionedRole = "employee" | "hr";
 
 const roles: readonly string[] = ["employee", "hr"];
@@ -134,38 +168,429 @@ export async function disableMember(admin: SupabaseClient, userId: string): Prom
   if (error) throw new Error(`Could not ban the account: ${error.message}`);
 }
 
-async function main(args: string[]): Promise<void> {
-  const [command, email, role] = args;
-  const admin = createAdminClient();
+export { ProvisioningError };
 
-  switch (command) {
-    case "invite":
-      await inviteMember(admin, email ?? "", assertRole(role ?? ""));
-      console.log(`Invited ${email} as ${role}. The invitation is in the local email inbox.`);
-      return;
-    case "create": {
-      const { password } = await createMember(admin, email ?? "", assertRole(role ?? ""));
-      console.log(`Created ${email} as ${role}. Local password: ${password}`);
-      return;
-    }
-    case "grant":
-      await grantMembership(
-        admin,
-        await findUserIdByEmail(admin, email ?? ""),
-        assertRole(role ?? ""),
-      );
-      console.log(`${email} is now an active ${role}.`);
-      return;
-    case "disable":
-      await disableMember(admin, await findUserIdByEmail(admin, email ?? ""));
-      console.log(`${email} is disabled.`);
-      return;
-    default:
-      throw new Error("Usage: invite|create|grant <email> <employee|hr>, or disable <email>");
+export type Stores = {
+  admin: SupabaseClient;
+  provisioner: Provisioner;
+  /** Ends every session of an account; replaceable in tests. */
+  endSessions?: (userId: string) => Promise<void>;
+};
+export type MembershipRole = "employee" | "manager" | "hr";
+const membershipRoles: readonly string[] = ["employee", "manager", "hr"];
+
+export function assertMembershipRole(role: string): MembershipRole {
+  if (!membershipRoles.includes(role)) {
+    throw new Error(`Role must be one of: ${membershipRoles.join(", ")}.`);
+  }
+  return role as MembershipRole;
+}
+
+/** PostgreSQL knows employee and hr only; a manager is an employee there. */
+const postgresRole = (role: MembershipRole): ProvisionedRole => (role === "hr" ? "hr" : "employee");
+
+/** The account id for an email, or null when no account has it. */
+async function accountFor(admin: SupabaseClient, email: string): Promise<string | null> {
+  try {
+    return await findUserIdByEmail(admin, email);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("No account exists")) return null;
+    throw error;
   }
 }
 
-if (import.meta.main) {
+async function requireAccount(admin: SupabaseClient, email: string): Promise<string> {
+  return findUserIdByEmail(admin, email);
+}
+
+async function personId(provisioner: Provisioner, employeeNumber: string): Promise<string> {
+  const person = await provisioner.findPerson({ employeeNumber });
+  if (!person) throw new Error(`No person has employee number ${employeeNumber}.`);
+  return person.personId;
+}
+
+async function codeId(
+  provisioner: Provisioner,
+  kind: "department" | "location",
+  code: string,
+): Promise<string> {
+  const id = await provisioner.findCode(kind, code);
+  if (!id) throw new Error(`No ${kind} has the code ${code}.`);
+  return id;
+}
+
+export type PersonArguments = {
+  employeeNumber: string;
+  email: string;
+  given: string;
+  family: string;
+  title: string;
+  department: string;
+  location: string;
+  /** The manager's employee number, or null for the organisation's root. */
+  manager: string | null;
+  startDate?: Date;
+};
+
+export async function ensurePersonCommand({ provisioner }: Stores, input: PersonArguments) {
+  return provisioner.ensurePerson({
+    employeeNumber: input.employeeNumber,
+    workEmail: assertSyntheticEmail(input.email),
+    name: { given: input.given, family: input.family },
+    jobTitle: input.title,
+    departmentId: await codeId(provisioner, "department", input.department),
+    locationId: await codeId(provisioner, "location", input.location),
+    startDate: input.startDate ?? new Date(new Date().toISOString().slice(0, 10)),
+    managerId: input.manager === null ? null : await personId(provisioner, input.manager),
+  });
+}
+
+/**
+ * Creates (or invites) the account for a person, then its membership in MongoDB, then in
+ * PostgreSQL, the store the session reads, last. A rerun finds the account by email instead of
+ * creating a second one, and the membership steps are idempotent.
+ */
+export async function provisionAccount(
+  { admin, provisioner }: Stores,
+  input: { email: string; role: MembershipRole; person?: string; invite: boolean },
+): Promise<{ userId: string; password?: string }> {
+  const email = assertSyntheticEmail(input.email);
+  const person = input.person
+    ? await provisioner.findPerson({ employeeNumber: input.person })
+    : await provisioner.findPerson({ workEmail: email });
+  if (!person) {
+    throw new Error("No person for this account: run ensure-person first, or pass --person.");
+  }
+  let userId = await accountFor(admin, email);
+  if (person.authUserId && person.authUserId !== userId) {
+    throw new Error("This person is linked to another account.");
+  }
+  // Re-running create or invite never re-activates a disabled account (Hunter T6a4 L3).
+  if (userId && (await provisioner.findMembership(userId))?.status === "disabled") {
+    throw new Error("This account is disabled; use enable to re-activate it.");
+  }
+  let password: string | undefined;
+  if (!userId) {
+    if (input.invite) {
+      const { data, error } = await admin.auth.admin.inviteUserByEmail(email);
+      if (error) throw new Error(`Could not invite the user: ${error.message}`);
+      userId = data.user.id;
+    } else {
+      ({ userId, password } = await createMember(admin, email, null));
+    }
+  }
+  await provisioner.setMembership(userId, {
+    personId: person.personId,
+    role: input.role,
+    status: "active",
+  });
+  await setMembership(admin, userId, postgresRole(input.role), "active");
+  return { userId, ...(password ? { password } : {}) };
+}
+
+/** Refusals the people rules name: MongoDB wrote nothing, so a narrowing can be undone. */
+const definiteRefusals = new Set([
+  "revoke_first",
+  "last_people_manager",
+  "reports_need_manager",
+  "invalid_input",
+  "invalid_reference",
+  "not_found",
+  "conflict",
+  "self_change",
+  "not_authorized",
+]);
+
+/**
+ * Changes a membership in both stores. A change that removes access from the session's view
+ * (disabling, or leaving hr) narrows PostgreSQL first. If MongoDB then refuses with a named rule,
+ * PostgreSQL is put back; if MongoDB's outcome is unknown (busy, a timeout), PostgreSQL stays
+ * narrowed, since the account may already be narrowed there (Hunter T6a4 L1). Any other change
+ * runs MongoDB first and PostgreSQL last. Returns a note for the operator, or "".
+ */
+async function changeMembership(
+  { admin, provisioner }: Stores,
+  userId: string,
+  change: { role?: MembershipRole; status?: "active" | "disabled"; reassignTo?: string },
+): Promise<string> {
+  const before = await provisioner.findMembership(userId);
+  if (!before) {
+    // An account from before MongoDB (Hunter T6a4 M1): a cut-off is never refused, so the store
+    // the session reads is narrowed anyway. Anything that adds access needs create or invite.
+    if (change.status !== "disabled" && (!change.role || postgresRole(change.role) === "hr")) {
+      throw new Error("This account has no membership in MongoDB; run create or invite first.");
+    }
+    await setMembership(
+      admin,
+      userId,
+      postgresRole(change.role ?? "employee"),
+      change.status ?? "active",
+    );
+    return " MongoDB has no membership for this account; only PostgreSQL was changed.";
+  }
+  const after = { role: change.role ?? before.role, status: change.status ?? before.status };
+  const reassignTo = change.reassignTo ? await personId(provisioner, change.reassignTo) : undefined;
+  const mongo = () =>
+    provisioner.setMembership(userId, {
+      ...(change.role ? { role: change.role } : {}),
+      ...(change.status ? { status: change.status } : {}),
+      ...(reassignTo ? { reassignTo } : {}),
+    });
+  const narrows =
+    (before.status === "active" && after.status === "disabled") ||
+    (postgresRole(before.role) === "hr" && postgresRole(after.role) !== "hr");
+  if (!narrows) {
+    await mongo();
+    await setMembership(admin, userId, postgresRole(after.role), after.status);
+    return "";
+  }
+  await setMembership(admin, userId, postgresRole(after.role), after.status);
+  try {
+    await mongo();
+  } catch (error) {
+    if (!(error instanceof ProvisioningError && definiteRefusals.has(error.code))) {
+      throw new Error(
+        "MongoDB did not confirm the change, so PostgreSQL stays narrowed; run the command again.",
+        { cause: error },
+      );
+    }
+    // A named refusal wrote nothing: undo the narrowing so the stores agree again. If the undo
+    // fails, the account keeps less access, and the refusal is what the operator sees.
+    try {
+      await setMembership(admin, userId, postgresRole(before.role), before.status);
+    } catch {
+      throw new Error(`${error.message} PostgreSQL also stays narrowed; check the account.`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+  return "";
+}
+
+export async function changeRole(
+  stores: Stores,
+  email: string,
+  role: MembershipRole,
+  reassignTo?: string,
+): Promise<string> {
+  return changeMembership(stores, await requireAccount(stores.admin, email), { role, reassignTo });
+}
+
+/** Narrows PostgreSQL, then MongoDB, then bans the account in Supabase. */
+export async function disableAccount(
+  stores: Stores,
+  email: string,
+  reassignTo?: string,
+): Promise<string> {
+  const userId = await requireAccount(stores.admin, email);
+  const note = await changeMembership(stores, userId, { status: "disabled", reassignTo });
+  const { error } = await stores.admin.auth.admin.updateUserById(userId, {
+    ban_duration: disabledBanDuration,
+  });
+  if (error) throw new Error(`Disabled, but the ban failed; run disable again: ${error.message}`);
+  return note;
+}
+
+/** Lifts the ban, then re-activates MongoDB, then PostgreSQL. */
+export async function enableAccount(stores: Stores, email: string): Promise<void> {
+  const userId = await requireAccount(stores.admin, email);
+  if (!(await stores.provisioner.findMembership(userId))) {
+    throw new Error("This account has no membership in MongoDB; run create or invite first.");
+  }
+  const { error } = await stores.admin.auth.admin.updateUserById(userId, { ban_duration: "none" });
+  if (error) throw new Error(`Could not lift the sign-in ban: ${error.message}`);
+  await changeMembership(stores, userId, { status: "active" });
+}
+
+export async function grantPeopleManage(stores: Stores, email: string) {
+  return stores.provisioner.grant(await requireAccount(stores.admin, email));
+}
+
+export async function revokePeopleManage(stores: Stores, email: string) {
+  return stores.provisioner.revoke(await requireAccount(stores.admin, email));
+}
+
+/**
+ * Ends every session of an account, so a session that passed the second factor before a reset
+ * cannot outlive it. The Supabase admin API signs out only with the user's own token, so this
+ * calls a database function that only the secret key may run.
+ */
+async function endSessions(admin: SupabaseClient, userId: string): Promise<void> {
+  const { error } = await admin.rpc("end_user_sessions", { target_user_id: userId });
+  if (error) throw new Error(`Could not end the sessions; run the reset again: ${error.message}`);
+}
+
+/** How many times the reset lists and removes factors before it gives up. */
+const maxFactorRounds = 5;
+
+async function listFactorIds(admin: SupabaseClient, userId: string): Promise<string[]> {
+  const { data, error } = await admin.auth.admin.mfa.listFactors({ userId });
+  if (error) throw new Error(`Could not list the authenticators: ${error.message}`);
+  return data.factors.map((factor) => factor.id);
+}
+
+/**
+ * Resets the authenticator of an HR member who lost it (owner default 1), in this order:
+ * - a "requested" audit event, written in the same transaction that re-checks both members,
+ *   listing the factors found, before anything is removed, so a reset that fails part way is
+ *   still on record;
+ * - their sessions end, so nobody signed in can enrol a new factor during the reset;
+ * - their factors are removed, then listed again and removed until none remain (Hunter T6a4 M2);
+ * - a "completed" event with the number removed.
+ * A rerun writes its own events. The operator is declared on the command line, for attribution
+ * only. Afterwards the member enrols again at the next sign-in; controlling that first enrolment
+ * belongs to T10.
+ */
+export async function resetAuthenticator(
+  stores: Stores,
+  targetEmail: string,
+  operatorEmail: string,
+): Promise<{ factorsRemoved: number }> {
+  const target = await requireAccount(stores.admin, targetEmail);
+  const operator = await requireAccount(stores.admin, operatorEmail);
+  const requestId = randomUUID();
+  let factorIds = await listFactorIds(stores.admin, target);
+  await stores.provisioner.authenticatorReset(target, operator, {
+    stage: "requested",
+    requestId,
+    factorIds,
+  });
+
+  await (stores.endSessions ?? ((id) => endSessions(stores.admin, id)))(target);
+  let factorsRemoved = 0;
+  for (let round = 0; factorIds.length > 0; round += 1) {
+    if (round >= maxFactorRounds) {
+      throw new Error("Authenticators keep appearing during the reset; run it again.");
+    }
+    for (const id of factorIds) {
+      const { error } = await stores.admin.auth.admin.mfa.deleteFactor({ id, userId: target });
+      if (error) {
+        throw new Error(`Could not remove an authenticator; run the reset again: ${error.message}`);
+      }
+      factorsRemoved += 1;
+    }
+    factorIds = await listFactorIds(stores.admin, target);
+  }
+  await stores.provisioner.authenticatorReset(target, operator, {
+    stage: "completed",
+    requestId,
+    factorsRemoved,
+  });
+  return { factorsRemoved };
+}
+
+/** Reads positional arguments and --name value options. --root is a flag. */
+export function parseArguments(args: string[]) {
+  const positional: string[] = [];
+  const options: Record<string, string | true> = {};
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+    } else if (arg === "--root") {
+      options.root = true;
+    } else {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith("--")) throw new Error(`${arg} needs a value.`);
+      options[arg.slice(2)] = value;
+      index += 1;
+    }
+  }
+  return { positional, options };
+}
+
+const usage =
+  "Usage: ensure-person, invite, create, role, grant, revoke, disable, enable, " +
+  "move-permissions or reset-authenticator; see the comment at the top of provisioning.ts.";
+
+export async function runCommand(stores: Stores, args: string[]): Promise<string> {
+  const { positional, options } = parseArguments(args);
+  const [command, first = "", second = ""] = positional;
+  const option = (name: string) => {
+    const value = options[name];
+    return typeof value === "string" ? value : undefined;
+  };
+  const required = (name: string) => {
+    const value = option(name);
+    if (!value) throw new Error(`--${name} is required.`);
+    return value;
+  };
+  switch (command) {
+    case "ensure-person": {
+      if (!options.root && !option("manager")) throw new Error("Pass --manager or --root.");
+      const { created } = await ensurePersonCommand(stores, {
+        employeeNumber: first,
+        email: second,
+        given: required("given"),
+        family: required("family"),
+        title: required("title"),
+        department: required("department"),
+        location: required("location"),
+        manager: options.root ? null : required("manager"),
+      });
+      return created ? `Created person ${first}.` : `Person ${first} already exists; unchanged.`;
+    }
+    case "invite":
+    case "create": {
+      const { password } = await provisionAccount(stores, {
+        email: first,
+        role: assertMembershipRole(second),
+        person: option("person"),
+        invite: command === "invite",
+      });
+      return command === "invite"
+        ? `Invited ${first} as ${second}. The invitation is in the local email inbox.`
+        : `Created ${first} as ${second}.${password ? ` Local password: ${password}` : ""}`;
+    }
+    case "role":
+      return `${first} is now ${second}.${await changeRole(stores, first, assertMembershipRole(second), option("reassign-to"))}`;
+    case "grant":
+      await grantPeopleManage(stores, first);
+      return `${first} may now manage people.`;
+    case "revoke":
+      await revokePeopleManage(stores, first);
+      return `${first} no longer manages people.`;
+    case "disable":
+      return `${first} is disabled.${await disableAccount(stores, first, option("reassign-to"))}`;
+    case "enable":
+      await enableAccount(stores, first);
+      return `${first} is enabled.`;
+    case "move-permissions": {
+      const { moved, dropped } = await stores.provisioner.movePermissions();
+      return (
+        `Moved ${moved} grant(s); dropped ${dropped.length}` +
+        `${dropped.length ? ` (accounts ${dropped.join(", ")})` : ""}. ` +
+        "Next: npm run data:setup, then grant people.manage to anyone who needs it."
+      );
+    }
+    case "reset-authenticator": {
+      const { factorsRemoved } = await resetAuthenticator(stores, first, required("operator"));
+      return (
+        `Removed ${factorsRemoved} authenticator(s) of ${first} and ended their sessions; ` +
+        "they enrol again at the next sign-in. An access token already issued lasts until it " +
+        "expires. The operator is recorded as declared, for attribution only."
+      );
+    }
+    default:
+      throw new Error(usage);
+  }
+}
+
+async function main(args: string[]): Promise<void> {
+  const provisioner = openProvisioner();
+  try {
+    console.log(await runCommand({ admin: createAdminClient(), provisioner }, args));
+  } finally {
+    await provisioner.close();
+  }
+}
+
+// The entry check works on every Node 24 (import.meta.main needs 24.2; Hunter T6a4 L2).
+const isEntryPoint =
+  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntryPoint) {
   main(process.argv.slice(2)).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
