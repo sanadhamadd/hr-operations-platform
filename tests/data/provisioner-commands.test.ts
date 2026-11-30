@@ -116,25 +116,38 @@ describe("the authenticator reset record (owner default 1, Engineer A's note 2)"
     return userId;
   }
 
-  it("records the declared operator against the target's membership", async () => {
+  it("records the request and its outcome, with the declared operator, under one request id", async () => {
     const target = await hrMember();
     const operator = await hrMember();
-    await provisioner.authenticatorReset(target, operator);
-    expect(
-      await root
-        .collection(collections.auditEvents)
-        .countDocuments({ action: "membership.authenticator_reset" }),
-    ).toBe(0);
-    await provisioner.authenticatorReset(target, operator, 2);
-    expect(
-      await root
-        .collection(collections.auditEvents)
-        .findOne({ action: "membership.authenticator_reset" }),
-    ).toMatchObject({
-      actor: { kind: "cli" },
-      target: { type: "membership", id: target },
-      after: { operator, operatorDeclared: true, factorsRemoved: 2 },
+    const requestId = "11111111-1111-4111-8111-111111111111";
+    const factorId = "22222222-2222-4222-8222-222222222222";
+    await provisioner.authenticatorReset(target, operator, {
+      stage: "requested",
+      requestId,
+      factorIds: [factorId],
     });
+    await provisioner.authenticatorReset(target, operator, {
+      stage: "completed",
+      requestId,
+      factorsRemoved: 1,
+    });
+    const events = await root
+      .collection(collections.auditEvents)
+      .find({ requestId })
+      .sort({ _id: 1 })
+      .toArray();
+    expect(events).toMatchObject([
+      {
+        action: "membership.authenticator_reset_requested",
+        actor: { kind: "cli" },
+        target: { type: "membership", id: target },
+        after: { operator, operatorDeclared: true, factorIds: [factorId] },
+      },
+      {
+        action: "membership.authenticator_reset",
+        after: { operator, operatorDeclared: true, factorsRemoved: 1 },
+      },
+    ]);
   });
 
   it.each([
@@ -143,14 +156,26 @@ describe("the authenticator reset record (owner default 1, Engineer A's note 2)"
   ])("refuses %s", async (_case, change, who) => {
     const target = await hrMember(who === "target" ? change : {});
     const operator = await hrMember(who === "operator" ? change : {});
-    await expect(provisioner.authenticatorReset(target, operator, 1)).rejects.toMatchObject({
+    await expect(
+      provisioner.authenticatorReset(target, operator, {
+        stage: "requested",
+        requestId: "33333333-3333-4333-8333-333333333333",
+        factorIds: [],
+      }),
+    ).rejects.toMatchObject({
       code: "not_authorized",
     });
   });
 
   it("refuses an operator resetting their own authenticator", async () => {
     const member = await hrMember();
-    await expect(provisioner.authenticatorReset(member, member)).rejects.toMatchObject({
+    await expect(
+      provisioner.authenticatorReset(member, member, {
+        stage: "completed",
+        requestId: "44444444-4444-4444-8444-444444444444",
+        factorsRemoved: 0,
+      }),
+    ).rejects.toMatchObject({
       code: "self_change",
     });
   });
@@ -245,6 +270,40 @@ describe("a command-line grant while the application terminates the same person 
     await expect(grant).rejects.toMatchObject({ code: "invalid_input" });
     expect(t1Attempts).toBe(2);
     expect(await terminatedHolders(x, xPerson._id)).toBe(0);
+  });
+
+  it("with the guard: a grant against a service demotion is retried and refused too", async () => {
+    const { actor, x } = await setting();
+    const t1Read = latch("T1 to read");
+    const t2Committed = latch("T2 to commit");
+    let t1Attempts = 0;
+    const cli = createProvisionerWithTestHooks(
+      { client: (await db.connect("provisioner")).client, database: db.name },
+      {
+        attempt: () => void (t1Attempts += 1),
+        beforeGuard: async () => {
+          if (t1Attempts > 1) return;
+          t1Read.open();
+          await t2Committed.wait();
+        },
+      },
+    );
+    const service = createPeopleServiceWithTestHooks(
+      { client: (await db.connect("peopleAdmin")).client, database: db.name, auth },
+      {},
+    );
+
+    const grant = cli.grant(x);
+    await t1Read.wait();
+    await service.setRole(actingUser({ userId: actor }), x, 1, "manager");
+    t2Committed.open();
+
+    // On the retry X is a manager, and a grant needs an active hr membership.
+    await expect(grant).rejects.toMatchObject({ code: "invalid_input" });
+    expect(t1Attempts).toBe(2);
+    expect(
+      await root.collection<Document>(collections.permissions).findOne({ _id: x as never }),
+    ).toBeNull();
   });
 
   it("without the guard (control): both commit, leaving a terminated person with a grant", async () => {

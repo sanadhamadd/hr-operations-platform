@@ -97,15 +97,19 @@ export type Provisioner = {
   /** A department's or location's id by its code, or null. */
   findCode(kind: "department" | "location", code: string): Promise<string | null>;
   /**
-   * Refuses an authenticator reset unless the target and the operator are different accounts,
-   * both active hr members whose people are current. With `factorsRemoved`, it also writes the
-   * audit event, in the same transaction as that re-check. The operator is named on the command
-   * line, so the event records it as declared: attribution, not proof.
+   * Re-checks an authenticator reset and records one step of it, in one transaction: the target
+   * and the operator must be different accounts, both active hr members whose people are current.
+   * "requested" is written before anything is removed and lists the factors found; "completed"
+   * records the outcome. Both share the reset's request id, and every run writes its own events.
+   * The operator is named on the command line, so events record it as declared: attribution,
+   * not proof.
    */
   authenticatorReset(
     targetUserId: string,
     operatorUserId: string,
-    factorsRemoved?: number,
+    step:
+      | { stage: "requested"; requestId: string; factorIds: string[] }
+      | { stage: "completed"; requestId: string; factorsRemoved: number },
   ): Promise<void>;
 };
 
@@ -658,46 +662,47 @@ function buildProvisioner(
       );
     },
 
-    async authenticatorReset(targetInput, operatorInput, factorsRemoved) {
+    async authenticatorReset(targetInput, operatorInput, step) {
       const target = accountId(targetInput);
       const operator = accountId(operatorInput);
       if (target === operator) {
         fail("self_change", "An HR member cannot reset their own authenticator.");
       }
-      if (
-        factorsRemoved !== undefined &&
-        (!Number.isInteger(factorsRemoved) || factorsRemoved < 0)
-      ) {
-        fail("invalid_input", "factorsRemoved must be a whole number.");
-      }
-      await transact(
-        "migrated",
-        async (tx) => {
-          for (const [userId, who] of [
-            [target, "target"],
-            [operator, "operator"],
-          ] as const) {
-            const membership = await tx.memberships.findOne({ _id: userId });
-            const current =
-              membership?.role === "hr" &&
-              membership.status === "active" &&
-              (await personIsCurrent(tx, membership.personId));
-            if (!current) fail("not_authorized", `The ${who} must be an active HR member.`);
-          }
-          if (factorsRemoved === undefined) return;
-          await tx.auditEvents.insertOne(
-            cliEvent(
-              randomUUID(),
-              "membership.authenticator_reset",
-              { type: "membership", id: target },
-              null,
-              // Declared on the command line: anyone running it can name any HR member.
-              { operator, operatorDeclared: true, factorsRemoved },
-            ),
-          );
-        },
-        factorsRemoved !== undefined,
-      );
+      const requestId = String(step?.requestId ?? "");
+      if (!/^[0-9a-f-]{36}$/.test(requestId)) fail("invalid_input", "The request id is not valid.");
+      const details =
+        step.stage === "requested"
+          ? Array.isArray(step.factorIds) && step.factorIds.every((id) => typeof id === "string")
+            ? { factorIds: [...step.factorIds] }
+            : fail("invalid_input", "factorIds must be a list of ids.")
+          : Number.isInteger(step.factorsRemoved) && step.factorsRemoved >= 0
+            ? { factorsRemoved: step.factorsRemoved }
+            : fail("invalid_input", "factorsRemoved must be a whole number.");
+      await transact("migrated", async (tx) => {
+        for (const [userId, who] of [
+          [target, "target"],
+          [operator, "operator"],
+        ] as const) {
+          const membership = await tx.memberships.findOne({ _id: userId });
+          const current =
+            membership?.role === "hr" &&
+            membership.status === "active" &&
+            (await personIsCurrent(tx, membership.personId));
+          if (!current) fail("not_authorized", `The ${who} must be an active HR member.`);
+        }
+        await tx.auditEvents.insertOne(
+          cliEvent(
+            requestId,
+            step.stage === "requested"
+              ? "membership.authenticator_reset_requested"
+              : "membership.authenticator_reset",
+            { type: "membership", id: target },
+            null,
+            // Declared on the command line: anyone running it can name any HR member.
+            { operator, operatorDeclared: true, ...details },
+          ),
+        );
+      });
     },
 
     async movePermissions() {

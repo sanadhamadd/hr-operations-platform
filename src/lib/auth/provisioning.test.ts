@@ -7,6 +7,7 @@ import {
   assertSyntheticEmail,
   createAdminClient,
   parseArguments,
+  ProvisioningError,
   runCommand,
   type Stores,
 } from "./provisioning";
@@ -47,19 +48,29 @@ const operatorId = "00000000-0000-4000-8000-000000000002";
 
 /**
  * Fake stores that record every write in order: Supabase calls, MongoDB membership changes and
- * PostgreSQL membership upserts. `failing` makes one step throw.
+ * PostgreSQL membership upserts. `failing` makes every step of one store throw; `mongoError`
+ * replaces MongoDB's failure; `factors` is the target's MFA factors, which deletes remove.
  */
-function fakeStores(membership = { role: "hr", status: "active" }) {
+function fakeStores(
+  membership: { role: string; status: string } | null = { role: "hr", status: "active" },
+) {
   const log: string[] = [];
   const failing = new Set<string>();
+  const state = {
+    factors: ["f1", "f2"],
+    mongoError: undefined as Error | undefined,
+    onList: undefined as (() => void) | undefined,
+  };
   const step = (name: string) => {
     log.push(name);
-    if (failing.has(name.split(" ")[0])) throw new Error(`${name} failed`);
+    const store = name.split(" ")[0];
+    if (store === "mongo" && failing.has("mongo") && state.mongoError) throw state.mongoError;
+    if (failing.has(store) || failing.has(name)) throw new Error(`${name} failed`);
   };
-  const result = (name: string) => {
+  const result = (name: string, data: object = {}) => {
     try {
       step(name);
-      return { data: { factors: [{ id: "f1" }, { id: "f2" }], user: { id: userId } }, error: null };
+      return { data: { user: { id: userId }, ...data }, error: null };
     } catch (error) {
       return { data: null, error };
     }
@@ -85,24 +96,42 @@ function fakeStores(membership = { role: "hr", status: "active" }) {
         updateUserById: async (_id: string, { ban_duration }: { ban_duration: string }) =>
           result(ban_duration === "none" ? "supabase unban" : "supabase ban"),
         mfa: {
-          listFactors: async () => result("supabase list-factors"),
-          deleteFactor: async ({ id }: { id: string }) => result(`supabase delete ${id}`),
+          listFactors: async () => {
+            const listed = result("supabase list-factors", {
+              factors: state.factors.map((id) => ({ id })),
+            });
+            state.onList?.();
+            return listed;
+          },
+          deleteFactor: async ({ id }: { id: string }) => {
+            const deleted = result(`supabase delete ${id}`);
+            if (!deleted.error) state.factors = state.factors.filter((factor) => factor !== id);
+            return deleted;
+          },
         },
       },
     },
   } as unknown as SupabaseClient;
   const provisioner = {
     findMembership: async () => membership,
-    findPerson: async () => ({ personId: "64b7f0c2a1b2c3d4e5f60718" }),
+    findPerson: async () => ({ personId: "64b7f0c2a1b2c3d4e5f60718", authUserId: userId }),
     setMembership: async (_id: string, change: object) => {
       step(`mongo ${JSON.stringify(change)}`);
       return { version: 2, created: false, changed: true };
     },
-    authenticatorReset: async (_t: string, _o: string, removed?: number) =>
-      step(removed === undefined ? "mongo check-reset" : `mongo record-reset ${removed}`),
+    authenticatorReset: async (
+      _t: string,
+      _o: string,
+      record: { stage: string; factorIds?: string[]; factorsRemoved?: number },
+    ) =>
+      step(
+        record.stage === "requested"
+          ? `mongo reset-requested ${record.factorIds!.join(",")}`
+          : `mongo reset-completed ${record.factorsRemoved}`,
+      ),
     movePermissions: async () => ({ moved: 1, dropped: [operatorId] }),
   } as unknown as Stores["provisioner"];
-  return { stores: { admin, provisioner } satisfies Stores, log, failing };
+  return { stores: { admin, provisioner } satisfies Stores, log, failing, state };
 }
 
 describe("the store order (Engineer A's note 1): the read store narrowed first, widened last", () => {
@@ -135,9 +164,10 @@ describe("the store order (Engineer A's note 1): the read store narrowed first, 
     expect(promotion.log).toEqual(['mongo {"role":"hr"}', "postgres hr_admin active"]);
   });
 
-  it("puts PostgreSQL back when MongoDB refuses a narrowing", async () => {
-    const { stores, log, failing } = fakeStores();
+  it("puts PostgreSQL back when MongoDB refuses a narrowing by a named rule", async () => {
+    const { stores, log, failing, state } = fakeStores();
     failing.add("mongo");
+    state.mongoError = new ProvisioningError("reports_need_manager", "Reports need a manager.");
     await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow();
     expect(log).toEqual([
       "postgres hr_admin disabled",
@@ -164,48 +194,51 @@ describe("the store order (Engineer A's note 1): the read store narrowed first, 
   });
 });
 
-describe("reset-authenticator (Engineer A's note 2)", () => {
-  it("checks both members, removes every factor, ends the sessions, then records the operator", async () => {
+describe("reset-authenticator (Engineer A's note 2, Hunter T6a4 M2)", () => {
+  const reset = ["reset-authenticator", "target@example.com", "--operator", "operator@example.com"];
+
+  it("records the request, ends the sessions, removes every factor, then records the outcome", async () => {
     const { stores, log } = fakeStores();
-    const ended: string[] = [];
-    await runCommand(
-      { ...stores, endSessions: async (id: string) => void ended.push(id) } as Stores,
-      ["reset-authenticator", "target@example.com", "--operator", "operator@example.com"],
-    );
+    await runCommand(stores, reset);
     expect(log).toEqual([
-      "mongo check-reset",
       "supabase list-factors",
+      "mongo reset-requested f1,f2",
+      "postgres end-sessions",
       "supabase delete f1",
       "supabase delete f2",
-      "mongo record-reset 2",
+      "supabase list-factors",
+      "mongo reset-completed 2",
     ]);
-    expect(ended).toEqual([userId]);
   });
 
-  it("ends the sessions through end_user_sessions with the secret key", async () => {
-    const { stores, log } = fakeStores();
-    await runCommand(stores, [
-      "reset-authenticator",
-      "target@example.com",
-      "--operator",
-      "operator@example.com",
+  it("removes a factor enrolled during the reset, by listing again", async () => {
+    const { stores, log, state } = fakeStores();
+    let lists = 0;
+    state.onList = () => {
+      lists += 1;
+      if (lists === 1) state.factors.push("f3");
+    };
+    await expect(runCommand(stores, reset)).resolves.toMatch(/Removed 3/);
+    expect(log.slice(-3)).toEqual([
+      "supabase delete f3",
+      "supabase list-factors",
+      "mongo reset-completed 3",
     ]);
-    expect(log).toContain("postgres end-sessions");
-    expect(log.indexOf("postgres end-sessions")).toBeLessThan(log.indexOf("mongo record-reset 2"));
   });
 
-  it("removes nothing when the check refuses", async () => {
+  it("leaves the request on record when a removal fails part way", async () => {
+    const { stores, log, failing } = fakeStores();
+    failing.add("supabase delete f2");
+    await expect(runCommand(stores, reset)).rejects.toThrow(/run the reset again/);
+    expect(log).toContain("mongo reset-requested f1,f2");
+    expect(log).not.toContain("mongo reset-completed 1");
+  });
+
+  it("removes nothing when the re-check refuses", async () => {
     const { stores, log, failing } = fakeStores();
     failing.add("mongo");
-    await expect(
-      runCommand(stores, [
-        "reset-authenticator",
-        "target@example.com",
-        "--operator",
-        "operator@example.com",
-      ]),
-    ).rejects.toThrow();
-    expect(log).toEqual(["mongo check-reset"]);
+    await expect(runCommand(stores, reset)).rejects.toThrow();
+    expect(log).toEqual(["supabase list-factors", "mongo reset-requested f1,f2"]);
   });
 
   it("needs --operator", async () => {
@@ -213,6 +246,58 @@ describe("reset-authenticator (Engineer A's note 2)", () => {
     await expect(runCommand(stores, ["reset-authenticator", "target@example.com"])).rejects.toThrow(
       "--operator is required.",
     );
+  });
+});
+
+describe("cut-offs and reverts (Hunter T6a4 M1, L1, L3)", () => {
+  it("disables an account MongoDB has no membership for: PostgreSQL and the ban", async () => {
+    const { stores, log } = fakeStores(null);
+    await expect(runCommand(stores, ["disable", "target@example.com"])).resolves.toMatch(
+      /only PostgreSQL was changed/,
+    );
+    expect(log).toEqual(["postgres employee disabled", "supabase ban"]);
+  });
+
+  it("demotes such an account in PostgreSQL, but refuses to promote or enable it", async () => {
+    const demotion = fakeStores(null);
+    await runCommand(demotion.stores, ["role", "target@example.com", "employee"]);
+    expect(demotion.log).toEqual(["postgres employee active"]);
+    const promotion = fakeStores(null);
+    await expect(
+      runCommand(promotion.stores, ["role", "target@example.com", "hr"]),
+    ).rejects.toThrow(/create or invite/);
+    await expect(runCommand(promotion.stores, ["enable", "target@example.com"])).rejects.toThrow(
+      /create or invite/,
+    );
+    expect(promotion.log).toEqual([]);
+  });
+
+  it("keeps PostgreSQL narrowed when MongoDB's outcome is unknown", async () => {
+    const { stores, log, failing, state } = fakeStores();
+    failing.add("mongo");
+    state.mongoError = new ProvisioningError("busy", "busy");
+    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
+      /stays narrowed; run the command again/,
+    );
+    expect(log).toEqual(["postgres hr_admin disabled", 'mongo {"status":"disabled"}']);
+  });
+
+  it("keeps the refusal when undoing the narrowing fails too", async () => {
+    const { stores, failing, state } = fakeStores();
+    failing.add("mongo");
+    failing.add("postgres hr_admin active");
+    state.mongoError = new ProvisioningError("revoke_first", "Revoke people.manage first.");
+    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
+      /Revoke people\.manage first\. PostgreSQL also stays narrowed/,
+    );
+  });
+
+  it("refuses create for a disabled account, pointing to enable", async () => {
+    const { stores, log } = fakeStores({ role: "hr", status: "disabled" });
+    await expect(runCommand(stores, ["create", "target@example.com", "hr"])).rejects.toThrow(
+      /use enable/,
+    );
+    expect(log).toEqual([]);
   });
 });
 

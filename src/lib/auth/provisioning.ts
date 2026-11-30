@@ -14,9 +14,10 @@
  *   npm run auth:provision -- move-permissions
  *   npm run auth:provision -- reset-authenticator <email> --operator <email>
  *
- * reset-authenticator removes an HR member's MFA factors and ends their sessions (their refresh
- * tokens go with them), so they enrol again at the next sign-in. An access token already issued
- * can still be used until it expires; T10 records that window. --operator names the HR member who
+ * reset-authenticator ends an HR member's sessions (their refresh tokens go with them) and removes
+ * their MFA factors until none remain, so they enrol again at the next sign-in. An access token
+ * already issued can still be used until it expires, and the next enrolment is not yet a
+ * controlled flow; T10 records and closes both windows. --operator names the HR member who
  * asked for the reset; anyone running the command can name anyone, so the audit event records it
  * as declared, for attribution only.
  *
@@ -33,11 +34,17 @@
  *
  * Only synthetic example.com addresses are accepted.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-import { openProvisioner, type Provisioner } from "../data/internal/provisioner/provisioner";
+import {
+  openProvisioner,
+  ProvisioningError,
+  type Provisioner,
+} from "../data/internal/provisioner/provisioner";
 
 /** The PostgreSQL membership roles, used by the fixtures until T6a5 moves them to MongoDB. */
 export type ProvisionedRole = "employee" | "hr";
@@ -161,6 +168,8 @@ export async function disableMember(admin: SupabaseClient, userId: string): Prom
   if (error) throw new Error(`Could not ban the account: ${error.message}`);
 }
 
+export { ProvisioningError };
+
 export type Stores = {
   admin: SupabaseClient;
   provisioner: Provisioner;
@@ -256,6 +265,10 @@ export async function provisionAccount(
   if (person.authUserId && person.authUserId !== userId) {
     throw new Error("This person is linked to another account.");
   }
+  // Re-running create or invite never re-activates a disabled account (Hunter T6a4 L3).
+  if (userId && (await provisioner.findMembership(userId))?.status === "disabled") {
+    throw new Error("This account is disabled; use enable to re-activate it.");
+  }
   let password: string | undefined;
   if (!userId) {
     if (input.invite) {
@@ -275,18 +288,46 @@ export async function provisionAccount(
   return { userId, ...(password ? { password } : {}) };
 }
 
+/** Refusals the people rules name: MongoDB wrote nothing, so a narrowing can be undone. */
+const definiteRefusals = new Set([
+  "revoke_first",
+  "last_people_manager",
+  "reports_need_manager",
+  "invalid_input",
+  "invalid_reference",
+  "not_found",
+  "conflict",
+  "self_change",
+  "not_authorized",
+]);
+
 /**
  * Changes a membership in both stores. A change that removes access from the session's view
- * (disabling, or leaving hr) narrows PostgreSQL first; if MongoDB then refuses, PostgreSQL is put
- * back as it was. Any other change runs MongoDB first and PostgreSQL last.
+ * (disabling, or leaving hr) narrows PostgreSQL first. If MongoDB then refuses with a named rule,
+ * PostgreSQL is put back; if MongoDB's outcome is unknown (busy, a timeout), PostgreSQL stays
+ * narrowed, since the account may already be narrowed there (Hunter T6a4 L1). Any other change
+ * runs MongoDB first and PostgreSQL last. Returns a note for the operator, or "".
  */
 async function changeMembership(
   { admin, provisioner }: Stores,
   userId: string,
   change: { role?: MembershipRole; status?: "active" | "disabled"; reassignTo?: string },
-): Promise<void> {
+): Promise<string> {
   const before = await provisioner.findMembership(userId);
-  if (!before) throw new Error("This account has no membership; run create or invite first.");
+  if (!before) {
+    // An account from before MongoDB (Hunter T6a4 M1): a cut-off is never refused, so the store
+    // the session reads is narrowed anyway. Anything that adds access needs create or invite.
+    if (change.status !== "disabled" && (!change.role || postgresRole(change.role) === "hr")) {
+      throw new Error("This account has no membership in MongoDB; run create or invite first.");
+    }
+    await setMembership(
+      admin,
+      userId,
+      postgresRole(change.role ?? "employee"),
+      change.status ?? "active",
+    );
+    return " MongoDB has no membership for this account; only PostgreSQL was changed.";
+  }
   const after = { role: change.role ?? before.role, status: change.status ?? before.status };
   const reassignTo = change.reassignTo ? await personId(provisioner, change.reassignTo) : undefined;
   const mongo = () =>
@@ -301,17 +342,30 @@ async function changeMembership(
   if (!narrows) {
     await mongo();
     await setMembership(admin, userId, postgresRole(after.role), after.status);
-    return;
+    return "";
   }
   await setMembership(admin, userId, postgresRole(after.role), after.status);
   try {
     await mongo();
   } catch (error) {
-    // MongoDB refused (revoke first, reports need a manager...): undo the narrowing, so the two
-    // stores agree again. If that fails too, the account is left with less access, not more.
-    await setMembership(admin, userId, postgresRole(before.role), before.status);
+    if (!(error instanceof ProvisioningError && definiteRefusals.has(error.code))) {
+      throw new Error(
+        "MongoDB did not confirm the change, so PostgreSQL stays narrowed; run the command again.",
+        { cause: error },
+      );
+    }
+    // A named refusal wrote nothing: undo the narrowing so the stores agree again. If the undo
+    // fails, the account keeps less access, and the refusal is what the operator sees.
+    try {
+      await setMembership(admin, userId, postgresRole(before.role), before.status);
+    } catch {
+      throw new Error(`${error.message} PostgreSQL also stays narrowed; check the account.`, {
+        cause: error,
+      });
+    }
     throw error;
   }
+  return "";
 }
 
 export async function changeRole(
@@ -319,8 +373,8 @@ export async function changeRole(
   email: string,
   role: MembershipRole,
   reassignTo?: string,
-): Promise<void> {
-  await changeMembership(stores, await requireAccount(stores.admin, email), { role, reassignTo });
+): Promise<string> {
+  return changeMembership(stores, await requireAccount(stores.admin, email), { role, reassignTo });
 }
 
 /** Narrows PostgreSQL, then MongoDB, then bans the account in Supabase. */
@@ -328,18 +382,22 @@ export async function disableAccount(
   stores: Stores,
   email: string,
   reassignTo?: string,
-): Promise<void> {
+): Promise<string> {
   const userId = await requireAccount(stores.admin, email);
-  await changeMembership(stores, userId, { status: "disabled", reassignTo });
+  const note = await changeMembership(stores, userId, { status: "disabled", reassignTo });
   const { error } = await stores.admin.auth.admin.updateUserById(userId, {
     ban_duration: disabledBanDuration,
   });
   if (error) throw new Error(`Disabled, but the ban failed; run disable again: ${error.message}`);
+  return note;
 }
 
 /** Lifts the ban, then re-activates MongoDB, then PostgreSQL. */
 export async function enableAccount(stores: Stores, email: string): Promise<void> {
   const userId = await requireAccount(stores.admin, email);
+  if (!(await stores.provisioner.findMembership(userId))) {
+    throw new Error("This account has no membership in MongoDB; run create or invite first.");
+  }
   const { error } = await stores.admin.auth.admin.updateUserById(userId, { ban_duration: "none" });
   if (error) throw new Error(`Could not lift the sign-in ban: ${error.message}`);
   await changeMembership(stores, userId, { status: "active" });
@@ -360,19 +418,29 @@ export async function revokePeopleManage(stores: Stores, email: string) {
  */
 async function endSessions(admin: SupabaseClient, userId: string): Promise<void> {
   const { error } = await admin.rpc("end_user_sessions", { target_user_id: userId });
-  if (error) {
-    throw new Error(
-      `Removed the authenticators, but could not end the sessions; run the reset again: ${error.message}`,
-    );
-  }
+  if (error) throw new Error(`Could not end the sessions; run the reset again: ${error.message}`);
+}
+
+/** How many times the reset lists and removes factors before it gives up. */
+const maxFactorRounds = 5;
+
+async function listFactorIds(admin: SupabaseClient, userId: string): Promise<string[]> {
+  const { data, error } = await admin.auth.admin.mfa.listFactors({ userId });
+  if (error) throw new Error(`Could not list the authenticators: ${error.message}`);
+  return data.factors.map((factor) => factor.id);
 }
 
 /**
- * Resets the authenticator of an HR member who lost it (owner default 1): their MFA factors are
- * deleted and their sessions ended, so they enrol again at the next sign-in. The operator is the
- * HR member who asked for it, as declared on the command line; it is recorded for attribution
- * only, since whoever runs the command can name anyone. Both must be active HR members, and not
- * the same one. A failure after the deletion is reported; running the command again is safe.
+ * Resets the authenticator of an HR member who lost it (owner default 1), in this order:
+ * - a "requested" audit event, written in the same transaction that re-checks both members,
+ *   listing the factors found, before anything is removed, so a reset that fails part way is
+ *   still on record;
+ * - their sessions end, so nobody signed in can enrol a new factor during the reset;
+ * - their factors are removed, then listed again and removed until none remain (Hunter T6a4 M2);
+ * - a "completed" event with the number removed.
+ * A rerun writes its own events. The operator is declared on the command line, for attribution
+ * only. Afterwards the member enrols again at the next sign-in; controlling that first enrolment
+ * belongs to T10.
  */
 export async function resetAuthenticator(
   stores: Stores,
@@ -381,25 +449,34 @@ export async function resetAuthenticator(
 ): Promise<{ factorsRemoved: number }> {
   const target = await requireAccount(stores.admin, targetEmail);
   const operator = await requireAccount(stores.admin, operatorEmail);
-  await stores.provisioner.authenticatorReset(target, operator);
+  const requestId = randomUUID();
+  let factorIds = await listFactorIds(stores.admin, target);
+  await stores.provisioner.authenticatorReset(target, operator, {
+    stage: "requested",
+    requestId,
+    factorIds,
+  });
 
-  const { data, error } = await stores.admin.auth.admin.mfa.listFactors({ userId: target });
-  if (error) throw new Error(`Could not list the authenticators: ${error.message}`);
-  let factorsRemoved = 0;
-  for (const factor of data.factors) {
-    const { error: deleteError } = await stores.admin.auth.admin.mfa.deleteFactor({
-      id: factor.id,
-      userId: target,
-    });
-    if (deleteError) {
-      throw new Error(
-        `Could not remove an authenticator; run the reset again: ${deleteError.message}`,
-      );
-    }
-    factorsRemoved += 1;
-  }
   await (stores.endSessions ?? ((id) => endSessions(stores.admin, id)))(target);
-  await stores.provisioner.authenticatorReset(target, operator, factorsRemoved);
+  let factorsRemoved = 0;
+  for (let round = 0; factorIds.length > 0; round += 1) {
+    if (round >= maxFactorRounds) {
+      throw new Error("Authenticators keep appearing during the reset; run it again.");
+    }
+    for (const id of factorIds) {
+      const { error } = await stores.admin.auth.admin.mfa.deleteFactor({ id, userId: target });
+      if (error) {
+        throw new Error(`Could not remove an authenticator; run the reset again: ${error.message}`);
+      }
+      factorsRemoved += 1;
+    }
+    factorIds = await listFactorIds(stores.admin, target);
+  }
+  await stores.provisioner.authenticatorReset(target, operator, {
+    stage: "completed",
+    requestId,
+    factorsRemoved,
+  });
   return { factorsRemoved };
 }
 
@@ -467,8 +544,7 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
         : `Created ${first} as ${second}.${password ? ` Local password: ${password}` : ""}`;
     }
     case "role":
-      await changeRole(stores, first, assertMembershipRole(second), option("reassign-to"));
-      return `${first} is now ${second}.`;
+      return `${first} is now ${second}.${await changeRole(stores, first, assertMembershipRole(second), option("reassign-to"))}`;
     case "grant":
       await grantPeopleManage(stores, first);
       return `${first} may now manage people.`;
@@ -476,8 +552,7 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
       await revokePeopleManage(stores, first);
       return `${first} no longer manages people.`;
     case "disable":
-      await disableAccount(stores, first, option("reassign-to"));
-      return `${first} is disabled.`;
+      return `${first} is disabled.${await disableAccount(stores, first, option("reassign-to"))}`;
     case "enable":
       await enableAccount(stores, first);
       return `${first} is enabled.`;
@@ -511,7 +586,11 @@ async function main(args: string[]): Promise<void> {
   }
 }
 
-if (import.meta.main) {
+// The entry check works on every Node 24 (import.meta.main needs 24.2; Hunter T6a4 L2).
+const isEntryPoint =
+  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntryPoint) {
   main(process.argv.slice(2)).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
