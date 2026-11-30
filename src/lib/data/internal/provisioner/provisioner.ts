@@ -90,9 +90,11 @@ export type Provisioner = {
   /**
    * Moves grants left in memberships into permissions, one account per transaction. A grant
    * moves only for an active hr membership whose person is current; any other is dropped, so it
-   * cannot revive later. Run it when migration 4 reports grants still in memberships.
+   * cannot revive later. Run it when migration 4 reports grants still in memberships, then
+   * data:setup, then grant people.manage again to anyone who needs it: the dropped accounts are
+   * returned so they can be reported (Hunter T6a3 L2).
    */
-  movePermissions(): Promise<{ moved: number; dropped: number }>;
+  movePermissions(): Promise<{ moved: number; dropped: string[] }>;
 };
 
 /** Pause points for concurrency tests, as in the people service. Production never passes them. */
@@ -595,7 +597,7 @@ function buildProvisioner(
 
     async movePermissions() {
       let moved = 0;
-      let dropped = 0;
+      const dropped: string[] = [];
       // One account per transaction, so a long move never holds the guard (Day 3 audit B11).
       for (let step = 0; step < 10_000; step += 1) {
         const outcome = await transact("moving", async (tx) => {
@@ -631,11 +633,11 @@ function buildProvisioner(
               { membershipPermissions: [], grants: after, version: version + 1 },
             ),
           );
-          return keeps ? ("moved" as const) : ("dropped" as const);
+          return { userId, keeps };
         });
         if (outcome === "done") return { moved, dropped };
-        if (outcome === "moved") moved += 1;
-        else dropped += 1;
+        if (outcome.keeps) moved += 1;
+        else dropped.push(outcome.userId);
       }
       throw new Error("move-permissions stopped after 10000 accounts; run it again.");
     },

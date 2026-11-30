@@ -16,7 +16,7 @@ import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import {
   assertCurrentPerson,
-  assertNotLastPeopleManager,
+  assertHoldsNoGrant,
   assertValidManager,
   checkReportingLine,
   checkReturn,
@@ -517,6 +517,7 @@ function buildPeopleService(
           has(changes, "managerId") && !sameId(changes.managerId, person.managerId);
         const leaving = person.employmentStatus !== "terminated" && status === "terminated";
         const returning = person.employmentStatus === "terminated" && status !== "terminated";
+        if (leaving || returning) await assertHoldsNoGrant(tx, person._id);
         if (returning) {
           const managerId = has(changes, "managerId") ? changes.managerId : person.managerId;
           await checkReturn(tx, person, (managerId as ObjectId | null | undefined) ?? null);
@@ -529,7 +530,6 @@ function buildPeopleService(
           await testHooks.afterGuard?.();
         }
         if (leaving) {
-          await assertNotLastPeopleManager(tx, person._id);
           await reassignReports(tx, actor, person, options.reassignTo, requestId, true);
         }
 

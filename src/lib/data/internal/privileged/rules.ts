@@ -185,17 +185,21 @@ export async function assertCurrentPerson(tx: Tx, personId: unknown): Promise<vo
 }
 
 /**
- * Terminating someone ends their ability to act. If they are the last person who can manage
- * people, that is refused, and the guard is touched so a concurrent change cannot slip past.
+ * A person whose account holds people.manage can neither leave nor return while the grant stands:
+ * a grant that outlived its holder's leaving would revive on a rehire without the command line
+ * (Hunter T6a3 M1), as one outliving a demotion would (T6a2 M1). The grant is revoked first, which
+ * the command line refuses for the last member who can manage people. The guard is touched, so a
+ * concurrent grant to this account conflicts with the change and is counted on its retry.
  */
-export async function assertNotLastPeopleManager(tx: Tx, personId: unknown): Promise<void> {
-  const membership = await tx.memberships.findOne({ personId });
-  if (!membership || membership.role !== "hr" || membership.status !== "active") return;
-  if (!(await holdsPeopleManage(tx, membership._id))) return;
+export async function assertHoldsNoGrant(tx: Tx, personId: unknown): Promise<void> {
   await touchOnce(tx, ["activePeopleManagers"]);
-  if ((await countOtherPeopleManagers(tx, String(membership._id))) < 1) {
-    fail("last_people_manager", "The last member who manages people must stay.");
-  }
+  const membership = await tx.memberships.findOne({ personId });
+  if (!membership || !(await holdsPeopleManage(tx, membership._id))) return;
+  fail(
+    "revoke_first",
+    "This person holds people.manage; revoke it with the command line first " +
+      "(npm run auth:provision -- revoke <email>).",
+  );
 }
 
 /**

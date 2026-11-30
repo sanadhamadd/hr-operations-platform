@@ -15,10 +15,8 @@ import {
   createPeopleService,
   createPeopleServiceWithTestHooks,
   peopleAdminUser,
-  type ConcurrencyTestHooks,
   type PeopleService,
 } from "@/lib/data/internal/privileged/people-service";
-import { inTransaction } from "@/lib/data/internal/privileged/transaction";
 import { userNames } from "@/lib/data/internal/setup";
 
 import { createTestDatabase, insertMembership, type TestDatabase } from "./support";
@@ -255,144 +253,54 @@ describe("the members who manage people", () => {
   });
 });
 
-/** A one-shot latch whose wait fails with its name instead of hanging. */
-function latch(name: string, timeoutMs = 5_000) {
-  let open!: () => void;
-  const opened = new Promise<void>((resolve) => (open = resolve));
-  return {
-    open: () => open(),
-    async wait() {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${name}`)), timeoutMs);
-      });
-      try {
-        await Promise.race([opened, timeout]);
-      } finally {
-        clearTimeout(timer);
-      }
-    },
-  };
-}
+// Demoting, disabling or terminating a grant holder is refused until the command line revokes the
+// grant, so no change in the application can end the last manager's ability to act. The forced
+// races on revoking live in provisioner-races.test.ts.
+describe("a grant holder leaving the organisation (Hunter T6a3 M1)", () => {
+  const revoke = (userId: string) =>
+    root
+      .collection<{ _id: string } & Document>(collections.permissions)
+      .updateOne({ _id: userId }, { $set: { grants: [] }, $inc: { version: 1 } });
 
-/**
- * Two members who manage people each demote the other at the same time, in a forced order:
- * T1 touches the guard and counts, then waits until T2 has read; T2's snapshot still sees both
- * managing people, and it waits until T1 has committed before it writes.
- */
-// Demoting or disabling a grant holder is refused (revoke first), so terminating is the change in
-// the app that can end the last manager's ability to act.
-describe("two members who manage people terminating each other at once", () => {
-  it("with the guard: exactly one commits, and the other is retried and refused", async () => {
-    // Only the two of them manage people.
-    await root.collection(collections.memberships).deleteMany({});
-    const a = await addMember();
+  it("is refused until the grant is revoked, even with another manager left", async () => {
     const b = await addMember();
-    const before = await guardVersion();
-    const t1Ready = latch("T1 to touch the guard");
-    const t2Read = latch("T2 to read");
-    const t1Committed = latch("T1 to commit");
-    let t1Attempts = 0;
-    let t2Attempts = 0;
-
-    const serviceFor = async (testHooks: ConcurrencyTestHooks) =>
-      createPeopleServiceWithTestHooks(
-        { client: (await db.connect("peopleAdmin")).client, database: db.name, auth: fake.auth },
-        testHooks,
-      );
-    const first = await serviceFor({
-      attempt: () => void (t1Attempts += 1),
-      afterGuard: async () => {
-        t1Ready.open();
-        await t2Read.wait();
-      },
+    await expect(
+      service.updatePerson(b.user, String(hr.person._id), 1, leaving),
+    ).rejects.toMatchObject({ code: "revoke_first" });
+    await revoke(hr.userId);
+    await expect(service.updatePerson(b.user, String(hr.person._id), 1, leaving)).resolves.toEqual({
+      version: 2,
     });
-    const second = await serviceFor({
-      attempt: () => void (t2Attempts += 1),
-      beforeGuard: async () => {
-        if (t2Attempts > 1) return;
-        await t1Ready.wait();
-        t2Read.open();
-        await t1Committed.wait();
-      },
-    });
-
-    const [one, two] = await Promise.allSettled([
-      first
-        .updatePerson(a.user, String(b.person._id), 1, leaving)
-        .finally(() => t1Committed.open()),
-      second.updatePerson(b.user, String(a.person._id), 1, leaving),
-    ]);
-
-    expect(one.status).toBe("fulfilled");
-    expect(t1Attempts).toBe(1);
-    // T2's guard write conflicts with T1's commit; on the retry its actor has left.
-    expect(t2Attempts).toBe(2);
-    expect((two as PromiseRejectedResult).reason).toMatchObject({ code: "not_authorized" });
-    expect(await activeManagers()).toBe(1);
-    expect(await guardVersion()).toBe(before + 1);
   });
 
-  it("without the guards (control): both commit and nobody can manage people", async () => {
-    // Only the two of them manage people.
-    await root.collection(collections.memberships).deleteMany({});
-    const a = await addMember();
+  it("comes back without people.manage when rehired", async () => {
     const b = await addMember();
-    const before = await guardVersion();
-    const t1Ready = latch("T1 to count");
-    const t2Read = latch("T2 to read");
-    const t1Committed = latch("T1 to commit");
+    await revoke(hr.userId);
+    await service.updatePerson(b.user, String(hr.person._id), 1, leaving);
+    await service.updatePerson(b.user, String(hr.person._id), 2, {
+      employmentStatus: "active",
+      leftOn: null,
+      managerId: String(b.person._id),
+    });
+    await expect(
+      service.updatePerson(hr.user, String(b.person._id), 1, { jobTitle: "x" }),
+    ).rejects.toMatchObject({ code: "not_authorized" });
+    expect(await activeManagers()).toBe(1);
+  });
 
-    // The same steps as the service, minus the guards: check the actor, count the others who can
-    // still act, terminate the target's person.
-    const demote = (actorId: string, targetId: string, hooks: ConcurrencyTestHooks) =>
-      inTransaction(peopleAdmin.client, db.name, async (tx) => {
-        const actor = await tx.memberships.findOne({ _id: actorId });
-        const grant = await tx.permissions.findOne({ _id: actorId });
-        if (actor?.role !== "hr" || !grant?.grants?.includes("people.manage")) {
-          throw new Error("not authorized");
-        }
-        await hooks.beforeGuard?.();
-        const holders = await tx.permissions.findMany(
-          { grants: "people.manage" },
-          { limit: 100, projection: { _id: 1 } },
-        );
-        const others = await tx.memberships.countDocuments({
-          _id: { $in: holders.map((holder) => holder._id).filter((id) => id !== targetId) },
-          role: "hr",
-          status: "active",
-        });
-        if (others < 1) throw new Error("last people manager");
-        await hooks.afterGuard?.();
-        const target = await tx.memberships.findOne({ _id: targetId });
-        await tx.people.updateOne(
-          { _id: target?.personId },
-          { $set: leaving, $inc: { version: 1 } },
-        );
-      });
-
-    let t2Waited = false;
-    const results = await Promise.allSettled([
-      demote(a.userId, b.userId, {
-        afterGuard: async () => {
-          t1Ready.open();
-          await t2Read.wait();
-        },
-      }).finally(() => t1Committed.open()),
-      demote(b.userId, a.userId, {
-        beforeGuard: async () => {
-          if (t2Waited) return;
-          t2Waited = true;
-          await t1Ready.wait();
-          t2Read.open();
-          await t1Committed.wait();
-        },
+  it("refuses to rehire a leaver whose grant outlived them", async () => {
+    const b = await addMember();
+    // A grant left behind before this rule: the leaver cannot return with it.
+    await root
+      .collection(collections.people)
+      .updateOne({ _id: hr.person._id as never }, { $set: leaving, $inc: { version: 1 } });
+    await expect(
+      service.updatePerson(b.user, String(hr.person._id), 2, {
+        employmentStatus: "active",
+        leftOn: null,
+        managerId: String(b.person._id),
       }),
-    ]);
-
-    expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
-    expect(await activeManagers()).toBe(0);
-    expect(await guardVersion()).toBe(before);
+    ).rejects.toMatchObject({ code: "revoke_first" });
   });
 });
 
@@ -653,20 +561,10 @@ describe("who counts as able to manage people (Hunter T6a2 M2)", () => {
       .collection(collections.people)
       .updateOne({ _id: gone.person._id as never }, { $set: leaving });
 
-    // A is the last current manager: the leaver's grant does not make up for them.
+    // A cannot leave while holding the grant, and the leaver's grant does not count for anyone.
     await expect(
       service.updatePerson(a.user, String(a.person._id), 1, leaving),
-    ).rejects.toMatchObject({ code: "last_people_manager" });
-    expect(await activeManagers()).toBe(1);
-  });
-
-  it("lets a manager leave while another current manager remains", async () => {
-    await root.collection(collections.memberships).deleteMany({});
-    const a = await addMember();
-    const b = await addMember();
-    await expect(service.updatePerson(b.user, String(a.person._id), 1, leaving)).resolves.toEqual({
-      version: 2,
-    });
+    ).rejects.toMatchObject({ code: "revoke_first" });
     expect(await activeManagers()).toBe(1);
   });
 });

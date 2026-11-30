@@ -497,8 +497,10 @@ describe("move-permissions (Hunter T6a2 M3, Engineer C's note, Engineer A's note
         client: (await legacy.as("provisioner")).client,
         database: legacy.name,
       });
-      await expect(mover.movePermissions()).resolves.toEqual({ moved: 1, dropped: 2 });
-      await expect(mover.movePermissions()).resolves.toEqual({ moved: 0, dropped: 0 });
+      const { moved, dropped: droppedIds } = await mover.movePermissions();
+      expect(moved).toBe(1);
+      expect(droppedIds.sort()).toEqual([disabled, left].sort());
+      await expect(mover.movePermissions()).resolves.toEqual({ moved: 0, dropped: [] });
 
       const permissions = legacyRoot.collection<Document>(collections.permissions);
       expect(await permissions.findOne({ _id: kept as never })).toMatchObject({

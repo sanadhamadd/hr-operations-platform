@@ -61,7 +61,6 @@ const auth: AuthAdmin = { inviteByEmail: vi.fn(), ban: vi.fn(), unban: vi.fn() }
 let sequence = 0;
 const next = () => (++sequence).toString().padStart(4, "0");
 const tracked = () => ({ createdAt: new Date(), updatedAt: new Date(), version: 1 });
-const leaving = { employmentStatus: "terminated" as const, leftOn: new Date("2026-06-30") };
 
 /** An active hr member with people.manage. */
 async function addManager() {
@@ -145,11 +144,12 @@ const serviceWith = async (hooks: ConcurrencyTestHooks) =>
   );
 
 /**
- * A and B are the only managers. T1, the command line, revokes A: it touches the guard and counts
- * B, then waits until T2 has read. T2, in the application, is A terminating B: its snapshot still
- * shows A's grant and A as the other manager, and it waits until T1 has committed.
+ * A and B are the only managers, and two command-line runs revoke one each. T1 revokes A: it
+ * touches the guard and counts B, then waits until T2 has read. T2 revokes B: its snapshot still
+ * shows A's grant, and it waits until T1 has committed. (The application cannot end a holder's
+ * ability to act at all: demoting, disabling and terminating a holder are refused until a revoke.)
  */
-describe("a command-line revoke while the application ends the only other manager", () => {
+describe("two command-line revokes of the only two managers at once", () => {
   it("with the guard: exactly one commits, and the other is retried and refused", async () => {
     const a = await addManager();
     const b = await addManager();
@@ -160,14 +160,14 @@ describe("a command-line revoke while the application ends the only other manage
     let t1Attempts = 0;
     let t2Attempts = 0;
 
-    const cli = await provisionerWith({
+    const first = await provisionerWith({
       attempt: () => void (t1Attempts += 1),
       afterGuard: async () => {
         t1Ready.open();
         await t2Read.wait();
       },
     });
-    const service = await serviceWith({
+    const second = await provisionerWith({
       attempt: () => void (t2Attempts += 1),
       beforeGuard: async () => {
         if (t2Attempts > 1) return;
@@ -177,79 +177,64 @@ describe("a command-line revoke while the application ends the only other manage
       },
     });
 
-    const [revoke, terminate] = await Promise.allSettled([
-      cli.revoke(a.userId).finally(() => t1Committed.open()),
-      service.updatePerson(a.user, String(b.person._id), 1, leaving),
+    const [one, two] = await Promise.allSettled([
+      first.revoke(a.userId).finally(() => t1Committed.open()),
+      second.revoke(b.userId),
     ]);
 
-    expect(revoke.status).toBe("fulfilled");
+    expect(one.status).toBe("fulfilled");
     expect(t1Attempts).toBe(1);
-    // T2's guard write conflicts with T1's commit; on the retry its actor holds no grant.
+    // T2's guard write conflicts with T1's commit; on the retry B is the last manager.
     expect(t2Attempts).toBe(2);
-    expect((terminate as PromiseRejectedResult).reason).toMatchObject({ code: "not_authorized" });
+    expect((two as PromiseRejectedResult).reason).toMatchObject({ code: "last_people_manager" });
     expect(await activeManagers()).toBe(1);
     expect(await guardVersion()).toBe(before + 1);
   });
 
-  it("without the guards (control): both commit and nobody can manage people", async () => {
+  it("without the guard (control): both commit and nobody can manage people", async () => {
     const a = await addManager();
     const b = await addManager();
     const before = await guardVersion();
     const t1Ready = latch("T1 to count");
     const t2Read = latch("T2 to read");
     const t1Committed = latch("T1 to commit");
+    const client = (await db.connect("provisioner")).client;
 
-    /** Counts the grant holders other than `userId` with an active hr membership. */
-    const othersManaging = async (
-      tx: Parameters<Parameters<typeof inTransaction>[2]>[0],
-      userId: string,
-    ) => {
-      const holders = await tx.permissions.findMany(
-        { grants: "people.manage" },
-        { limit: 100, projection: { _id: 1 } },
-      );
-      return tx.memberships.countDocuments({
-        _id: { $in: holders.map((holder) => holder._id).filter((id) => id !== userId) },
-        role: "hr",
-        status: "active",
-      });
-    };
-
-    // The command's steps, minus the guard: count the others, then empty the grant.
-    const revoke = inProvisionerTransaction(
-      (await db.connect("provisioner")).client,
-      db.name,
-      async (tx) => {
-        if ((await othersManaging(tx, a.userId)) < 1) throw new Error("last people manager");
-        t1Ready.open();
-        await t2Read.wait();
+    // The command's steps, minus the guard: count the other holders, then empty the grant.
+    let t2Waited = false;
+    const revoke = (userId: string, pause: () => Promise<void>) =>
+      inProvisionerTransaction(client, db.name, async (tx) => {
+        const holders = await tx.permissions.findMany(
+          { grants: "people.manage" },
+          { limit: 100, projection: { _id: 1 } },
+        );
+        const others = await tx.memberships.countDocuments({
+          _id: { $in: holders.map((holder) => holder._id).filter((id) => id !== userId) },
+          role: "hr",
+          status: "active",
+        });
+        if (others < 1) throw new Error("last people manager");
+        await pause();
         await tx.permissions.updateOne(
-          { _id: a.userId },
+          { _id: userId },
           { $set: { grants: [], updatedAt: new Date() }, $inc: { version: 1 } },
         );
-      },
-    ).finally(() => t1Committed.open());
+      });
 
-    // The service's steps, minus the guards: check the actor, count the others, terminate.
-    let t2Waited = false;
-    const terminate = inTransaction(
-      (await db.connect("peopleAdmin")).client,
-      db.name,
-      async (tx) => {
-        const grant = await tx.permissions.findOne({ _id: a.userId });
-        if (!grant?.grants?.includes("people.manage")) throw new Error("not authorized");
-        if ((await othersManaging(tx, b.userId)) < 1) throw new Error("last people manager");
-        if (!t2Waited) {
-          t2Waited = true;
-          await t1Ready.wait();
-          t2Read.open();
-          await t1Committed.wait();
-        }
-        await tx.people.updateOne({ _id: b.person._id }, { $set: leaving, $inc: { version: 1 } });
-      },
-    );
+    const results = await Promise.allSettled([
+      revoke(a.userId, async () => {
+        t1Ready.open();
+        await t2Read.wait();
+      }).finally(() => t1Committed.open()),
+      revoke(b.userId, async () => {
+        if (t2Waited) return;
+        t2Waited = true;
+        await t1Ready.wait();
+        t2Read.open();
+        await t1Committed.wait();
+      }),
+    ]);
 
-    const results = await Promise.allSettled([revoke, terminate]);
     expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
     expect(await activeManagers()).toBe(0);
     expect(await guardVersion()).toBe(before);
