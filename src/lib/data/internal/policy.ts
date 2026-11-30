@@ -119,7 +119,6 @@ type MembershipRecord = {
   personId: ObjectId;
   role: string;
   status: string;
-  permissions?: unknown;
 };
 
 type PersonRecord = {
@@ -169,8 +168,15 @@ export async function resolveCapabilities(authUserId: string): Promise<Capabilit
   }
 
   const role = membership.role as Role;
-  const permissions = Array.isArray(membership.permissions)
-    ? membership.permissions.filter((value): value is string => typeof value === "string")
+  // Grants live in their own collection, written only by the command-line provisioner. An empty
+  // or absent list is no grant, and a grant counts only while the role is hr.
+  const grant = await read(() =>
+    db.collection<{ _id: string; grants?: unknown }>(collections.permissions).findOne({
+      _id: authUserId,
+    }),
+  );
+  const permissions = Array.isArray(grant?.grants)
+    ? grant.grants.filter((value): value is string => typeof value === "string")
     : [];
   let reports: Promise<readonly string[]> | undefined;
 

@@ -13,7 +13,7 @@ import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { userNames } from "@/lib/data/internal/setup";
 
-import { createTestDatabase, type TestDatabase } from "../support";
+import { createTestDatabase, insertMembership, type TestDatabase } from "../support";
 
 /**
  * A test database whose application user the code under test reaches through its own
@@ -90,14 +90,13 @@ export async function addMember(
 ): Promise<{ authUserId: string; person: Document }> {
   const record = await addPerson(root, org, person);
   const authUserId = accountId();
-  await root.collection<Document>(collections.memberships).insertOne({
+  await insertMembership(root, {
     _id: authUserId,
     personId: record._id,
     role: "employee",
     status: "active",
-    permissions: [],
     ...tracked(),
     ...membership,
-  } as Document);
+  });
   return { authUserId, person: record };
 }

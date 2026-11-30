@@ -31,20 +31,21 @@ export type RoleSpec = { name: string; grants: readonly Grant[] };
 export type Privilege = { resource: { db: string; collection: string }; actions: string[] };
 
 /**
- * The application role reads people, organisation, membership and audit data, and may append audit
- * events. It cannot write anything else, update or remove audit history, touch the organisation
- * guards, change schema or indexes, or reach the migration records, example data or other
- * databases. People and memberships change only through the people admin role.
+ * The application role only reads: people, organisation, memberships, permissions and audit
+ * history. It writes nothing, audit events included, since change history comes only from the
+ * people admin and the provisioner. It cannot touch the organisation guards, change schema or
+ * indexes, or reach the migration records, example data or other databases.
  */
 export const appRole: RoleSpec = {
   name: "hrApp",
   grants: [
-    { collection: collections.auditEvents, actions: ["find", "insert"] },
     ...[
+      collections.auditEvents,
       collections.departments,
       collections.locations,
       collections.people,
       collections.memberships,
+      collections.permissions,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
@@ -60,6 +61,26 @@ export const peopleAdminRole: RoleSpec = {
   grants: [
     { collection: collections.people, actions: ["find", "insert", "update"] },
     { collection: collections.memberships, actions: ["find", "insert", "update"] },
+    { collection: collections.auditEvents, actions: ["insert"] },
+    { collection: collections.departments, actions: ["find"] },
+    { collection: collections.locations, actions: ["find"] },
+    { collection: collections.orgGuards, actions: ["find", "update"] },
+    { collection: collections.permissions, actions: ["find"] },
+  ],
+};
+
+/**
+ * The command-line provisioner: the only writer of permissions, so only the command line grants
+ * people.manage. It also creates people and memberships for new accounts, audits every change and
+ * touches the organisation guards. Like the people admin, it removes nothing: a revoke empties a
+ * grant list, and guards are only ever updated.
+ */
+export const provisionerRole: RoleSpec = {
+  name: "hrProvisioner",
+  grants: [
+    { collection: collections.people, actions: ["find", "insert", "update"] },
+    { collection: collections.memberships, actions: ["find", "insert", "update"] },
+    { collection: collections.permissions, actions: ["find", "insert", "update"] },
     { collection: collections.auditEvents, actions: ["insert"] },
     { collection: collections.departments, actions: ["find"] },
     { collection: collections.locations, actions: ["find"] },
@@ -100,7 +121,12 @@ export const adminRole: RoleSpec = {
   ],
 };
 
-export const roleSpecs: readonly RoleSpec[] = [appRole, peopleAdminRole, adminRole];
+export const roleSpecs: readonly RoleSpec[] = [
+  appRole,
+  peopleAdminRole,
+  provisionerRole,
+  adminRole,
+];
 
 /** The privileges a role spec grants in `database`, in MongoDB's own format, sorted. */
 export function privilegesFor(database: string, spec: RoleSpec): Privilege[] {

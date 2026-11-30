@@ -14,6 +14,7 @@ import {
   ensureRoles,
   ensureUsers,
   peopleAdminRole,
+  provisionerRole,
   roleSpecs,
 } from "./security/roles";
 
@@ -21,6 +22,7 @@ export const userNames = {
   app: "hr-app",
   peopleAdmin: "hr-people-admin",
   admin: "hr-admin",
+  provisioner: "hr-provisioner",
 } as const;
 
 export type SetupOptions = {
@@ -30,6 +32,11 @@ export type SetupOptions = {
   appPassword: string;
   peopleAdminPassword: string;
   adminPassword: string;
+  /**
+   * The command-line provisioner's password. Optional until data:setup supplies it; without it
+   * the provisioner user is not created.
+   */
+  provisionerPassword?: string;
   migrations?: readonly Migration[];
 };
 
@@ -54,6 +61,15 @@ export async function setUpDatabase(options: SetupOptions): Promise<{ applied: n
         password: options.peopleAdminPassword,
       },
       { name: userNames.admin, role: adminRole.name, password: options.adminPassword },
+      ...(options.provisionerPassword
+        ? [
+            {
+              name: userNames.provisioner,
+              role: provisionerRole.name,
+              password: options.provisionerPassword,
+            },
+          ]
+        : []),
     ]);
   } finally {
     await root.close();

@@ -11,10 +11,12 @@ import { fileURLToPath } from "node:url";
 
 import { inject } from "vitest";
 
+import { collections } from "@/lib/data/internal/collections";
 import {
   createMongoClient,
   createUserClient,
   type Db,
+  type Document,
   type MongoClient,
 } from "@/lib/data/internal/connection";
 import type { Migration } from "@/lib/data/internal/migrations";
@@ -37,7 +39,7 @@ export function testDatabaseName(
   return `test_${readable}_${random}`;
 }
 
-export type TestUser = "root" | "admin" | "peopleAdmin" | "app";
+export type TestUser = "root" | "admin" | "peopleAdmin" | "provisioner" | "app";
 
 export type TestDatabase = {
   name: string;
@@ -88,6 +90,7 @@ export async function createTestDatabase(
   const name = testDatabaseName(fileURLToPath(fileUrl), options.tag);
   const appPassword = randomBytes(18).toString("base64url");
   const peopleAdminPassword = randomBytes(18).toString("base64url");
+  const provisionerPassword = randomBytes(18).toString("base64url");
   const adminPassword = randomBytes(18).toString("base64url");
 
   await setUpDatabase({
@@ -95,6 +98,7 @@ export async function createTestDatabase(
     database: name,
     appPassword,
     peopleAdminPassword,
+    provisionerPassword,
     adminPassword,
     migrations: options.migrations,
   });
@@ -108,6 +112,10 @@ export async function createTestDatabase(
     username: userNames.peopleAdmin,
     password: peopleAdminPassword,
   });
+  const provisionerClient = createUserClient(rootUrl, name, {
+    username: userNames.provisioner,
+    password: provisionerPassword,
+  });
   const appClient = createUserClient(rootUrl, name, {
     username: userNames.app,
     password: appPassword,
@@ -118,12 +126,14 @@ export async function createTestDatabase(
     root: rootClient,
     admin: adminClient,
     peopleAdmin: peopleAdminClient,
+    provisioner: provisionerClient,
     app: appClient,
   };
   const expected: Record<TestUser, AuthenticatedUser> = {
     root: rootUser(rootUrl),
     admin: { user: userNames.admin, db: name },
     peopleAdmin: { user: userNames.peopleAdmin, db: name },
+    provisioner: { user: userNames.provisioner, db: name },
     app: { user: userNames.app, db: name },
   };
 
@@ -132,7 +142,12 @@ export async function createTestDatabase(
     as: (user) => assertConnectedAs(clients[user].db(name), expected[user]),
     rootClient,
     connect(user) {
-      const password = { admin: adminPassword, peopleAdmin: peopleAdminPassword, app: appPassword };
+      const password = {
+        admin: adminPassword,
+        peopleAdmin: peopleAdminPassword,
+        provisioner: provisionerPassword,
+        app: appPassword,
+      };
       const client = createUserClient(rootUrl, name, {
         username: expected[user].user,
         password: password[user],
@@ -150,8 +165,8 @@ export async function createTestDatabase(
     },
     async drop() {
       await Promise.all(
-        [appClient, peopleAdminClient, adminClient, ...extraClients].map((client) =>
-          client.close(),
+        [appClient, peopleAdminClient, provisionerClient, adminClient, ...extraClients].map(
+          (client) => client.close(),
         ),
       );
       const db = rootClient.db(name);
@@ -166,3 +181,28 @@ export async function createTestDatabase(
 /** The Unauthorized error the server returns for an action the user's roles do not grant. */
 export const unauthorized = { code: 13, codeName: "Unauthorized" };
 export const validationFailed = { code: 121 };
+
+/**
+ * Inserts a membership as root. A `permissions` list in the fixture is moved where grants live:
+ * the permissions collection, written in the application only by the command-line provisioner.
+ */
+export async function insertMembership(root: Db, membership: Document): Promise<void> {
+  const { permissions, ...stored } = membership;
+  await root.collection<Document>(collections.memberships).insertOne(stored);
+  if (Array.isArray(permissions) && permissions.includes("people.manage")) {
+    await grantPeopleManage(root, String(stored._id));
+  }
+}
+
+/** Grants people.manage to an account, as the command-line provisioner does. */
+export async function grantPeopleManage(root: Db, userId: string): Promise<void> {
+  const now = new Date();
+  await root.collection<Document>(collections.permissions).updateOne(
+    { _id: userId as never },
+    {
+      $set: { grants: ["people.manage"], updatedAt: now },
+      $setOnInsert: { grantedAt: now, version: 1 },
+    },
+    { upsert: true },
+  );
+}

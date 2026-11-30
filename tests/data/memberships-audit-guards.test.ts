@@ -106,13 +106,22 @@ describe("the memberships validator", () => {
     ["an employee without permissions", {}],
     ["a manager without permissions", { role: "manager" }],
     ["HR without permissions", { role: "hr" }],
-    ["HR with people.manage", { role: "hr", permissions: ["people.manage"] }],
     ["a disabled membership", { status: "disabled" }],
   ])("accepts %s", async (_case, change) => {
     await expect(insert(membership(change))).resolves.toHaveProperty("insertedId");
   });
 
+  it("accepts a membership without a permissions field, as grants live elsewhere now", async () => {
+    await expect(insert(without(membership(), "permissions"))).resolves.toHaveProperty(
+      "insertedId",
+    );
+  });
+
   it.each([
+    [
+      "HR with people.manage left in the membership",
+      { role: "hr", permissions: ["people.manage"] },
+    ],
     ["an employee with people.manage", { permissions: ["people.manage"] }],
     ["a manager with people.manage", { role: "manager", permissions: ["people.manage"] }],
     ["HR with an unknown permission", { role: "hr", permissions: ["audit.read"] }],
@@ -128,7 +137,7 @@ describe("the memberships validator", () => {
     await expect(insert(membership(change))).rejects.toMatchObject(validationFailed);
   });
 
-  it.each(["personId", "role", "permissions", "status", "createdAt", "updatedAt", "version"])(
+  it.each(["personId", "role", "status", "createdAt", "updatedAt", "version"])(
     "rejects a membership without %s",
     async (field) => {
       await expect(insert(without(membership(), field))).rejects.toMatchObject(validationFailed);
@@ -216,5 +225,66 @@ describe("the orgGuards validator", () => {
     await expect(
       guards().insertOne({ _id: orgGuardIds[0], version: 1, updatedAt: new Date() }),
     ).rejects.toMatchObject({ code: 11000 });
+  });
+});
+
+describe("the permissions validator", () => {
+  const grant = (change: Document = {}): Document => ({
+    _id: uuid(),
+    grants: ["people.manage"],
+    grantedAt: new Date(),
+    updatedAt: new Date(),
+    version: 1,
+    ...change,
+  });
+  const insert = (document: Document) =>
+    root.collection<Document>(collections.permissions).insertOne(document);
+
+  it.each([
+    ["a people.manage grant", {}],
+    ["a revoked grant, kept with an empty list", { grants: [] }],
+  ])("accepts %s", async (_case, change) => {
+    await expect(insert(grant(change))).resolves.toHaveProperty("insertedId");
+  });
+
+  it.each([
+    ["an unknown grant", { grants: ["audit.read"] }],
+    ["a repeated grant", { grants: ["people.manage", "people.manage"] }],
+    ["an id that is not an account id", { _id: "user-1" }],
+    ["an unknown field", { note: "x" }],
+  ])("rejects %s", async (_case, change) => {
+    await expect(insert(grant(change))).rejects.toMatchObject(validationFailed);
+  });
+
+  it.each(["grants", "updatedAt", "version"])("rejects a grant without %s", async (field) => {
+    await expect(insert(without(grant(), field))).rejects.toMatchObject(validationFailed);
+  });
+});
+
+describe("migration 0004 on a database whose memberships still hold grants", () => {
+  it("refuses, naming the command that moves them, and changes nothing", async () => {
+    const before = await createTestDatabase(import.meta.url, {
+      tag: "legacy",
+      migrations: migrations.filter((migration) => migration.id < 4),
+    });
+    try {
+      const legacyRoot = await before.as("root");
+      const legacy = membership({ role: "hr", permissions: ["people.manage"] });
+      await legacyRoot.collection(collections.memberships).insertOne(legacy);
+
+      // The runner reports which migration failed; the reason, with the command, is its cause.
+      const failure = await applyMigrations(await before.as("admin"), migrations).catch(
+        (error: Error) => error,
+      );
+      expect(String((failure as Error).cause)).toMatch(/move-permissions/);
+      // The old validator is back, and the grant is still where it was.
+      expect(
+        await legacyRoot.collection(collections.memberships).findOne({ _id: legacy._id }),
+      ).toMatchObject({
+        permissions: ["people.manage"],
+      });
+    } finally {
+      await before.drop();
+    }
   });
 });

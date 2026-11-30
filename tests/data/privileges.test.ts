@@ -13,6 +13,7 @@ import {
   adminRole,
   appRole,
   peopleAdminRole,
+  provisionerRole,
   privilegesFor,
   roleSpecs,
 } from "@/lib/data/internal/security/roles";
@@ -55,11 +56,12 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
   });
   return {
     hrApp: [
-      on("auditEvents", ["find", "insert"]),
+      on("auditEvents", ["find"]),
       on("departments", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find"]),
       on("people", ["find"]),
+      on("permissions", ["find"]),
     ],
     hrPeopleAdmin: [
       on("auditEvents", ["insert"]),
@@ -68,6 +70,16 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("memberships", ["find", "insert", "update"]),
       on("orgGuards", ["find", "update"]),
       on("people", ["find", "insert", "update"]),
+      on("permissions", ["find"]),
+    ],
+    hrProvisioner: [
+      on("auditEvents", ["insert"]),
+      on("departments", ["find"]),
+      on("locations", ["find"]),
+      on("memberships", ["find", "insert", "update"]),
+      on("orgGuards", ["find", "update"]),
+      on("people", ["find", "insert", "update"]),
+      on("permissions", ["find", "insert", "update"]),
     ],
     hrAdmin: [
       on("", [
@@ -85,6 +97,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("memberships", ["find"]),
       on("orgGuards", ["find", "insert"]),
       on("people", ["find"]),
+      on("permissions", ["find"]),
       on("schemaMigrationLocks", ["find", "insert", "remove", "update"]),
       on("schemaMigrations", ["find", "insert"]),
     ],
@@ -114,7 +127,7 @@ describe("custom roles", () => {
 
   it("gives each user exactly one role", async () => {
     const info = await root.command({
-      usersInfo: [userNames.app, userNames.peopleAdmin, userNames.admin],
+      usersInfo: [userNames.app, userNames.peopleAdmin, userNames.provisioner, userNames.admin],
     });
     const roles = Object.fromEntries(
       (info.users as { user: string; roles: unknown[] }[]).map((user) => [user.user, user.roles]),
@@ -123,6 +136,7 @@ describe("custom roles", () => {
     expect(roles).toEqual({
       [userNames.app]: [{ role: appRole.name, db: db.name }],
       [userNames.peopleAdmin]: [{ role: peopleAdminRole.name, db: db.name }],
+      [userNames.provisioner]: [{ role: provisionerRole.name, db: db.name }],
       [userNames.admin]: [{ role: adminRole.name, db: db.name }],
     });
   });

@@ -15,7 +15,7 @@ import {
   type PeopleService,
 } from "@/lib/data/internal/privileged/people-service";
 
-import { createTestDatabase, type TestDatabase } from "./support";
+import { createTestDatabase, insertMembership, type TestDatabase } from "./support";
 
 // The account operations module is server-only; outside Next.js the marker package would throw.
 vi.mock("server-only", () => ({}));
@@ -91,7 +91,7 @@ async function addAnonymised(): Promise<Document> {
 async function addMember(membership: Document = {}) {
   const person = await addPerson();
   const authUserId = uuid();
-  await root.collection<{ _id: string } & Document>(collections.memberships).insertOne({
+  await insertMembership(root, {
     _id: authUserId,
     personId: person._id,
     role: "hr",
