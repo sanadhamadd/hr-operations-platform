@@ -14,7 +14,13 @@ import { supabaseAuthAdmin, type AuthAdmin } from "@/lib/auth/admin";
 
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
-import { inTransaction, maxFindManyLimit, type OrgGuardId, type Tx } from "./transaction";
+import {
+  inTransaction,
+  maxFindManyLimit,
+  TransactionTimeLimit,
+  type OrgGuardId,
+  type Tx,
+} from "./transaction";
 
 /*
  * The privileged writer of people records, and the only module that reads
@@ -41,6 +47,7 @@ export class PeopleServiceError extends Error {
       | "not_found"
       | "last_people_manager"
       | "reports_need_manager"
+      | "busy"
       | "account_pending",
     message: string,
   ) {
@@ -202,6 +209,16 @@ const has = (changes: ParsedChanges, field: keyof ParsedChanges) => Object.hasOw
 type Actor = { personId: ObjectId; authUserId: string; role: "hr" };
 
 /**
+ * Whether the account holds people.manage. Grants live in their own collection, which only the
+ * command-line provisioner writes; an empty or absent list is no grant. Read in the caller's
+ * transaction, so it is part of the same snapshot as the membership it is checked with.
+ */
+async function holdsPeopleManage(tx: Tx, userId: unknown): Promise<boolean> {
+  const permission = await tx.permissions.findOne({ _id: userId });
+  return Array.isArray(permission?.grants) && permission.grants.includes("people.manage");
+}
+
+/**
  * Loads the acting user's own records in the transaction and refuses anyone who may not manage
  * people: no active HR membership with people.manage, or no current person record.
  */
@@ -211,8 +228,7 @@ async function loadActor(tx: Tx, user: ActingUser): Promise<Actor> {
   const allowed =
     membership?.status === "active" &&
     membership.role === "hr" &&
-    Array.isArray(membership.permissions) &&
-    membership.permissions.includes("people.manage");
+    (await holdsPeopleManage(tx, authUserId));
   if (!membership || !allowed) {
     return fail("not_authorized", "Only active HR members who manage people may do this.");
   }
@@ -327,20 +343,13 @@ export type PeopleService = {
     changes: PersonChanges,
     options?: { requestId?: string } & LeaveOptions,
   ): Promise<{ version: number }>;
-  /** Changes a membership's role. Moving away from hr removes its permissions. */
+  /** Changes a membership's role. A people.manage grant counts only while the role is hr. */
   setRole(
     user: ActingUser,
     userId: string,
     expectedVersion: number,
     role: Role,
     options?: LeaveOptions,
-  ): Promise<{ version: number }>;
-  /** Removes people.manage. Granting it is not possible here: only the command line grants it. */
-  revokePermission(
-    user: ActingUser,
-    userId: string,
-    expectedVersion: number,
-    permission: "people.manage",
   ): Promise<{ version: number }>;
   /** Invites a person who has no account yet: the Supabase invitation, then the membership. */
   invite(user: ActingUser, personId: string, role: Role): Promise<{ userId: string }>;
@@ -367,7 +376,7 @@ export type PeopleService = {
 export type Role = "employee" | "manager" | "hr";
 const roles: readonly string[] = ["employee", "manager", "hr"];
 
-type MembershipState = { role: Role; status: "active" | "disabled"; permissions: string[] };
+type MembershipState = { role: Role; status: "active" | "disabled" };
 
 function accountId(value: unknown): string {
   if (typeof value !== "string" || !userIdPattern.test(value)) {
@@ -382,11 +391,9 @@ function checkVersion(expectedVersion: number): void {
   }
 }
 
-const managesPeople = (membership: Partial<MembershipState> | null) =>
-  membership?.role === "hr" &&
-  membership.status === "active" &&
-  Array.isArray(membership.permissions) &&
-  membership.permissions.includes("people.manage");
+/** A grant counts only while the membership is an active hr one. */
+const managesPeople = (membership: Partial<MembershipState> | null, granted: boolean) =>
+  granted && membership?.role === "hr" && membership.status === "active";
 
 /** Refuses to re-activate a membership whose person has left or been anonymised. */
 async function assertCurrentPerson(tx: Tx, personId: unknown): Promise<void> {
@@ -437,31 +444,23 @@ async function changeMembership(
   const next: MembershipState = {
     role: change.role ?? membership.role,
     status: change.status ?? membership.status,
-    permissions: change.permissions ?? membership.permissions,
   };
-  if (next.role !== "hr") next.permissions = [];
-  const unchanged =
-    next.role === membership.role &&
-    next.status === membership.status &&
-    next.permissions.join() === membership.permissions.join();
+  const unchanged = next.role === membership.role && next.status === membership.status;
   if (unchanged) return { version: membership.version, unchanged: true };
 
   if (next.status === "active" && membership.status !== "active") {
     await assertCurrentPerson(tx, (membership as { personId?: unknown }).personId);
   }
 
+  const granted = await holdsPeopleManage(tx, userId);
   await hooks.beforeGuard?.();
-  if (managesPeople(membership) || managesPeople(next)) {
+  if (managesPeople(membership, granted) || managesPeople(next, granted)) {
     await touchOnce(tx, ["activePeopleManagers"]);
   }
-  if (managesPeople(membership) && !managesPeople(next)) {
-    const others = await tx.memberships.countDocuments({
-      _id: { $ne: userId },
-      role: "hr",
-      status: "active",
-      permissions: "people.manage",
-    });
-    if (others < 1) fail("last_people_manager", "The last member who manages people must stay.");
+  if (managesPeople(membership, granted) && !managesPeople(next, granted)) {
+    if ((await countOtherPeopleManagers(tx, userId)) < 1) {
+      fail("last_people_manager", "The last member who manages people must stay.");
+    }
   }
   await hooks.afterGuard?.();
 
@@ -488,7 +487,18 @@ async function changeMembership(
   return { version: expectedVersion + 1, unchanged: false };
 }
 
-const pick = ({ role, status, permissions }: MembershipState) => ({ role, status, permissions });
+const pick = ({ role, status }: MembershipState) => ({ role, status });
+
+/** Active hr members other than `userId` who hold people.manage. */
+async function countOtherPeopleManagers(tx: Tx, userId: string): Promise<number> {
+  const holders = await tx.permissions.findMany(
+    { grants: "people.manage" },
+    { limit: maxFindManyLimit, projection: { _id: 1 } },
+  );
+  const others = holders.map((holder) => holder._id).filter((id) => id !== userId);
+  if (others.length === 0) return 0;
+  return tx.memberships.countDocuments({ _id: { $in: others }, role: "hr", status: "active" });
+}
 
 function membershipEvent(
   requestId: string,
@@ -526,7 +536,13 @@ function assertPeopleAdminClient(client: MongoClient, database: string): void {
   }
 }
 
-type ServiceDependencies = { client: MongoClient; database: string; auth?: AuthAdmin };
+type ServiceDependencies = {
+  client: MongoClient;
+  database: string;
+  auth?: AuthAdmin;
+  /** How long one change may take, retries included; past it the caller gets "busy". */
+  transactionTimeLimitMs?: number;
+};
 
 /** The people service over the given people admin connection. */
 export function createPeopleService(dependencies: ServiceDependencies): PeopleService {
@@ -548,7 +564,7 @@ export function createPeopleServiceWithTestHooks(
 }
 
 function buildPeopleService(
-  { client, database, auth = supabaseAuthAdmin() }: ServiceDependencies,
+  { client, database, auth = supabaseAuthAdmin(), transactionTimeLimitMs }: ServiceDependencies,
   testHooks: ConcurrencyTestHooks,
 ): PeopleService {
   assertPeopleAdminClient(client, database);
@@ -562,14 +578,23 @@ function buildPeopleService(
    */
   async function transact<T>(work: (tx: Tx) => Promise<T>, write = true): Promise<T> {
     try {
-      return await inTransaction(client, database, async (tx) => {
-        const result = await work(tx);
-        if (write) await touchOnce(tx, ["activePeopleManagers"]);
-        return result;
-      });
+      return await inTransaction(
+        client,
+        database,
+        async (tx) => {
+          const result = await work(tx);
+          if (write) await touchOnce(tx, ["activePeopleManagers"]);
+          return result;
+        },
+        transactionTimeLimitMs === undefined ? {} : { timeLimitMs: transactionTimeLimitMs },
+      );
     } catch (error) {
       if (isServerError(error, errorCodes.documentValidationFailure)) {
         fail("invalid_input", "The change does not match the record's rules.");
+      }
+      // Too much contention to finish in time: nothing was written, and trying again may work.
+      if (error instanceof TransactionTimeLimit) {
+        fail("busy", "The organisation is busy with other changes; try again shortly.");
       }
       throw error;
     }
@@ -691,27 +716,6 @@ function buildPeopleService(
       });
     },
 
-    async revokePermission(user, userIdInput, expectedVersion, permission) {
-      const userId = accountId(userIdInput);
-      checkVersion(expectedVersion);
-      if (permission !== "people.manage") fail("invalid_input", "Unknown permission.");
-      return transact(async (tx) => {
-        const actor = await loadActor(tx, user);
-        const result = await changeMembership(
-          tx,
-          actor,
-          userId,
-          expectedVersion,
-          { permissions: [] },
-          "membership.permissions",
-          randomUUID(),
-        );
-        if (result.unchanged)
-          fail("invalid_input", "The membership does not hold this permission.");
-        return { version: result.version };
-      });
-    },
-
     async invite(user, personIdInput, role) {
       const personId = toObjectId(personIdInput, "personId");
       if (!roles.includes(role)) fail("invalid_input", "Unknown role.");
@@ -743,7 +747,7 @@ function buildPeopleService(
         return await transact(async (tx) => {
           const actor = await loadActor(tx, user);
           const now = new Date();
-          const membership = { role, status: "active" as const, permissions: [] as string[] };
+          const membership = { role, status: "active" as const };
           await tx.memberships.insertOne({
             _id: userId,
             personId,

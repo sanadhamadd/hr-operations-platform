@@ -80,12 +80,17 @@ export type Handle = {
 };
 
 /** What a transaction's callback receives, and all it receives. */
+/** A read-only view of a collection the transaction may consult but never write. */
+export type ReadHandle = Pick<Handle, "findOne" | "findMany" | "countDocuments">;
+
 export type Tx = {
   people: Handle;
   memberships: Handle;
   auditEvents: Handle;
   departments: Handle;
   locations: Handle;
+  /** Who holds people.manage. Only the command-line provisioner writes it, so it is read-only here. */
+  permissions: ReadHandle;
   /**
    * Advances each guard's version. Every transaction that could break an organisation-wide
    * invariant must touch its guard: two such transactions then write the same document, so the
@@ -146,6 +151,14 @@ function bind(
   } satisfies Handle);
 }
 
+function readOnly(handle: Handle): ReadHandle {
+  return Object.freeze({
+    findOne: handle.findOne,
+    findMany: handle.findMany,
+    countDocuments: handle.countDocuments,
+  });
+}
+
 /** Builds the transaction context for one attempt. Exported for the shape tests only. */
 export function transactionContext(
   db: Db,
@@ -162,6 +175,9 @@ export function transactionContext(
     auditEvents: bind(db.collection<StoredDocument>(collections.auditEvents), session, assertOpen),
     departments: bind(db.collection<StoredDocument>(collections.departments), session, assertOpen),
     locations: bind(db.collection<StoredDocument>(collections.locations), session, assertOpen),
+    permissions: readOnly(
+      bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),
+    ),
     async touchGuards(names: readonly OrgGuardId[]) {
       for (const name of names) {
         assertOpen();
