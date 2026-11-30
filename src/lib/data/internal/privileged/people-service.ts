@@ -15,12 +15,31 @@ import { supabaseAuthAdmin, type AuthAdmin } from "@/lib/auth/admin";
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import {
-  inTransaction,
-  maxFindManyLimit,
-  TransactionTimeLimit,
-  type OrgGuardId,
-  type Tx,
-} from "./transaction";
+  assertCurrentPerson,
+  assertHoldsNoGrant,
+  assertValidManager,
+  checkReportingLine,
+  checkReturn,
+  countOtherPeopleManagers,
+  currentPeople,
+  fail,
+  holdsPeopleManage,
+  leaveManagement,
+  managesPeople,
+  PeopleServiceError,
+  reassignReports,
+  roles,
+  sameId,
+  toObjectId,
+  touchOnce,
+  userIdPattern,
+  type Actor,
+  type MembershipState,
+  type Role,
+} from "./rules";
+import { inTransaction, TransactionTimeLimit, type Tx } from "./transaction";
+
+export { PeopleServiceError, type Role };
 
 /*
  * The privileged writer of people records, and the only module that reads
@@ -35,43 +54,6 @@ declare const actingUserBrand: unique symbol;
  * verified, so an operation's actor can never come from request input.
  */
 export type ActingUser = { readonly authUserId: string; readonly [actingUserBrand]: true };
-
-export class PeopleServiceError extends Error {
-  constructor(
-    readonly code:
-      | "not_authorized"
-      | "self_change"
-      | "invalid_reference"
-      | "invalid_input"
-      | "conflict"
-      | "not_found"
-      | "last_people_manager"
-      | "reports_need_manager"
-      | "busy"
-      | "revoke_first"
-      | "account_pending",
-    message: string,
-  ) {
-    super(message);
-    this.name = "PeopleServiceError";
-  }
-}
-
-const fail = (code: PeopleServiceError["code"], message: string): never => {
-  throw new PeopleServiceError(code, message);
-};
-
-// Ids arrive as plain strings of one exact shape and are converted here. Anything else, such as a
-// query operator object, is refused before it can reach a filter and select the wrong document.
-const objectIdPattern = /^[0-9a-f]{24}$/;
-const userIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-function toObjectId(value: unknown, what: string): ObjectId {
-  if (typeof value !== "string" || !objectIdPattern.test(value)) {
-    return fail("invalid_input", `${what} must be a 24-character lowercase hexadecimal id.`);
-  }
-  return new ObjectId(value);
-}
 
 function assertUserId(value: unknown): string {
   if (typeof value !== "string" || !userIdPattern.test(value)) {
@@ -207,18 +189,6 @@ function parseChanges(input: unknown): ParsedChanges {
 
 const has = (changes: ParsedChanges, field: keyof ParsedChanges) => Object.hasOwn(changes, field);
 
-type Actor = { personId: ObjectId; authUserId: string; role: "hr" };
-
-/**
- * Whether the account holds people.manage. Grants live in their own collection, which only the
- * command-line provisioner writes; an empty or absent list is no grant. Read in the caller's
- * transaction, so it is part of the same snapshot as the membership it is checked with.
- */
-async function holdsPeopleManage(tx: Tx, userId: unknown): Promise<boolean> {
-  const permission = await tx.permissions.findOne({ _id: userId });
-  return Array.isArray(permission?.grants) && permission.grants.includes("people.manage");
-}
-
 /**
  * Loads the acting user's own records in the transaction and refuses anyone who may not manage
  * people: no active HR membership with people.manage, or no current person record.
@@ -238,90 +208,6 @@ async function loadActor(tx: Tx, user: ActingUser): Promise<Actor> {
     return fail("not_authorized", "The acting user has no current person record.");
   }
   return { personId: person._id, authUserId, role: "hr" };
-}
-
-function sameId(a: unknown, b: unknown): boolean {
-  return a != null && b != null && String(a) === String(b);
-}
-
-const touchedGuards = new WeakMap<Tx, Set<OrgGuardId>>();
-
-/** Touches each guard at most once per transaction attempt, so one change counts once. */
-async function touchOnce(tx: Tx, names: OrgGuardId[]): Promise<void> {
-  const touched = touchedGuards.get(tx) ?? new Set<OrgGuardId>();
-  touchedGuards.set(tx, touched);
-  const fresh = names.filter((name) => !touched.has(name));
-  for (const name of fresh) touched.add(name);
-  if (fresh.length > 0) await tx.touchGuards(fresh);
-}
-
-/** The deepest reporting chain the cycle check follows before refusing the change. */
-const maxReportingDepth = 256;
-
-const currentPeople = { employmentStatus: { $ne: "terminated" }, anonymisedAt: { $exists: false } };
-
-/** Counts current people without a manager, other than `excludeId`. */
-const countRoots = (tx: Tx, excludeId: unknown) =>
-  tx.people.countDocuments({ _id: { $ne: excludeId }, managerId: null, ...currentPeople });
-
-/**
- * Checks a change of `person`'s manager: no reporting cycle, and exactly one root (a current
- * person without a manager) in the organisation. Callers touch reportingLines in the same
- * transaction, so two concurrent changes cannot both pass on stale reads.
- */
-async function checkReportingLine(
-  tx: Tx,
-  person: Record<string, unknown>,
-  managerId: ObjectId | null,
-): Promise<void> {
-  const isCurrent = person.employmentStatus !== "terminated" && !person.anonymisedAt;
-  if (managerId === null) {
-    if (person.managerId != null && isCurrent && (await countRoots(tx, person._id)) > 0) {
-      fail("invalid_reference", "Only one person may have no manager, and one already has none.");
-    }
-    return;
-  }
-
-  let cursor: unknown = managerId;
-  for (let step = 0; cursor != null; step += 1) {
-    if (step >= maxReportingDepth) fail("invalid_reference", "The reporting chain is too deep.");
-    if (sameId(cursor, person._id)) {
-      fail("invalid_reference", "This would create a reporting cycle.");
-    }
-    const above = await tx.people.findOne({ _id: cursor }, { projection: { managerId: 1 } });
-    cursor = above?.managerId ?? null;
-  }
-
-  if (person.managerId == null && isCurrent && (await countRoots(tx, person._id)) === 0) {
-    fail("invalid_reference", "The organisation's only root changes through transferRoot.");
-  }
-}
-
-/**
- * Checks a terminated person becoming current again: the organisation's rules apply to them as
- * if they were placed anew. Without a manager they would be a second root; with one, the manager
- * must be valid and the chain above must not lead back to them.
- */
-async function checkReturn(
-  tx: Tx,
-  person: Record<string, unknown>,
-  managerId: ObjectId | null,
-): Promise<void> {
-  if (managerId === null) {
-    if ((await countRoots(tx, person._id)) > 0) {
-      fail("invalid_reference", "A returning person needs a manager: the organisation has a root.");
-    }
-    return;
-  }
-  await assertValidManager(tx, managerId);
-  let cursor: unknown = managerId;
-  for (let step = 0; cursor != null; step += 1) {
-    if (step >= maxReportingDepth) fail("invalid_reference", "The reporting chain is too deep.");
-    if (sameId(cursor, person._id))
-      fail("invalid_reference", "This would create a reporting cycle.");
-    cursor = (await tx.people.findOne({ _id: cursor }, { projection: { managerId: 1 } }))
-      ?.managerId;
-  }
 }
 
 /**
@@ -374,11 +260,6 @@ export type PeopleService = {
   ): Promise<void>;
 };
 
-export type Role = "employee" | "manager" | "hr";
-const roles: readonly string[] = ["employee", "manager", "hr"];
-
-type MembershipState = { role: Role; status: "active" | "disabled" };
-
 function accountId(value: unknown): string {
   if (typeof value !== "string" || !userIdPattern.test(value)) {
     return fail("invalid_input", "The account id must be a lowercase UUID.");
@@ -389,18 +270,6 @@ function accountId(value: unknown): string {
 function checkVersion(expectedVersion: number): void {
   if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
     fail("invalid_input", "expectedVersion must be a positive integer.");
-  }
-}
-
-/** A grant counts only while the membership is an active hr one. */
-const managesPeople = (membership: Partial<MembershipState> | null, granted: boolean) =>
-  granted && membership?.role === "hr" && membership.status === "active";
-
-/** Refuses to re-activate a membership whose person has left or been anonymised. */
-async function assertCurrentPerson(tx: Tx, personId: unknown): Promise<void> {
-  const person = await tx.people.findOne({ _id: personId });
-  if (!person || person.employmentStatus === "terminated" || person.anonymisedAt) {
-    fail("invalid_input", "A membership can be active only for a current person.");
   }
 }
 
@@ -499,43 +368,6 @@ async function changeMembership(
 }
 
 const pick = ({ role, status }: MembershipState) => ({ role, status });
-
-/**
- * Terminating someone ends their ability to act. If they are the last person who can manage
- * people, that is refused, and the guard is touched so a concurrent change cannot slip past.
- */
-async function assertNotLastPeopleManager(tx: Tx, personId: unknown): Promise<void> {
-  const membership = await tx.memberships.findOne({ personId });
-  if (!membership || membership.role !== "hr" || membership.status !== "active") return;
-  if (!(await holdsPeopleManage(tx, membership._id))) return;
-  await touchOnce(tx, ["activePeopleManagers"]);
-  if ((await countOtherPeopleManagers(tx, String(membership._id))) < 1) {
-    fail("last_people_manager", "The last member who manages people must stay.");
-  }
-}
-
-/**
- * People who can still manage people, other than `userId`: grant holders with an active hr
- * membership whose person is current. A holder who has left or been anonymised cannot sign in,
- * so they do not count (Hunter T6a2 M2). All three reads share the transaction's snapshot.
- */
-async function countOtherPeopleManagers(tx: Tx, userId: string): Promise<number> {
-  const holders = await tx.permissions.findMany(
-    { grants: "people.manage" },
-    { limit: maxFindManyLimit, projection: { _id: 1 } },
-  );
-  const others = holders.map((holder) => holder._id).filter((id) => id !== userId);
-  if (others.length === 0) return 0;
-  const memberships = await tx.memberships.findMany(
-    { _id: { $in: others }, role: "hr", status: "active" },
-    { limit: maxFindManyLimit, projection: { personId: 1 } },
-  );
-  if (memberships.length === 0) return 0;
-  return tx.people.countDocuments({
-    _id: { $in: memberships.map((membership) => membership.personId) },
-    ...currentPeople,
-  });
-}
 
 function membershipEvent(
   requestId: string,
@@ -685,6 +517,7 @@ function buildPeopleService(
           has(changes, "managerId") && !sameId(changes.managerId, person.managerId);
         const leaving = person.employmentStatus !== "terminated" && status === "terminated";
         const returning = person.employmentStatus === "terminated" && status !== "terminated";
+        if (leaving || returning) await assertHoldsNoGrant(tx, person._id);
         if (returning) {
           const managerId = has(changes, "managerId") ? changes.managerId : person.managerId;
           await checkReturn(tx, person, (managerId as ObjectId | null | undefined) ?? null);
@@ -697,7 +530,6 @@ function buildPeopleService(
           await testHooks.afterGuard?.();
         }
         if (leaving) {
-          await assertNotLastPeopleManager(tx, person._id);
           await reassignReports(tx, actor, person, options.reassignTo, requestId, true);
         }
 
@@ -956,133 +788,6 @@ function buildPeopleService(
       });
     },
   };
-}
-
-/**
- * When a membership stops being able to manage (disabled, or demoted to employee), its person's
- * reports need a new manager. Self-changes are refused later by changeMembership.
- */
-async function leaveManagement(
-  tx: Tx,
-  actor: Actor,
-  membership: Record<string, unknown> | null,
-  reassignTo: string | undefined,
-  requestId: string,
-): Promise<void> {
-  if (membership?.status !== "active" || !["manager", "hr"].includes(String(membership.role))) {
-    return;
-  }
-  const person = await tx.people.findOne({ _id: membership.personId });
-  if (!person) return;
-  await touchOnce(tx, ["reportingLines"]);
-  await reassignReports(tx, actor, person, reassignTo, requestId, false);
-}
-
-/**
- * Moves `leaver`'s current direct reports to `reassignToInput` in the caller's transaction, with
- * one audit event each. Without a target the change is refused while there are reports. When
- * the organisation's root leaves the organisation (`leavesOrganisation`), the target also becomes
- * the root, so there is always exactly one; the root cannot leave without a target at all.
- */
-async function reassignReports(
-  tx: Tx,
-  actor: Actor,
-  leaver: Record<string, unknown>,
-  reassignToInput: string | undefined,
-  requestId: string,
-  leavesOrganisation: boolean,
-): Promise<void> {
-  const reports = await tx.people.findMany(
-    { managerId: leaver._id, ...currentPeople },
-    { limit: maxFindManyLimit, projection: { _id: 1, version: 1 } },
-  );
-  // Only the organisation's single root needs a successor; with another current root present
-  // (inconsistent data), leaving does not change who leads.
-  const isRoot =
-    leavesOrganisation && leaver.managerId == null && (await countRoots(tx, leaver._id)) === 0;
-  if (reports.length === 0 && !isRoot) return;
-  if (reassignToInput === undefined) {
-    fail(
-      "reports_need_manager",
-      isRoot
-        ? "The organisation's root can leave only by handing the root to someone else."
-        : "Someone with direct reports needs a new manager for them first.",
-    );
-  }
-
-  const target = toObjectId(reassignToInput, "reassignTo");
-  if (sameId(target, leaver._id)) fail("invalid_reference", "Reports cannot move to the leaver.");
-  await assertValidManager(tx, target);
-
-  // A direct report may take the leaver's place: it moves up to the leaver's manager (or becomes
-  // the root when the root leaves) and keeps its own reports, and the other reports move under
-  // it. Anyone deeper below the leaver is refused, since that would close a reporting cycle.
-  const promoted = reports.find((report) => sameId(report._id, target));
-  if (promoted && leaver.managerId == null && !isRoot) {
-    fail(
-      "invalid_reference",
-      "Transfer the root first; a report cannot replace a root that stays.",
-    );
-  }
-  if (!promoted) {
-    const moving = new Set(reports.map((report) => String(report._id)));
-    for (let cursor: unknown = target, step = 0; cursor != null; step += 1) {
-      if (step >= maxReportingDepth) fail("invalid_reference", "The reporting chain is too deep.");
-      if (moving.has(String(cursor)) || sameId(cursor, leaver._id)) {
-        fail("invalid_reference", "Reports cannot move to someone below the leaver.");
-      }
-      cursor = (await tx.people.findOne({ _id: cursor }, { projection: { managerId: 1 } }))
-        ?.managerId;
-    }
-  }
-
-  await touchOnce(tx, ["reportingLines"]);
-  const now = new Date();
-  const moves: [unknown, unknown, ObjectId | null][] = reports
-    .filter((report) => report !== promoted)
-    .map((report) => [report._id, report.version, target]);
-  if (promoted) {
-    moves.push([target, promoted.version, (leaver.managerId as ObjectId | null) ?? null]);
-  } else if (isRoot) {
-    const newRoot = await tx.people.findOne({ _id: target });
-    moves.push([target, newRoot!.version, null]);
-  }
-  for (const [personId, version, managerId] of moves) {
-    const before = await tx.people.findOne({ _id: personId }, { projection: { managerId: 1 } });
-    const updated = await tx.people.updateOne(
-      { _id: personId, version },
-      { $set: { managerId, updatedAt: now }, $inc: { version: 1 } },
-    );
-    if (updated.matchedCount === 0) {
-      fail("conflict", "A report was changed by someone else; reload and try again.");
-    }
-    await tx.auditEvents.insertOne({
-      at: now,
-      actor: {
-        kind: "person",
-        personId: actor.personId,
-        authUserId: actor.authUserId,
-        role: actor.role,
-      },
-      action: "person.update",
-      target: { type: "person", id: personId },
-      before: { version, managerId: before?.managerId ?? null },
-      after: { version: Number(version) + 1, managerId, changed: ["managerId"] },
-      requestId,
-    });
-  }
-}
-
-/** A manager is a current person whose membership is active with role manager or hr. */
-async function assertValidManager(tx: Tx, managerId: unknown): Promise<void> {
-  const manager = await tx.people.findOne({ _id: managerId });
-  if (!manager || manager.employmentStatus === "terminated" || manager.anonymisedAt) {
-    fail("invalid_reference", "The manager must be a current person.");
-  }
-  const membership = await tx.memberships.findOne({ personId: managerId });
-  if (membership?.status !== "active" || !["manager", "hr"].includes(membership.role)) {
-    fail("invalid_reference", "The manager must have an active manager or HR membership.");
-  }
 }
 
 async function checkReferences(tx: Tx, personId: ObjectId, changes: ParsedChanges): Promise<void> {

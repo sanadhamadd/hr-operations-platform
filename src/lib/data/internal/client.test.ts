@@ -33,6 +33,16 @@ describe("getDatabase (Hunter T5a L2)", () => {
     expect(otherServer.client).not.toBe(first.client);
   });
 
+  it("refuses to start with the provisioner's connection string present (Hunter T6a3 L1)", () => {
+    const env = {
+      ...settings(27105, "cache_e"),
+      MONGODB_PROVISIONER_URL: "mongodb://hr-provisioner:secret@127.0.0.1:27105/",
+    };
+    expect(() => getDatabase(env)).toThrow(/MONGODB_PROVISIONER_URL must not be/);
+    expect(() => getDatabase(env)).not.toThrow(/secret/);
+    expect(() => getDatabase({ ...env, MONGODB_PROVISIONER_URL: "" })).not.toThrow();
+  });
+
   it("gives up on an unreachable server after about two seconds", () => {
     expect(getDatabase(settings(27104, "cache_d")).client.options.serverSelectionTimeoutMS).toBe(
       2_000,

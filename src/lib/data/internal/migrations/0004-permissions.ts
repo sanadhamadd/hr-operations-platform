@@ -67,8 +67,8 @@ export const permissionsCollectionMigration: Migration = {
       throw new MigrationError(
         "Some memberships still hold people.manage, so the memberships validator was left " +
           "unchanged and no grant was lost. Run `npm run auth:provision -- move-permissions` " +
-          "first (it arrives with T6a2 part 2), then data:setup again. The permissions " +
-          "collection may already exist; that is harmless.",
+          "first, then data:setup again. The permissions collection already exists, so " +
+          "the move has somewhere to write.",
         { cause: error },
       );
     }

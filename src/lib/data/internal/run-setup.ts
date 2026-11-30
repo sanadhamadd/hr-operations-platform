@@ -9,16 +9,18 @@
  * `npm run data:setup`: prepares a MongoDB database for the application. It creates or updates
  * the custom roles and their users and applies the migrations, and is safe to run again.
  *
- * The three users' passwords live in .env.data beside the root password: generated on the first
+ * The four users' passwords live in .env.data beside the root password: generated on the first
  * run, never in .env or .env.local, which Next.js loads into the application. Only the two
- * connection strings the application needs are written to .env.local. Nothing secret is printed.
+ * connection strings the application needs are written to .env.local. The provisioner's connection
+ * string goes into .env.data with the passwords, since only the command line uses it (Hunter T6a2
+ * L4). Nothing secret is printed.
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { resolveExtensionlessImports } from "./provisioner/loader.ts";
 import { rootUrlFrom } from "./seed/root-url.ts";
 import { isLocalUrl } from "./seed/seed.ts";
 
@@ -26,6 +28,7 @@ export const passwordKeys = {
   appPassword: "MONGODB_APP_PASSWORD",
   peopleAdminPassword: "MONGODB_PEOPLE_ADMIN_PASSWORD",
   adminPassword: "MONGODB_ADMIN_PASSWORD",
+  provisionerPassword: "MONGODB_PROVISIONER_PASSWORD",
 } as const;
 
 type Passwords = Record<keyof typeof passwordKeys, string>;
@@ -69,24 +72,38 @@ export function assertSetupTarget(
   }
 }
 
+const localUrl = (database: string, port: string, user: string, password: string) =>
+  `mongodb://${user}:${encodeURIComponent(password)}@127.0.0.1:${port}/?directConnection=true&authSource=${database}`;
+
 /** The application's two connection strings for the given passwords. */
 export function appConnection(database: string, passwords: Passwords, port: string) {
-  const url = (user: string, password: string) =>
-    `mongodb://${user}:${encodeURIComponent(password)}@127.0.0.1:${port}/?directConnection=true&authSource=${database}`;
   return {
-    appUrl: url("hr-app", passwords.appPassword),
-    peopleAdminUrl: url("hr-people-admin", passwords.peopleAdminPassword),
+    appUrl: localUrl(database, port, "hr-app", passwords.appPassword),
+    peopleAdminUrl: localUrl(database, port, "hr-people-admin", passwords.peopleAdminPassword),
     database,
   };
 }
 
+/** The command-line provisioner's connection string, which never goes to the application. */
+export function provisionerConnection(database: string, passwords: Passwords, port: string) {
+  return localUrl(database, port, "hr-provisioner", passwords.provisionerPassword);
+}
+
 /** Sets MONGODB_URL and MONGODB_PEOPLE_ADMIN_URL in an env file, keeping every other line. */
 export function writeAppUrls(file: string, connection: ReturnType<typeof appConnection>): void {
-  const lines = {
+  setLines(file, {
     MONGODB_URL: connection.appUrl,
     MONGODB_PEOPLE_ADMIN_URL: connection.peopleAdminUrl,
     MONGODB_DATABASE: connection.database,
-  };
+  });
+}
+
+/** Sets MONGODB_PROVISIONER_URL in .env.data, which Next.js never loads, keeping every other line. */
+export function writeProvisionerUrl(file: string, url: string): void {
+  setLines(file, { MONGODB_PROVISIONER_URL: url });
+}
+
+function setLines(file: string, lines: Record<string, string>): void {
   let text = existsSync(file) ? readFileSync(file, "utf8") : "";
   for (const [key, value] of Object.entries(lines)) {
     const line = `${key}=${value}`;
@@ -96,28 +113,6 @@ export function writeAppUrls(file: string, connection: ReturnType<typeof appConn
       : `${text}${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`;
   }
   writeFileSync(file, text, { mode: 0o600 });
-}
-
-/**
- * The setup modules import each other without file extensions, as the bundler resolves them.
- * Plain Node does not, so for the command line a relative import that does not resolve is retried
- * as .ts, then as a folder's index.ts.
- */
-function resolveExtensionlessImports(): void {
-  registerHooks({
-    resolve(specifier, context, nextResolve) {
-      try {
-        return nextResolve(specifier, context);
-      } catch (error) {
-        if (!specifier.startsWith(".") || /\.[cm]?[jt]s$/.test(specifier)) throw error;
-        try {
-          return nextResolve(`${specifier}.ts`, context);
-        } catch {
-          return nextResolve(`${specifier}/index.ts`, context);
-        }
-      }
-    },
-  });
 }
 
 const isEntryPoint =
@@ -137,18 +132,28 @@ if (isEntryPoint) {
 
     // Test suites get throwaway passwords; a developer's live in .env.data.
     const passwords = generateInto
-      ? { appPassword: secret(), peopleAdminPassword: secret(), adminPassword: secret() }
+      ? {
+          appPassword: secret(),
+          peopleAdminPassword: secret(),
+          adminPassword: secret(),
+          provisionerPassword: secret(),
+        }
       : passwordsIn(join(process.cwd(), ".env.data"));
 
     resolveExtensionlessImports();
     const { setUpDatabase } = await import("./setup.ts");
     const { applied } = await setUpDatabase({ rootUrl, database, ...passwords });
-    const connection = appConnection(database, passwords, env.HR_DATA_PORT || "27018");
+    const port = env.HR_DATA_PORT || "27018";
+    const connection = appConnection(database, passwords, port);
 
+    // A test suite's settings file holds the application's settings only; the provisioner's
+    // connection string goes to .env.data alone.
     if (generateInto) {
       writeFileSync(generateInto, JSON.stringify(connection), { mode: 0o600 });
     } else {
       writeAppUrls(join(process.cwd(), ".env.local"), connection);
+      const provisionerUrl = provisionerConnection(database, passwords, port);
+      writeProvisionerUrl(join(process.cwd(), ".env.data"), provisionerUrl);
     }
     console.log(
       `Set up ${database}: roles and users up to date, ` +

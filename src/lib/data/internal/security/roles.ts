@@ -73,7 +73,8 @@ export const peopleAdminRole: RoleSpec = {
  * The command-line provisioner: the only writer of permissions, so only the command line grants
  * people.manage. It also creates people and memberships for new accounts, audits every change and
  * touches the organisation guards. Like the people admin, it removes nothing: a revoke empties a
- * grant list, and guards are only ever updated.
+ * grant list, and guards are only ever updated. It may list collection options (never data), so
+ * it can refuse to write before the migration that creates permissions with its validator.
  */
 export const provisionerRole: RoleSpec = {
   name: "hrProvisioner",
@@ -85,6 +86,7 @@ export const provisionerRole: RoleSpec = {
     { collection: collections.departments, actions: ["find"] },
     { collection: collections.locations, actions: ["find"] },
     { collection: collections.orgGuards, actions: ["find", "update"] },
+    { collection: null, actions: ["listCollections"] },
   ],
 };
 

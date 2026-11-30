@@ -11,7 +11,6 @@ import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import {
   actingUser,
-  createPeopleService,
   createPeopleServiceWithTestHooks,
   type ConcurrencyTestHooks,
   type PeopleService,
