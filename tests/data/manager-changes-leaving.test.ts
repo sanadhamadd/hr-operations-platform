@@ -18,7 +18,7 @@ import {
 } from "@/lib/data/internal/privileged/people-service";
 import { inTransaction } from "@/lib/data/internal/privileged/transaction";
 
-import { createTestDatabase, type TestDatabase } from "./support";
+import { createTestDatabase, insertMembership, type TestDatabase } from "./support";
 
 // The account operations module is server-only; outside Next.js the marker package would throw.
 vi.mock("server-only", () => ({}));
@@ -72,7 +72,7 @@ async function addMember(managerId: unknown, membership: Document = {}) {
   };
   await root.collection(collections.people).insertOne(person);
   const userId = uuid();
-  await root.collection<{ _id: string } & Document>(collections.memberships).insertOne({
+  await insertMembership(root, {
     _id: userId,
     personId: person._id,
     role: "manager",

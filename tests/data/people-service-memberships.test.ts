@@ -21,7 +21,7 @@ import {
 import { inTransaction } from "@/lib/data/internal/privileged/transaction";
 import { userNames } from "@/lib/data/internal/setup";
 
-import { createTestDatabase, type TestDatabase } from "./support";
+import { createTestDatabase, insertMembership, type TestDatabase } from "./support";
 
 // The account operations module is server-only; outside Next.js the marker package would throw.
 vi.mock("server-only", () => ({}));
@@ -100,7 +100,7 @@ async function addPerson(change: Document = {}): Promise<Document> {
 async function addMember(membership: Document = {}) {
   const person = await addPerson();
   const userId = uuid();
-  await root.collection<{ _id: string } & Document>(collections.memberships).insertOne({
+  await insertMembership(root, {
     _id: userId,
     personId: person._id,
     role: "hr",
@@ -118,12 +118,18 @@ const guardVersion = async () =>
   (await root
     .collection<{ _id: string; version: number }>(collections.orgGuards)
     .findOne({ _id: "activePeopleManagers" }))!.version;
-const activeManagers = () =>
-  root.collection(collections.memberships).countDocuments({
+/** Active hr members whose account holds people.manage in the permissions collection. */
+const activeManagers = async () => {
+  const holders = await root
+    .collection<{ _id: string }>(collections.permissions)
+    .find({ grants: "people.manage" })
+    .toArray();
+  return root.collection<{ _id: string }>(collections.memberships).countDocuments({
+    _id: { $in: holders.map((holder) => holder._id) },
     role: "hr",
     status: "active",
-    permissions: "people.manage",
   });
+};
 
 let hr: Awaited<ReturnType<typeof addMember>>;
 
@@ -142,7 +148,7 @@ describe("role changes", () => {
     await expect(service.setRole(hr.user, other.userId, 1, "manager")).resolves.toEqual({
       version: 2,
     });
-    expect(await membershipOf(other.userId)).toMatchObject({ role: "manager", permissions: [] });
+    expect(await membershipOf(other.userId)).toMatchObject({ role: "manager" });
 
     const events = await root
       .collection(collections.auditEvents)
@@ -151,15 +157,20 @@ describe("role changes", () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       actor: { authUserId: hr.userId },
-      before: { role: "hr", permissions: ["people.manage"], version: 1 },
-      after: { role: "manager", permissions: [], version: 2 },
+      before: { role: "hr", status: "active", version: 1 },
+      after: { role: "manager", status: "active", version: 2 },
     });
   });
 
   it("never grants people.manage: promoting to hr gives no permissions", async () => {
     const employee = await addMember({ role: "employee", permissions: [] });
     await service.setRole(hr.user, employee.userId, 1, "hr");
-    expect(await membershipOf(employee.userId)).toMatchObject({ role: "hr", permissions: [] });
+    expect(await membershipOf(employee.userId)).toMatchObject({ role: "hr" });
+    expect(
+      await root
+        .collection<{ _id: string }>(collections.permissions)
+        .findOne({ _id: employee.userId }),
+    ).toBeNull();
   });
 
   it("refuses an HR member changing their own membership", async () => {
@@ -201,16 +212,14 @@ describe("the members who manage people", () => {
   it("touch the guard when one stops managing people", async () => {
     const other = await addMember();
     const before = await guardVersion();
-    await service.revokePermission(hr.user, other.userId, 1, "people.manage");
+    await service.setRole(hr.user, other.userId, 1, "manager");
     expect(await guardVersion()).toBe(before + 1);
-    expect(await membershipOf(other.userId)).toMatchObject({ role: "hr", permissions: [] });
+    // The grant stays in the permissions collection, but counts only while the role is hr.
+    expect(await membershipOf(other.userId)).toMatchObject({ role: "manager" });
   });
 
-  it("refuses revoking a permission the member does not hold", async () => {
-    const employee = await addMember({ role: "employee", permissions: [] });
-    await expect(
-      service.revokePermission(hr.user, employee.userId, 1, "people.manage"),
-    ).rejects.toMatchObject({ code: "invalid_input" });
+  it("offer no way to revoke a grant, which only the command line may change", () => {
+    expect(Object.keys(service)).not.toContain("revokePermission");
   });
 });
 
@@ -302,21 +311,25 @@ describe("two members who manage people demoting each other at once", () => {
     const demote = (actorId: string, targetId: string, hooks: ConcurrencyTestHooks) =>
       inTransaction(peopleAdmin.client, db.name, async (tx) => {
         const actor = await tx.memberships.findOne({ _id: actorId });
-        if (actor?.role !== "hr" || !actor.permissions.includes("people.manage")) {
+        const grant = await tx.permissions.findOne({ _id: actorId });
+        if (actor?.role !== "hr" || !grant?.grants?.includes("people.manage")) {
           throw new Error("not authorized");
         }
         await hooks.beforeGuard?.();
+        const holders = await tx.permissions.findMany(
+          { grants: "people.manage" },
+          { limit: 100, projection: { _id: 1 } },
+        );
         const others = await tx.memberships.countDocuments({
-          _id: { $ne: targetId },
+          _id: { $in: holders.map((holder) => holder._id).filter((id) => id !== targetId) },
           role: "hr",
           status: "active",
-          permissions: "people.manage",
         });
         if (others < 1) throw new Error("last people manager");
         await hooks.afterGuard?.();
         await tx.memberships.updateOne(
           { _id: targetId },
-          { $set: { role: "employee", permissions: [] }, $inc: { version: 1 } },
+          { $set: { role: "employee" }, $inc: { version: 1 } },
         );
       });
 
@@ -355,8 +368,8 @@ describe("invitations", () => {
       personId: person._id,
       role: "employee",
       status: "active",
-      permissions: [],
     });
+    expect(await membershipOf(userId)).not.toHaveProperty("permissions");
     const linked = await root.collection(collections.people).findOne({ _id: person._id as never });
     expect(linked).toMatchObject({ authUserId: userId, version: 2 });
     expect(
@@ -492,7 +505,7 @@ describe("attempt 2 fixes", () => {
 
   it("refuses an invitation for a person who already has a membership but no account link", async () => {
     const person = await addPerson();
-    await root.collection<{ _id: string } & Document>(collections.memberships).insertOne({
+    await insertMembership(root, {
       _id: uuid(),
       personId: person._id,
       role: "employee",
@@ -550,5 +563,45 @@ describe("attempt 2 fixes", () => {
 
   it("names the same people admin user as the setup code (Hunter L6)", () => {
     expect(peopleAdminUser).toBe(userNames.peopleAdmin);
+  });
+});
+
+describe("grants in their own collection", () => {
+  it("count as no grant when the list is empty, as after a revoke", async () => {
+    const revoked = await addMember();
+    await root
+      .collection<{ _id: string } & Document>(collections.permissions)
+      .updateOne({ _id: revoked.userId }, { $set: { grants: [] } });
+    const other = await addMember({ role: "employee" });
+    await expect(service.setRole(revoked.user, other.userId, 1, "manager")).rejects.toMatchObject({
+      code: "not_authorized",
+    });
+  });
+
+  it("count only while the role is hr", async () => {
+    const demoted = await addMember({ role: "manager" }); // holds the grant, but is a manager
+    const other = await addMember({ role: "employee" });
+    await expect(service.setRole(demoted.user, other.userId, 1, "manager")).rejects.toMatchObject({
+      code: "not_authorized",
+    });
+  });
+});
+
+describe("a change that cannot finish in time (Hunter T6a1 L5)", () => {
+  it("reports busy, and writes nothing", async () => {
+    const other = await addMember({ role: "employee" });
+    const slow = createPeopleServiceWithTestHooks(
+      {
+        client: (await db.connect("peopleAdmin")).client,
+        database: db.name,
+        auth: fake.auth,
+        transactionTimeLimitMs: 150,
+      },
+      { beforeGuard: () => new Promise((resolve) => setTimeout(resolve, 400)) },
+    );
+    await expect(slow.setRole(hr.user, other.userId, 1, "manager")).rejects.toMatchObject({
+      code: "busy",
+    });
+    expect(await membershipOf(other.userId)).toMatchObject({ role: "employee", version: 1 });
   });
 });

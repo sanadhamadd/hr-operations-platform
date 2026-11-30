@@ -18,7 +18,7 @@ import {
 } from "@/lib/data/internal/privileged/people-service";
 import { inTransaction } from "@/lib/data/internal/privileged/transaction";
 
-import { createTestDatabase, type TestDatabase } from "./support";
+import { createTestDatabase, insertMembership, type TestDatabase } from "./support";
 
 // The account operations module is server-only; outside Next.js the marker package would throw.
 vi.mock("server-only", () => ({}));
@@ -85,7 +85,7 @@ async function addPerson(managerId: unknown = top?._id ?? null): Promise<Documen
 async function addMember(membership: Document = {}, managerId?: unknown) {
   const person = await addPerson(managerId);
   const userId = uuid();
-  await root.collection<{ _id: string } & Document>(collections.memberships).insertOne({
+  await insertMembership(root, {
     _id: userId,
     personId: person._id,
     role: "manager",
@@ -351,7 +351,8 @@ describe("the acting member's authority", () => {
 
     const change = x.updatePerson(hr.user, String(target.person._id), 1, { jobTitle: "Changed" });
     await xRead.wait();
-    await service.revokePermission(other.user, hr.userId, 1, "people.manage");
+    // Y demotes X, which ends X's management and touches the same guard as a revoke would.
+    await service.setRole(other.user, hr.userId, 1, "manager");
     yCommitted.open();
 
     await expect(change).rejects.toMatchObject({ code: "not_authorized" });
