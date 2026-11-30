@@ -107,3 +107,5 @@ revoke execute on function public.provision_membership(uuid, text, text)
 grant execute on function app_private.caller_id() to app_function_owner;
 grant execute on function public.current_membership() to authenticated;
 grant execute on function public.provision_membership(uuid, text, text) to service_role;
+
+-- Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
