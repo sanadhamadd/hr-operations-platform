@@ -97,6 +97,26 @@ describe("resolveCapabilities", () => {
     });
   });
 
+  it("reads the grant from the permissions collection, where an empty list is no grant", async () => {
+    const { authUserId } = await addMember(root, org, {
+      role: "hr",
+      permissions: ["people.manage"],
+    });
+    expect(
+      await root.collection(collections.memberships).findOne({ _id: authUserId as never }),
+    ).not.toHaveProperty("permissions");
+    expect((await resolveCapabilities(authUserId)).managesPeople).toBe(true);
+
+    // Revoked as the command line does it: the list is emptied, the document stays.
+    await root
+      .collection<{ _id: string } & Document>(collections.permissions)
+      .updateOne({ _id: authUserId }, { $set: { grants: [] } });
+    expect(await resolveCapabilities(authUserId)).toMatchObject({
+      managesPeople: false,
+      permissions: [],
+    });
+  });
+
   it("applies a role change on the next resolution", async () => {
     const { authUserId } = await addMember(root, org, {
       role: "hr",

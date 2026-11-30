@@ -24,6 +24,11 @@ export type ApplyOptions = {
   lockTtlMs?: number;
   /** How often the holder renews its lease while migrations run; shorter than lockTtlMs. */
   lockRenewMs?: number;
+  /**
+   * How long recording one migration may take, every retry and the commit included. Past it the
+   * run stops with the migration unrecorded (it reruns next time), instead of retrying for minutes.
+   */
+  recordTimeLimitMs?: number;
   /** How long to wait for another runner's lock before giving up. */
   lockTimeoutMs?: number;
   lockPollMs?: number;
@@ -94,7 +99,14 @@ async function runMigrations(
     timeoutMs: options.lockTimeoutMs ?? 60_000,
     pollMs: options.lockPollMs ?? 250,
   });
-  const lease = new Lease(db, owner, ttlMs, renewMs, hooks.beforeRenew);
+  const lease = new Lease(
+    db,
+    owner,
+    ttlMs,
+    renewMs,
+    options.recordTimeLimitMs ?? 10_000,
+    hooks.beforeRenew,
+  );
 
   try {
     const records = db.collection<MigrationRecord>(collections.schemaMigrations);
@@ -130,6 +142,9 @@ async function runMigrations(
     await releaseLock(db, owner).catch(() => {});
   }
 }
+
+/** The server's error code for an operation that ran past its maxTimeMS. */
+const maxTimeExpired = 50;
 
 const lostLock = (why: string) =>
   new MigrationError(`Lost the migration lock (${why}); no further migration runs.`);
@@ -167,6 +182,7 @@ class Lease {
     private readonly owner: string,
     private readonly ttlMs: number,
     private readonly renewMs: number,
+    private readonly recordTimeLimitMs: number,
     private readonly beforeRenew?: () => Promise<void>,
   ) {
     this.schedule();
@@ -204,20 +220,44 @@ class Lease {
   /** Records a migration only together with a renewal that proves the lease is still held. */
   async record(record: MigrationRecord): Promise<void> {
     const db = this.db;
-    await db.client.withSession((session) =>
-      session.withTransaction(async () => {
-        const { matchedCount } = await db
-          .collection(collections.schemaMigrationLocks)
-          .updateOne(heldBy(this.owner), leaseFor(this.owner, this.ttlMs), { session });
-        if (matchedCount === 0) {
-          this.lost ??= "it expired or another runner took it";
-          throw lostLock(this.lost);
-        }
-        await db.collection<MigrationRecord>(collections.schemaMigrations).insertOne(record, {
-          session,
-        });
-      }, recordTransaction),
-    );
+    const limitMs = this.recordTimeLimitMs;
+    const deadline = Date.now() + limitMs;
+    const timedOut = () =>
+      new MigrationError(
+        `Recording a migration did not finish within ${limitMs} ms; no further migration runs.`,
+      );
+    try {
+      await db.client.withSession((session) =>
+        session.withTransaction(
+          async () => {
+            // Checked on every retry, so contention cannot keep the record write retrying for minutes.
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) throw timedOut();
+            const { matchedCount } = await db
+              .collection(collections.schemaMigrationLocks)
+              .updateOne(heldBy(this.owner), leaseFor(this.owner, this.ttlMs), {
+                session,
+                maxTimeMS: remaining,
+              });
+            if (matchedCount === 0) {
+              this.lost ??= "it expired or another runner took it";
+              throw lostLock(this.lost);
+            }
+            await db.collection<MigrationRecord>(collections.schemaMigrations).insertOne(record, {
+              session,
+              maxTimeMS: Math.max(1, deadline - Date.now()),
+            });
+          },
+          { ...recordTransaction, maxCommitTimeMS: limitMs },
+        ),
+      );
+    } catch (error) {
+      // An operation that ran out of its server-side time (maxTimeMS) is the same outcome.
+      // A lost lock, or the limit itself, keeps its own message.
+      if (error instanceof MigrationError) throw error;
+      if (isServerError(error, maxTimeExpired) || Date.now() >= deadline) throw timedOut();
+      throw error;
+    }
   }
 
   stop(): void {

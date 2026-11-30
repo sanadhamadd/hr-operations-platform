@@ -62,10 +62,12 @@ const methods = [
 describe("the transaction context", () => {
   it("offers exactly the bound handles and touchGuards", () => {
     const tx = transactionContext(fakeDatabase().db, session);
-    expect(Object.keys(tx).sort()).toEqual([...handles, "touchGuards"].sort());
+    expect(Object.keys(tx).sort()).toEqual([...handles, "permissions", "touchGuards"].sort());
     for (const name of handles) {
       expect(Object.keys(tx[name as keyof typeof tx]).sort()).toEqual(methods);
     }
+    // Grants are read-only inside a transaction: only the command-line provisioner writes them.
+    expect(Object.keys(tx.permissions).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
   });
 
   it("runs every handle method in the transaction's session, whatever the caller passes", async () => {

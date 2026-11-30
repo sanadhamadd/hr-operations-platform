@@ -226,3 +226,35 @@ describe("the migration lock lease", () => {
     },
   );
 });
+
+describe("recording a migration", () => {
+  it("stops at its time limit instead of retrying for minutes, recording nothing", async () => {
+    const { admin, root } = await freshDatabase("record_limit");
+    const calls: number[] = [];
+    let release: (() => Promise<void>) | undefined;
+
+    // While migration 1 runs, another transaction holds an uncommitted record with the same id,
+    // so the runner's record write keeps meeting a write conflict.
+    const blocking = migration(1, calls, async () => {
+      const session = root.client.startSession();
+      session.startTransaction();
+      await root
+        .collection<{ _id: number; name: string; appliedAt: Date }>(collections.schemaMigrations)
+        .insertOne({ _id: 1, name: "migration 1", appliedAt: new Date() }, { session });
+      release = async () => {
+        await session.abortTransaction();
+        await session.endSession();
+      };
+    });
+
+    try {
+      await expect(
+        applyMigrations(admin, [blocking], { ...steady, recordTimeLimitMs: 300 }),
+      ).rejects.toThrow(/did not finish within 300 ms/);
+    } finally {
+      await release?.();
+    }
+    expect(calls).toEqual([1]);
+    expect(await recordedIds(root)).toEqual([]);
+  });
+});

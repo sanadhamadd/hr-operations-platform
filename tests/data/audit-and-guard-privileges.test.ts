@@ -19,14 +19,16 @@ let db: TestDatabase;
 let root: Db;
 let admin: Db;
 let peopleAdmin: Db;
+let provisioner: Db;
 let app: Db;
 
 beforeAll(async () => {
   db = await createTestDatabase(import.meta.url);
-  [root, admin, peopleAdmin, app] = await Promise.all([
+  [root, admin, peopleAdmin, provisioner, app] = await Promise.all([
     db.as("root"),
     db.as("admin"),
     db.as("peopleAdmin"),
+    db.as("provisioner"),
     db.as("app"),
   ]);
   // One existing event, so update and delete probes have something they would change.
@@ -54,16 +56,20 @@ describe("audit history is append-only for every user", () => {
     [
       ["the application user", app],
       ["the people admin user", peopleAdmin],
+      ["the provisioner user", provisioner],
       ["the migration user", admin],
     ] as const;
 
-  it("lets the application and people admin users append an event", async () => {
-    await expect(
-      app.collection(collections.auditEvents).insertOne(auditEvent()),
-    ).resolves.toHaveProperty("insertedId");
+  it("lets only the people admin and provisioner users append an event (audit B7)", async () => {
     await expect(
       peopleAdmin.collection(collections.auditEvents).insertOne(auditEvent()),
     ).resolves.toHaveProperty("insertedId");
+    await expect(
+      provisioner.collection(collections.auditEvents).insertOne(auditEvent()),
+    ).resolves.toHaveProperty("insertedId");
+    await expect(
+      app.collection(collections.auditEvents).insertOne(auditEvent()),
+    ).rejects.toMatchObject(unauthorized);
   });
 
   it("keeps the history readable by the application user only", async () => {
@@ -200,5 +206,39 @@ describe("organisation guards", () => {
     await expect(guards.updateOne({ _id: guard }, { $inc: { version: 1 } })).rejects.toMatchObject(
       unauthorized,
     );
+  });
+});
+
+describe("permissions are written by the provisioner alone", () => {
+  const grant = () => ({
+    _id: "00000000-0000-4000-8000-00000000abcd",
+    grants: ["people.manage"],
+    grantedAt: new Date(),
+    updatedAt: new Date(),
+    version: 1,
+  });
+
+  it("lets the provisioner grant and revoke (an update to an empty list)", async () => {
+    const permissions = provisioner.collection<{ _id: string } & Document>(collections.permissions);
+    await permissions.insertOne(grant());
+    await expect(
+      permissions.updateOne({ _id: grant()._id }, { $set: { grants: [] }, $inc: { version: 1 } }),
+    ).resolves.toMatchObject({ modifiedCount: 1 });
+    await expect(permissions.deleteOne({ _id: grant()._id })).rejects.toMatchObject(unauthorized);
+  });
+
+  it.each([
+    ["the application user", () => app],
+    ["the people admin user", () => peopleAdmin],
+  ])("refuses %s any write, but lets it read", async (_name, user) => {
+    const permissions = user().collection<{ _id: string } & Document>(collections.permissions);
+    await expect(permissions.findOne({})).resolves.toBeDefined();
+    await expect(
+      permissions.insertOne({ ...grant(), _id: "00000000-0000-4000-8000-00000000abce" }),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(
+      permissions.updateOne({}, { $set: { grants: ["people.manage"] } }),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(permissions.deleteOne({})).rejects.toMatchObject(unauthorized);
   });
 });

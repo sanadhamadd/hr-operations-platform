@@ -15,7 +15,7 @@ import {
   type Tx,
 } from "@/lib/data/internal/privileged/transaction";
 
-import { createTestDatabase, type TestDatabase } from "./support";
+import { createTestDatabase, type TestDatabase, insertMembership } from "./support";
 
 let db: TestDatabase;
 let root: Db;
@@ -226,7 +226,8 @@ describe.each([
   it(guarded ? "let exactly one commit" : "both commit, leaving no HR member", async () => {
     const a = membership({ role: "hr", permissions: ["people.manage"] });
     const b = membership({ role: "hr", permissions: ["people.manage"] });
-    await root.collection(collections.memberships).insertMany([a, b]);
+    await insertMembership(root, a);
+    await insertMembership(root, b);
     const guardBefore = (await root
       .collection<{ _id: string; version: number }>(collections.orgGuards)
       .findOne({ _id: "activePeopleManagers" }))!.version;
