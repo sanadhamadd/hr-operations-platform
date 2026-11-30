@@ -145,14 +145,14 @@ if (isEntryPoint) {
     const { applied } = await setUpDatabase({ rootUrl, database, ...passwords });
     const port = env.HR_DATA_PORT || "27018";
     const connection = appConnection(database, passwords, port);
-    const provisionerUrl = provisionerConnection(database, passwords, port);
 
+    // A test suite's settings file holds the application's settings only; the provisioner's
+    // connection string goes to .env.data alone.
     if (generateInto) {
-      writeFileSync(generateInto, JSON.stringify({ ...connection, provisionerUrl }), {
-        mode: 0o600,
-      });
+      writeFileSync(generateInto, JSON.stringify(connection), { mode: 0o600 });
     } else {
       writeAppUrls(join(process.cwd(), ".env.local"), connection);
+      const provisionerUrl = provisionerConnection(database, passwords, port);
       writeProvisionerUrl(join(process.cwd(), ".env.data"), provisionerUrl);
     }
     console.log(
