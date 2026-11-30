@@ -139,13 +139,16 @@ if (isEntryPoint) {
     const port = env.HR_DATA_PORT || "27018";
     const connection = appConnection(database, passwords, port);
 
-    // A test suite's settings file holds the application's settings only; the provisioner's
-    // connection string goes to .env.data alone.
+    const provisionerUrl = provisionerConnection(database, passwords, port);
+    // A test suite's settings file (owner-only, temporary) also carries the provisioner's URL, for
+    // its fixtures; the suite never passes it to the application, whose client refuses it. A
+    // developer's goes to .env.data alone, never to .env.local.
     if (generateInto) {
-      writeFileSync(generateInto, JSON.stringify(connection), { mode: 0o600 });
+      writeFileSync(generateInto, JSON.stringify({ ...connection, provisionerUrl }), {
+        mode: 0o600,
+      });
     } else {
       writeAppUrls(join(process.cwd(), ".env.local"), connection);
-      const provisionerUrl = provisionerConnection(database, passwords, port);
       writeProvisionerUrl(join(process.cwd(), ".env.data"), provisionerUrl);
     }
     console.log(

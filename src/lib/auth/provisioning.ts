@@ -35,7 +35,8 @@
  * Only synthetic example.com addresses are accepted.
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -46,10 +47,9 @@ import {
   type Provisioner,
 } from "../data/internal/provisioner/provisioner";
 
-/** The PostgreSQL membership roles, used by the fixtures until T6a5 moves them to MongoDB. */
-export type ProvisionedRole = "employee" | "hr";
+/** The PostgreSQL membership roles, written alongside MongoDB until the session moves (T6b). */
+type ProvisionedRole = "employee" | "hr";
 
-const roles: readonly string[] = ["employee", "hr"];
 // Long enough that a disabled account cannot sign in again until it is re-enabled.
 const disabledBanDuration = "876000h";
 
@@ -73,13 +73,6 @@ export function assertSyntheticEmail(email: string): string {
     throw new Error("Only synthetic example.com email addresses can be provisioned.");
   }
   return normalized;
-}
-
-export function assertRole(role: string): ProvisionedRole {
-  if (!roles.includes(role)) {
-    throw new Error(`Role must be one of: ${roles.join(", ")}.`);
-  }
-  return role as ProvisionedRole;
 }
 
 async function setMembership(
@@ -112,24 +105,14 @@ export async function findUserIdByEmail(admin: SupabaseClient, email: string): P
   throw new Error("No account exists for that email address.");
 }
 
-/** Creates the account and sends an invitation email, through which the user chooses a password. */
-export async function inviteMember(
+/**
+ * Creates a confirmed account with a generated password and no membership: the first step of
+ * `create`, and on its own the fixture for an account without one. It writes no store but
+ * Supabase, so it cannot leave PostgreSQL and MongoDB disagreeing.
+ */
+export async function createAccount(
   admin: SupabaseClient,
   email: string,
-  role: ProvisionedRole,
-): Promise<string> {
-  const { data, error } = await admin.auth.admin.inviteUserByEmail(assertSyntheticEmail(email));
-  if (error) throw new Error(`Could not invite the user: ${error.message}`);
-
-  await setMembership(admin, data.user.id, role, "active");
-  return data.user.id;
-}
-
-/** Creates a confirmed account with a generated password, for local demonstrations and tests. */
-export async function createMember(
-  admin: SupabaseClient,
-  email: string,
-  role: ProvisionedRole | null,
   password: string = randomBytes(18).toString("base64url"),
 ): Promise<{ userId: string; password: string }> {
   const { data, error } = await admin.auth.admin.createUser({
@@ -138,34 +121,25 @@ export async function createMember(
     email_confirm: true,
   });
   if (error) throw new Error(`Could not create the user: ${error.message}`);
-
-  if (role) await setMembership(admin, data.user.id, role, "active");
   return { userId: data.user.id, password };
 }
 
-/** Sets an active membership with the given role and lifts any sign-in ban. */
-export async function grantMembership(
+/**
+ * Changes a PostgreSQL membership's status and keeps its role, through a function only the secret
+ * key may run (Review C on T6a4). Returns how many memberships changed: 0 when PostgreSQL has none
+ * for the account, which every caller treats as a failure.
+ */
+async function setPostgresStatus(
   admin: SupabaseClient,
   userId: string,
-  role: ProvisionedRole,
-): Promise<void> {
-  await setMembership(admin, userId, role, "active");
-
-  const { error } = await admin.auth.admin.updateUserById(userId, { ban_duration: "none" });
-  if (error) throw new Error(`Could not lift the sign-in ban: ${error.message}`);
-}
-
-/**
- * Disables the membership, which removes access on the user's next request, and bans the account
- * so it can neither sign in nor refresh its session.
- */
-export async function disableMember(admin: SupabaseClient, userId: string): Promise<void> {
-  await setMembership(admin, userId, "employee", "disabled");
-
-  const { error } = await admin.auth.admin.updateUserById(userId, {
-    ban_duration: disabledBanDuration,
+  status: "active" | "disabled",
+): Promise<number> {
+  const { data, error } = await admin.rpc("set_membership_status", {
+    target_user_id: userId,
+    new_status: status,
   });
-  if (error) throw new Error(`Could not ban the account: ${error.message}`);
+  if (error) throw new Error(`Could not update the membership: ${error.message}`);
+  return Number(data);
 }
 
 export { ProvisioningError };
@@ -276,7 +250,7 @@ export async function provisionAccount(
       if (error) throw new Error(`Could not invite the user: ${error.message}`);
       userId = data.user.id;
     } else {
-      ({ userId, password } = await createMember(admin, email, null));
+      ({ userId, password } = await createAccount(admin, email));
     }
   }
   await provisioner.setMembership(userId, {
@@ -287,6 +261,9 @@ export async function provisionAccount(
   await setMembership(admin, userId, postgresRole(input.role), "active");
   return { userId, ...(password ? { password } : {}) };
 }
+
+/** changeMembership's answer when neither store has a membership for the account. */
+const noMembership = " Neither store has a membership for this account.";
 
 /** Refusals the people rules name: MongoDB wrote nothing, so a narrowing can be undone. */
 const definiteRefusals = new Set([
@@ -315,18 +292,27 @@ async function changeMembership(
 ): Promise<string> {
   const before = await provisioner.findMembership(userId);
   if (!before) {
-    // An account from before MongoDB (Hunter T6a4 M1): a cut-off is never refused, so the store
-    // the session reads is narrowed anyway. Anything that adds access needs create or invite.
-    if (change.status !== "disabled" && (!change.role || postgresRole(change.role) === "hr")) {
+    // An account from before MongoDB (Hunter T6a4 M1). A cut-off is never refused, so the store
+    // the session reads is narrowed anyway; a status change keeps the PostgreSQL role, so enable
+    // brings the account back as it was (Review C on T6a4). Promoting needs create or invite.
+    const note = " MongoDB has no membership for this account; only PostgreSQL was changed.";
+    if (change.status && !change.role) {
+      if ((await setPostgresStatus(admin, userId, change.status)) === 0) {
+        if (change.status === "active") {
+          throw new Error("This account has no membership in either store; run create first.");
+        }
+        return noMembership;
+      }
+      // A disable from before this change (T6a4) set such an account's role to employee.
+      return change.status === "active"
+        ? `${note} If an earlier disable dropped its role, the role was not kept; set it with role.`
+        : note;
+    }
+    if (change.status === "active" || !change.role || postgresRole(change.role) === "hr") {
       throw new Error("This account has no membership in MongoDB; run create or invite first.");
     }
-    await setMembership(
-      admin,
-      userId,
-      postgresRole(change.role ?? "employee"),
-      change.status ?? "active",
-    );
-    return " MongoDB has no membership for this account; only PostgreSQL was changed.";
+    await setMembership(admin, userId, postgresRole(change.role), change.status ?? "active");
+    return note;
   }
   const after = { role: change.role ?? before.role, status: change.status ?? before.status };
   const reassignTo = change.reassignTo ? await personId(provisioner, change.reassignTo) : undefined;
@@ -389,18 +375,19 @@ export async function disableAccount(
     ban_duration: disabledBanDuration,
   });
   if (error) throw new Error(`Disabled, but the ban failed; run disable again: ${error.message}`);
+  // The ban still applies: a cut-off is never refused. But nothing else was changed, so say so.
+  if (note === noMembership) {
+    throw new Error("Neither store has a membership for this account; it is banned, nothing more.");
+  }
   return note;
 }
 
 /** Lifts the ban, then re-activates MongoDB, then PostgreSQL. */
-export async function enableAccount(stores: Stores, email: string): Promise<void> {
+export async function enableAccount(stores: Stores, email: string): Promise<string> {
   const userId = await requireAccount(stores.admin, email);
-  if (!(await stores.provisioner.findMembership(userId))) {
-    throw new Error("This account has no membership in MongoDB; run create or invite first.");
-  }
   const { error } = await stores.admin.auth.admin.updateUserById(userId, { ban_duration: "none" });
   if (error) throw new Error(`Could not lift the sign-in ban: ${error.message}`);
-  await changeMembership(stores, userId, { status: "active" });
+  return changeMembership(stores, userId, { status: "active" });
 }
 
 export async function grantPeopleManage(stores: Stores, email: string) {
@@ -554,8 +541,7 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
     case "disable":
       return `${first} is disabled.${await disableAccount(stores, first, option("reassign-to"))}`;
     case "enable":
-      await enableAccount(stores, first);
-      return `${first} is enabled.`;
+      return `${first} is enabled.${await enableAccount(stores, first)}`;
     case "move-permissions": {
       const { moved, dropped } = await stores.provisioner.movePermissions();
       return (
@@ -577,12 +563,54 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
   }
 }
 
+/** The only settings a provisioning command uses (Hunter T6a4 L4). */
+const commandKeys = {
+  SUPABASE_URL: ".env.local",
+  SUPABASE_SECRET_KEY: ".env.local",
+  MONGODB_DATABASE: ".env.local",
+  MONGODB_PROVISIONER_URL: ".env.data",
+} as const;
+
+/**
+ * Reads exactly the four settings a command needs: from the process environment when set, else
+ * from .env.local (Supabase and the database name) or .env.data (the provisioner URL). Files are
+ * parsed here rather than loaded, so the other passwords in them never enter the process.
+ */
+export function commandEnvironment(
+  directory: string = process.cwd(),
+  env: Record<string, string | undefined> = process.env,
+): Record<keyof typeof commandKeys, string | undefined> {
+  const texts = new Map<string, string>();
+  const text = (file: string) => {
+    if (!texts.has(file)) {
+      const path = join(directory, file);
+      texts.set(file, existsSync(path) ? readFileSync(path, "utf8") : "");
+    }
+    return texts.get(file)!;
+  };
+  const settings = {} as Record<keyof typeof commandKeys, string | undefined>;
+  for (const [key, file] of Object.entries(commandKeys) as [keyof typeof commandKeys, string][]) {
+    settings[key] =
+      env[key] || new RegExp(`^${key}=(.+)$`, "m").exec(text(file))?.[1]?.trim() || undefined;
+  }
+  return settings;
+}
+
+/** The stores a command writes, from the four settings; close() ends the MongoDB connection. */
+export function openStores(
+  env: Record<keyof typeof commandKeys, string | undefined>,
+): Stores & { close(): Promise<void> } {
+  const admin = createAdminClient(env);
+  const provisioner = openProvisioner(env);
+  return { admin, provisioner, close: () => provisioner.close() };
+}
+
 async function main(args: string[]): Promise<void> {
-  const provisioner = openProvisioner();
+  const stores = openStores(commandEnvironment());
   try {
-    console.log(await runCommand({ admin: createAdminClient(), provisioner }, args));
+    console.log(await runCommand(stores, args));
   } finally {
-    await provisioner.close();
+    await stores.close();
   }
 }
 

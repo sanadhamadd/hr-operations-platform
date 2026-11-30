@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 
-select plan(52);
+select plan(53);
 
 -- ---------------------------------------------------------------------------
 -- Fixtures (created as postgres)
@@ -109,8 +109,23 @@ select is(
    from pg_proc p
    where p.prosecdef
      and pg_get_userbyid(p.proowner) in ('app_table_owner', 'app_function_owner', 'app_provisioner')),
-  array['current_membership()', 'provision_membership(uuid,text,text)'],
-  'current_membership and provision_membership are the only SECURITY DEFINER functions of the owner roles'
+  array['current_membership()', 'provision_membership(uuid,text,text)',
+        'set_membership_status(uuid,text)'],
+  'current_membership, provision_membership and set_membership_status are the only SECURITY DEFINER functions of the owner roles'
+);
+select ok(
+  (select prosecdef and pg_get_userbyid(proowner) = 'app_provisioner'
+          and proconfig @> array['search_path=""']
+   from pg_proc where oid = 'public.set_membership_status(uuid, text)'::regprocedure)
+  and has_function_privilege('service_role', 'public.set_membership_status(uuid, text)', 'execute')
+  and not has_function_privilege('anon', 'public.set_membership_status(uuid, text)', 'execute')
+  and not has_function_privilege('authenticated', 'public.set_membership_status(uuid, text)', 'execute')
+  and not exists (
+    select 1 from aclexplode((select proacl from pg_proc
+                              where oid = 'public.set_membership_status(uuid, text)'::regprocedure))
+    where privilege_type = 'EXECUTE' and grantee = 0
+  ),
+  'set_membership_status is SECURITY DEFINER, owned by the provisioner, with an empty search_path, executable by service_role only'
 );
 
 -- ---------------------------------------------------------------------------

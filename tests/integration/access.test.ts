@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { createMember } from "@/lib/auth/provisioning";
+import { createAccount } from "@/lib/auth/provisioning";
 
 import {
   admin,
@@ -13,7 +13,6 @@ import {
   signedInBrowser,
   signIn,
   supabaseUrl,
-  trackUser,
   uniqueEmail,
   type TestUser,
 } from "./support";
@@ -356,14 +355,11 @@ describe("forged role information", () => {
 
 describe("provisioning", () => {
   it("accepts only synthetic example.com addresses", async () => {
-    await expect(createMember(admin, "someone@larkspur.test", "employee")).rejects.toThrow(
-      "example.com",
-    );
+    await expect(createAccount(admin, "someone@larkspur.test")).rejects.toThrow("example.com");
   });
 
-  it("creates accounts whose membership the database reports", async () => {
-    const { userId, password } = await createMember(admin, uniqueEmail("provisioned"), "hr");
-    trackUser(userId, password);
+  it("creates confirmed accounts through the command line", async () => {
+    const { userId } = await createTestUser("hr", "provisioned");
 
     const { data } = await admin.auth.admin.getUserById(userId);
     expect(data.user?.email_confirmed_at).toBeTruthy();

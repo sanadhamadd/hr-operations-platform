@@ -26,11 +26,17 @@ function setUp(database: string) {
 describe("npm run data:setup", () => {
   const database = `hr_setup_${process.pid}`;
 
-  it("prepares a database, applies the migrations, and writes only the app's settings", () => {
+  it("prepares a database, applies the migrations, and writes the suite's settings", () => {
     const { output, file, settings } = setUp(database);
 
     expect(output).toMatch(new RegExp(`Set up ${database}: .*migrations [0-9, ]+ applied`));
-    expect(Object.keys(settings).sort()).toEqual(["appUrl", "database", "peopleAdminUrl"]);
+    // The provisioner's URL is for the suite's fixtures; global-setup never gives it to the app.
+    expect(Object.keys(settings).sort()).toEqual([
+      "appUrl",
+      "database",
+      "peopleAdminUrl",
+      "provisionerUrl",
+    ]);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     // No connection string, and so no password, reaches the output.
     expect(output).not.toContain("mongodb://");

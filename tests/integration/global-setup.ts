@@ -1,9 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { TestProject } from "vitest/node";
+
+import { grantPeopleManage, openStores, provisionAccount } from "@/lib/auth/provisioning";
 
 declare module "vitest" {
   export interface ProvidedContext {
@@ -14,6 +17,9 @@ declare module "vitest" {
     mailpitUrl: string;
     serverLogPath: string;
     mongoDatabase: string;
+    provisionerUrl: string;
+    fixtureManager: string;
+    fixtureHrEmail: string;
   }
 }
 
@@ -52,7 +58,12 @@ async function waitForServer(url: string, timeoutMs: number): Promise<void> {
 }
 
 /** The MongoDB database the integration suite prepares with `npm run data:setup`. */
-const mongoDatabase = "hr_integration";
+// A fresh database for every run, so the seeded root never carries an account from an earlier run
+// whose Supabase project has since been reset.
+const mongoDatabase = `hr_integration_${randomBytes(4).toString("hex")}`;
+
+/** The seeded organisation's root (seed/organisation.ts), who manages every fixture person. */
+const fixtureManager = "LW-0001";
 
 /**
  * Runs `npm run data:setup` for the integration database as a developer would, with passwords it
@@ -67,10 +78,15 @@ function setUpMongo(): Record<string, string> {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const settings = JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
+    execFileSync("npm", ["run", "--silent", "data:seed"], {
+      env: { ...process.env, MONGODB_DATABASE: mongoDatabase },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     return {
       MONGODB_URL: settings.appUrl,
       MONGODB_PEOPLE_ADMIN_URL: settings.peopleAdminUrl,
       MONGODB_DATABASE: settings.database,
+      provisionerUrl: settings.provisionerUrl,
     };
   } catch {
     throw new Error(
@@ -81,13 +97,41 @@ function setUpMongo(): Record<string, string> {
   }
 }
 
+/**
+ * The documented first-HR path on a freshly seeded database (Hunter T6a3 L3): an account for the
+ * seeded root, given hr and people.manage through the command line's own functions. The root is
+ * then a valid manager for every fixture person.
+ */
+async function attachFirstHr(status: SupabaseStatus, provisionerUrl: string) {
+  const stores = openStores({
+    SUPABASE_URL: status.API_URL,
+    SUPABASE_SECRET_KEY: status.SECRET_KEY,
+    MONGODB_DATABASE: mongoDatabase,
+    MONGODB_PROVISIONER_URL: provisionerUrl,
+  });
+  try {
+    const email = `it.fixture-hr.${randomBytes(4).toString("hex")}@example.com`;
+    const { userId } = await provisionAccount(stores, {
+      email,
+      role: "hr",
+      person: fixtureManager,
+      invite: false,
+    });
+    await grantPeopleManage(stores, email);
+    return { email, remove: async () => void (await stores.admin.auth.admin.deleteUser(userId)) };
+  } finally {
+    await stores.close();
+  }
+}
+
 export default async function setup(project: TestProject) {
   if (!existsSync(join(process.cwd(), ".next", "BUILD_ID"))) {
     throw new Error("Create a production build first: npm run build");
   }
 
   const status = readSupabaseStatus();
-  const mongo = setUpMongo();
+  const { provisionerUrl, ...mongo } = setUpMongo();
+  const fixtureHr = await attachFirstHr(status, provisionerUrl);
   const port = process.env.INTEGRATION_APP_PORT ?? "3100";
   const appUrl = `http://127.0.0.1:${port}`;
 
@@ -134,9 +178,13 @@ export default async function setup(project: TestProject) {
   project.provide("mailpitUrl", status.MAILPIT_URL);
   project.provide("serverLogPath", serverLogPath);
   project.provide("mongoDatabase", mongoDatabase);
+  project.provide("provisionerUrl", provisionerUrl);
+  project.provide("fixtureManager", fixtureManager);
+  project.provide("fixtureHrEmail", fixtureHr.email);
 
-  return () => {
+  return async () => {
     server.kill();
+    await fixtureHr.remove();
   };
 }
 

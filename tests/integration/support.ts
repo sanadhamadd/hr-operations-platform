@@ -2,9 +2,20 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { expect, inject } from "vitest";
+import { afterAll, expect, inject } from "vitest";
 
-import { createAdminClient, createMember, type ProvisionedRole } from "@/lib/auth/provisioning";
+import {
+  changeRole,
+  createAccount,
+  disableAccount,
+  enableAccount,
+  ensurePersonCommand,
+  grantPeopleManage,
+  openStores,
+  provisionAccount,
+  revokePeopleManage,
+  type MembershipRole,
+} from "@/lib/auth/provisioning";
 
 export const appUrl = inject("appUrl");
 export const supabaseUrl = inject("supabaseUrl");
@@ -13,10 +24,36 @@ export const mailpitUrl = inject("mailpitUrl");
 const secretKey = inject("secretKey");
 const serverLogPath = inject("serverLogPath");
 
-export const admin = createAdminClient({
+/**
+ * The command line's stores: Supabase with the secret key, and the MongoDB provisioner. Fixtures
+ * go through the same functions as `npm run auth:provision`, so every account is written to
+ * Supabase, MongoDB and PostgreSQL in the command line's store order.
+ */
+export const stores = openStores({
   SUPABASE_URL: supabaseUrl,
   SUPABASE_SECRET_KEY: secretKey,
+  MONGODB_DATABASE: inject("mongoDatabase"),
+  MONGODB_PROVISIONER_URL: inject("provisionerUrl"),
 });
+export const admin = stores.admin;
+afterAll(() => stores.close());
+
+/**
+ * The seeded root, who manages every fixture person, and their HR account from global-setup. It is
+ * shared by every test file and is the people manager that lets fixtures be revoked and moved, so
+ * no test may terminate, demote, disable or revoke it: the helpers below refuse.
+ */
+const fixtureManager = inject("fixtureManager");
+const fixtureHrEmail = inject("fixtureHrEmail");
+
+function assertNotSharedFixture(user: Pick<TestUser, "email">): void {
+  if (user.email === fixtureHrEmail) {
+    throw new Error("The shared root HR fixture must not be changed; create a user of your own.");
+  }
+}
+
+/** HR fixtures whose people.manage is revoked before their accounts are deleted. */
+const grantedEmails: string[] = [];
 
 const sessionCookieName = `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
 
@@ -165,12 +202,67 @@ export function uniqueEmail(label: string): string {
   return `it.${label}.${randomUUID().slice(0, 8)}@example.com`;
 }
 
-export async function createTestUser(role: ProvisionedRole | null, label = role ?? "none") {
+/** A person for a fixture account, under the seeded root, with the account's email. */
+async function placePerson(email: string, label: string): Promise<void> {
+  await ensurePersonCommand(stores, {
+    employeeNumber: `IT-${randomUUID().slice(0, 8).toUpperCase()}`,
+    email,
+    given: "Test",
+    family: label,
+    title: "Test fixture",
+    department: "EXE",
+    location: "DUB",
+    manager: fixtureManager,
+  });
+}
+
+/**
+ * An account through the command line: ensure-person, create, and for hr people.manage. With no
+ * role, an account without any membership.
+ */
+export async function createTestUser(role: MembershipRole | null, label = role ?? "none") {
   const email = uniqueEmail(label.replace("_", "-"));
-  const { userId, password } = await createMember(admin, email, role);
+  let created: { userId: string; password?: string };
+  if (role === null) {
+    created = await createAccount(admin, email);
+  } else {
+    await placePerson(email, label);
+    created = await provisionAccount(stores, { email, role, invite: false });
+    if (role === "hr") {
+      await grantPeopleManage(stores, email);
+      grantedEmails.push(email);
+    }
+  }
+  const { userId, password = "" } = created;
   createdUserIds.push(userId);
-  testPasswords.push(password);
+  if (password) testPasswords.push(password);
   return { userId, email, password } satisfies TestUser;
+}
+
+/** Invites an account through the command line, as `invite <email> <role>` does. */
+export async function inviteTestUser(email: string, role: MembershipRole): Promise<string> {
+  await placePerson(email, "invited");
+  const { userId } = await provisionAccount(stores, { email, role, invite: true });
+  createdUserIds.push(userId);
+  return userId;
+}
+
+/** Disables through the command line; an hr fixture's grant is revoked first, as it must be. */
+export async function disableTestUser(user: Pick<TestUser, "email">): Promise<void> {
+  assertNotSharedFixture(user);
+  await revokePeopleManage(stores, user.email);
+  await disableAccount(stores, user.email);
+}
+
+/** Changes the role through the command line, revoking people.manage first when leaving hr. */
+export async function setTestRole(user: Pick<TestUser, "email">, role: MembershipRole) {
+  assertNotSharedFixture(user);
+  if (role !== "hr") await revokePeopleManage(stores, user.email);
+  await changeRole(stores, user.email, role);
+}
+
+export async function enableTestUser(user: Pick<TestUser, "email">): Promise<void> {
+  await enableAccount(stores, user.email);
 }
 
 export function trackUser(userId: string, password?: string): void {
@@ -179,6 +271,9 @@ export function trackUser(userId: string, password?: string): void {
 }
 
 export async function deleteTestUsers(): Promise<void> {
+  // Grants first, through the provisioner, so no account is deleted while it holds one. The
+  // shared root HR fixture is never in this list.
+  for (const email of grantedEmails.splice(0)) await revokePeopleManage(stores, email);
   for (const userId of createdUserIds.splice(0)) {
     await admin.auth.admin.deleteUser(userId);
   }

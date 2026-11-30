@@ -1,15 +1,17 @@
 import { afterAll, describe, expect, it } from "vitest";
 
-import { disableMember, grantMembership, inviteMember } from "@/lib/auth/provisioning";
-
 import {
   admin,
   Browser,
   createTestUser,
   deleteTestUsers,
+  disableTestUser,
+  enableTestUser,
   expectNoCredentialLeaks,
   latestEmailHtml,
   signedInBrowser,
+  inviteTestUser,
+  setTestRole,
   signIn,
   trackUser,
   uniqueEmail,
@@ -112,7 +114,7 @@ describe("role and status changes", () => {
     expect((await browser.get("/admin/inbox")).status).toBe(200);
     expect((await browser.get("/api/admin/access")).status).toBe(200);
 
-    await grantMembership(admin, hrAdmin.userId, "employee");
+    await setTestRole(hrAdmin, "employee");
 
     const page = await browser.get("/admin/inbox");
     expect(page.status).toBe(307);
@@ -146,7 +148,7 @@ describe("role and status changes", () => {
     const browser = await signedInBrowser(user);
     expect((await browser.get("/admin/inbox")).status).toBe(200);
 
-    await disableMember(admin, user.userId);
+    await disableTestUser(user);
 
     // The Auth server rejects a banned user's session, so the existing cookies no longer work.
     expect((await browser.get("/chat")).location).toBe("/login");
@@ -160,8 +162,8 @@ describe("role and status changes", () => {
 
   it("restores access when a disabled account is granted a role again", async () => {
     const user = await createTestUser("employee");
-    await disableMember(admin, user.userId);
-    await grantMembership(admin, user.userId, "employee");
+    await disableTestUser(user);
+    await enableTestUser(user);
 
     const browser = await signedInBrowser(user);
     expect((await browser.get("/chat")).status).toBe(200);
@@ -171,8 +173,7 @@ describe("role and status changes", () => {
 describe("invitations", () => {
   it("lets an invited user choose a password and then sign in", async () => {
     const email = uniqueEmail("invited");
-    const userId = await inviteMember(admin, email, "employee");
-    trackUser(userId);
+    const userId = await inviteTestUser(email, "employee");
 
     const html = await latestEmailHtml(email);
     const link = /href="([^"]+)"/.exec(html)?.[1].replaceAll("&amp;", "&");
