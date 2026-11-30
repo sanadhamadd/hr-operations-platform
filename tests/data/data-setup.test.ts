@@ -5,19 +5,29 @@
  * See AI_POLICY.md.
  */
 
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+
+import { createMongoClient } from "@/lib/data/internal/connection";
 
 import {
   appConnection,
   assertSetupTarget,
   passwordKeys,
   passwordsIn,
+  provisionerConnection,
   writeAppUrls,
+  writeProvisionerUrl,
 } from "@/lib/data/internal/run-setup";
+import { setUpDatabase } from "@/lib/data/internal/setup";
+
+import { rootUrlFromEnvironment } from "./environment";
+import { testDatabaseName } from "./support";
 
 const file = (name: string) => join(mkdtempSync(join(tmpdir(), "hr-setup-")), name);
 
@@ -42,7 +52,12 @@ describe("data:setup's passwords", () => {
   it("go only into .env.data; .env.local gets the application's connection strings", () => {
     const path = file(".env.local");
     writeFileSync(path, "SUPABASE_URL=http://127.0.0.1:54321\nMONGODB_URL=old\n");
-    const passwords = { appPassword: "a1", peopleAdminPassword: "p1", adminPassword: "m1" };
+    const passwords = {
+      appPassword: "a1",
+      peopleAdminPassword: "p1",
+      adminPassword: "m1",
+      provisionerPassword: "v1",
+    };
 
     writeAppUrls(path, appConnection("hr_operations", passwords, "27018"));
 
@@ -53,7 +68,29 @@ describe("data:setup's passwords", () => {
     expect(text).not.toContain("MONGODB_URL=old");
     // The migration user's password is never written where the application reads it.
     expect(text).not.toContain("m1");
+    // Nor the provisioner's, which grants people.manage (Hunter T6a2 L4).
+    expect(text).not.toContain("v1");
+    expect(text).not.toContain("PROVISIONER");
     expect(text).not.toMatch(/PASSWORD=/);
+  });
+
+  it("include the provisioner's, required, with its connection string in .env.data only (Hunter T6a2 L3, L4)", () => {
+    expect(passwordKeys.provisionerPassword).toBe("MONGODB_PROVISIONER_PASSWORD");
+    const path = file(".env.data");
+    writeFileSync(path, "MONGODB_ROOT_PASSWORD=root-password-value-long-enough\n");
+    const passwords = passwordsIn(path);
+    expect(passwords.provisionerPassword.length).toBeGreaterThanOrEqual(30);
+
+    const url = provisionerConnection("hr_operations", passwords, "27018");
+    writeProvisionerUrl(path, url);
+    writeProvisionerUrl(path, url);
+
+    const text = readFileSync(path, "utf8");
+    expect(text.match(/^MONGODB_PROVISIONER_URL=/gm)).toHaveLength(1);
+    expect(text).toMatch(/^MONGODB_PROVISIONER_URL=mongodb:\/\/hr-provisioner:/m);
+    expect(text).toContain("MONGODB_ROOT_PASSWORD=root-password-value-long-enough");
+    expect(passwordsIn(path)).toEqual(passwords);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 });
 
@@ -70,4 +107,81 @@ describe("data:setup's target", () => {
   it("is refused in production, even locally and with --allow-remote", () => {
     expect(() => assertSetupTarget(local, { NODE_ENV: "production" }, true)).toThrow(/production/);
   });
+});
+
+describe("data:setup end to end", () => {
+  it("refuses to set up without the provisioner's password (Hunter T6a2 L3)", async () => {
+    const withoutProvisioner = {
+      rootUrl: "mongodb://unused",
+      database: "hr_operations",
+      appPassword: "a",
+      peopleAdminPassword: "p",
+      adminPassword: "m",
+    };
+    await expect(setUpDatabase(withoutProvisioner as never)).rejects.toThrow(/provisionerPassword/);
+    await expect(setUpDatabase({ ...withoutProvisioner, provisionerPassword: "" })).rejects.toThrow(
+      /provisionerPassword/,
+    );
+  });
+
+  it(
+    "writes the provisioner's connection into .env.data, and nothing of it into .env.local",
+    { timeout: 60_000 },
+    async () => {
+      const directory = mkdtempSync(join(tmpdir(), "hr-setup-run-"));
+      const database = testDatabaseName(fileURLToPath(import.meta.url), "run");
+      const rootUrl = rootUrlFromEnvironment();
+      writeFileSync(join(directory, ".env.data"), "MONGODB_ROOT_PASSWORD=unused-in-this-run\n");
+      const root = createMongoClient(rootUrl);
+      try {
+        const run = spawnSync(
+          process.execPath,
+          [
+            "--experimental-transform-types",
+            "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
+            "--disable-warning=ExperimentalWarning",
+            join(process.cwd(), "src/lib/data/internal/run-setup.ts"),
+          ],
+          {
+            cwd: directory,
+            encoding: "utf8",
+            env: {
+              PATH: process.env.PATH,
+              NODE_ENV: "test",
+              MONGODB_ROOT_URL: rootUrl,
+              MONGODB_DATABASE: database,
+              HR_DATA_PORT: new URL(rootUrl).port || "27018",
+            },
+          },
+        );
+        expect(run.stderr).toBe("");
+        expect(run.status).toBe(0);
+
+        const data = readFileSync(join(directory, ".env.data"), "utf8");
+        const local = readFileSync(join(directory, ".env.local"), "utf8");
+        const url = /^MONGODB_PROVISIONER_URL=(.+)$/m.exec(data)?.[1];
+        expect(url).toMatch(/^mongodb:\/\/hr-provisioner:/);
+        expect(data).toMatch(/^MONGODB_PROVISIONER_PASSWORD=/m);
+        expect(local).not.toContain("PROVISIONER");
+        expect(local).not.toContain("hr-provisioner");
+
+        // The written connection string signs in as the provisioner, and as nobody else.
+        const provisioner = createMongoClient(url!);
+        try {
+          const status = await provisioner.db(database).command({ connectionStatus: 1 });
+          expect(status.authInfo.authenticatedUsers).toEqual([
+            { user: "hr-provisioner", db: database },
+          ]);
+        } finally {
+          await provisioner.close();
+        }
+      } finally {
+        const db = root.db(database);
+        await db.dropDatabase();
+        await db.command({ dropAllUsersFromDatabase: 1 });
+        await db.command({ dropAllRolesFromDatabase: 1 });
+        await root.close();
+      }
+    },
+  );
 });

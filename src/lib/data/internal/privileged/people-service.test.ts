@@ -74,14 +74,30 @@ describe("people service input", () => {
 });
 
 describe("the people admin connection", () => {
+  // data:setup writes this value into .env.local for the developer; it never reads it. The
+  // shared rules and the provisioner never name it.
+  const readers = [
+    "src/lib/data/internal/privileged/people-service.ts",
+    "src/lib/data/internal/run-setup.ts",
+  ];
+  const naming = (files: [string, string][]) =>
+    files.filter(([, text]) => text.includes("MONGODB_PEOPLE_ADMIN_URL")).map(([path]) => path);
+
   it("is read by the people service alone", () => {
-    const readers = sourceFiles(join(root, "src")).filter((file) =>
-      readFileSync(join(root, file), "utf8").includes("MONGODB_PEOPLE_ADMIN_URL"),
-    );
-    expect(readers.sort()).toEqual([
-      // data:setup writes this value into .env.local for the developer; it never reads it.
-      "src/lib/data/internal/privileged/people-service.ts",
-      "src/lib/data/internal/run-setup.ts",
+    const files = sourceFiles(join(root, "src")).map((file): [string, string] => [
+      file,
+      readFileSync(join(root, file), "utf8"),
+    ]);
+    expect(naming(files).sort()).toEqual(readers);
+  });
+
+  it("would catch another file reading it", () => {
+    const found = naming([
+      ["src/lib/data/internal/privileged/rules.ts", "export const fail = () => {};"],
+      ["src/lib/data/internal/provisioner/provisioner.ts", "env.MONGODB_PEOPLE_ADMIN_URL"],
+    ]);
+    expect(found.filter((file) => !readers.includes(file))).toEqual([
+      "src/lib/data/internal/provisioner/provisioner.ts",
     ]);
   });
 

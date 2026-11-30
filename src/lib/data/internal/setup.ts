@@ -32,13 +32,17 @@ export type SetupOptions = {
   appPassword: string;
   peopleAdminPassword: string;
   adminPassword: string;
-  /**
-   * The command-line provisioner's password. Optional until data:setup supplies it; without it
-   * the provisioner user is not created.
-   */
-  provisionerPassword?: string;
+  /** The command-line provisioner's password (Hunter T6a2 L3). */
+  provisionerPassword: string;
   migrations?: readonly Migration[];
 };
+
+const passwordFields = [
+  "appPassword",
+  "peopleAdminPassword",
+  "adminPassword",
+  "provisionerPassword",
+] as const;
 
 /**
  * Prepares a database: creates or updates the custom roles and their users, then applies the
@@ -47,6 +51,12 @@ export type SetupOptions = {
 export async function setUpDatabase(options: SetupOptions): Promise<{ applied: number[] }> {
   if (!isValidDatabaseName(options.database)) {
     throw new Error(`Invalid database name: ${options.database}`);
+  }
+  // Every user needs its own password, the provisioner's included (Hunter T6a2 L3).
+  for (const key of passwordFields) {
+    if (typeof options[key] !== "string" || options[key].length === 0) {
+      throw new Error(`setUpDatabase needs ${key}.`);
+    }
   }
 
   const root = createMongoClient(options.rootUrl);
@@ -61,15 +71,11 @@ export async function setUpDatabase(options: SetupOptions): Promise<{ applied: n
         password: options.peopleAdminPassword,
       },
       { name: userNames.admin, role: adminRole.name, password: options.adminPassword },
-      ...(options.provisionerPassword
-        ? [
-            {
-              name: userNames.provisioner,
-              role: provisionerRole.name,
-              password: options.provisionerPassword,
-            },
-          ]
-        : []),
+      {
+        name: userNames.provisioner,
+        role: provisionerRole.name,
+        password: options.provisionerPassword,
+      },
     ]);
   } finally {
     await root.close();
