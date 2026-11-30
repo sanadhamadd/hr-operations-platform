@@ -14,6 +14,12 @@
  *   npm run auth:provision -- move-permissions
  *   npm run auth:provision -- reset-authenticator <email> --operator <email>
  *
+ * reset-authenticator removes an HR member's MFA factors and ends their sessions (their refresh
+ * tokens go with them), so they enrol again at the next sign-in. An access token already issued
+ * can still be used until it expires; T10 records that window. --operator names the HR member who
+ * asked for the reset; anyone running the command can name anyone, so the audit event records it
+ * as declared, for attribution only.
+ *
  * The first HR member of a freshly seeded database: the seed has a root person and no accounts, so
  * attach the account to that person and grant it, `create <email> hr --person <root's number>`
  * then `grant <email>`. Everyone else follows: ensure-person under an existing manager, create or
@@ -487,7 +493,8 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
       const { factorsRemoved } = await resetAuthenticator(stores, first, required("operator"));
       return (
         `Removed ${factorsRemoved} authenticator(s) of ${first} and ended their sessions; ` +
-        "they enrol again at the next sign-in. The operator is recorded as declared."
+        "they enrol again at the next sign-in. An access token already issued lasts until it " +
+        "expires. The operator is recorded as declared, for attribution only."
       );
     }
     default:

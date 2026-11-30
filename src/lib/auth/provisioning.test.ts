@@ -65,8 +65,12 @@ function fakeStores(membership = { role: "hr", status: "active" }) {
     }
   };
   const admin = {
-    rpc: async (_name: string, args: { new_role: string; new_status: string }) =>
-      result(`postgres ${args.new_role} ${args.new_status}`),
+    rpc: async (name: string, args: { new_role: string; new_status: string }) =>
+      result(
+        name === "end_user_sessions"
+          ? "postgres end-sessions"
+          : `postgres ${args.new_role} ${args.new_status}`,
+      ),
     auth: {
       admin: {
         listUsers: async () => ({
@@ -176,6 +180,18 @@ describe("reset-authenticator (Engineer A's note 2)", () => {
       "mongo record-reset 2",
     ]);
     expect(ended).toEqual([userId]);
+  });
+
+  it("ends the sessions through end_user_sessions with the secret key", async () => {
+    const { stores, log } = fakeStores();
+    await runCommand(stores, [
+      "reset-authenticator",
+      "target@example.com",
+      "--operator",
+      "operator@example.com",
+    ]);
+    expect(log).toContain("postgres end-sessions");
+    expect(log.indexOf("postgres end-sessions")).toBeLessThan(log.indexOf("mongo record-reset 2"));
   });
 
   it("removes nothing when the check refuses", async () => {
