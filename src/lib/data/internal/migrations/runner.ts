@@ -143,6 +143,9 @@ async function runMigrations(
   }
 }
 
+/** The server's error code for an operation that ran past its maxTimeMS. */
+const maxTimeExpired = 50;
+
 const lostLock = (why: string) =>
   new MigrationError(`Lost the migration lock (${why}); no further migration runs.`);
 
@@ -219,34 +222,42 @@ class Lease {
     const db = this.db;
     const limitMs = this.recordTimeLimitMs;
     const deadline = Date.now() + limitMs;
-    await db.client.withSession((session) =>
-      session.withTransaction(
-        async () => {
-          // Checked on every retry, so contention cannot keep the record write retrying for minutes.
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) {
-            throw new MigrationError(
-              `Recording a migration did not finish within ${limitMs} ms; no further migration runs.`,
-            );
-          }
-          const { matchedCount } = await db
-            .collection(collections.schemaMigrationLocks)
-            .updateOne(heldBy(this.owner), leaseFor(this.owner, this.ttlMs), {
+    const timedOut = () =>
+      new MigrationError(
+        `Recording a migration did not finish within ${limitMs} ms; no further migration runs.`,
+      );
+    try {
+      await db.client.withSession((session) =>
+        session.withTransaction(
+          async () => {
+            // Checked on every retry, so contention cannot keep the record write retrying for minutes.
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) throw timedOut();
+            const { matchedCount } = await db
+              .collection(collections.schemaMigrationLocks)
+              .updateOne(heldBy(this.owner), leaseFor(this.owner, this.ttlMs), {
+                session,
+                maxTimeMS: remaining,
+              });
+            if (matchedCount === 0) {
+              this.lost ??= "it expired or another runner took it";
+              throw lostLock(this.lost);
+            }
+            await db.collection<MigrationRecord>(collections.schemaMigrations).insertOne(record, {
               session,
-              maxTimeMS: remaining,
+              maxTimeMS: Math.max(1, deadline - Date.now()),
             });
-          if (matchedCount === 0) {
-            this.lost ??= "it expired or another runner took it";
-            throw lostLock(this.lost);
-          }
-          await db.collection<MigrationRecord>(collections.schemaMigrations).insertOne(record, {
-            session,
-            maxTimeMS: Math.max(1, deadline - Date.now()),
-          });
-        },
-        { ...recordTransaction, maxCommitTimeMS: limitMs },
-      ),
-    );
+          },
+          { ...recordTransaction, maxCommitTimeMS: limitMs },
+        ),
+      );
+    } catch (error) {
+      // An operation that ran out of its server-side time (maxTimeMS) is the same outcome.
+      // A lost lock, or the limit itself, keeps its own message.
+      if (error instanceof MigrationError) throw error;
+      if (isServerError(error, maxTimeExpired) || Date.now() >= deadline) throw timedOut();
+      throw error;
+    }
   }
 
   stop(): void {

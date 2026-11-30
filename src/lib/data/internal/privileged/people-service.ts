@@ -48,6 +48,7 @@ export class PeopleServiceError extends Error {
       | "last_people_manager"
       | "reports_need_manager"
       | "busy"
+      | "revoke_first"
       | "account_pending",
     message: string,
   ) {
@@ -453,6 +454,16 @@ async function changeMembership(
   }
 
   const granted = await holdsPeopleManage(tx, userId);
+  // A grant only the command line may change must not lapse and later revive through the app:
+  // demoting or disabling its holder would leave a dormant grant that a promotion or re-enable
+  // would bring back without the command line (Hunter T6a2 M1).
+  if (granted && (next.role !== "hr" || next.status !== "active")) {
+    fail(
+      "revoke_first",
+      "This member holds people.manage; revoke it with the command line first " +
+        "(npm run auth:provision -- revoke <email>).",
+    );
+  }
   await hooks.beforeGuard?.();
   if (managesPeople(membership, granted) || managesPeople(next, granted)) {
     await touchOnce(tx, ["activePeopleManagers"]);
@@ -489,7 +500,25 @@ async function changeMembership(
 
 const pick = ({ role, status }: MembershipState) => ({ role, status });
 
-/** Active hr members other than `userId` who hold people.manage. */
+/**
+ * Terminating someone ends their ability to act. If they are the last person who can manage
+ * people, that is refused, and the guard is touched so a concurrent change cannot slip past.
+ */
+async function assertNotLastPeopleManager(tx: Tx, personId: unknown): Promise<void> {
+  const membership = await tx.memberships.findOne({ personId });
+  if (!membership || membership.role !== "hr" || membership.status !== "active") return;
+  if (!(await holdsPeopleManage(tx, membership._id))) return;
+  await touchOnce(tx, ["activePeopleManagers"]);
+  if ((await countOtherPeopleManagers(tx, String(membership._id))) < 1) {
+    fail("last_people_manager", "The last member who manages people must stay.");
+  }
+}
+
+/**
+ * People who can still manage people, other than `userId`: grant holders with an active hr
+ * membership whose person is current. A holder who has left or been anonymised cannot sign in,
+ * so they do not count (Hunter T6a2 M2). All three reads share the transaction's snapshot.
+ */
 async function countOtherPeopleManagers(tx: Tx, userId: string): Promise<number> {
   const holders = await tx.permissions.findMany(
     { grants: "people.manage" },
@@ -497,7 +526,15 @@ async function countOtherPeopleManagers(tx: Tx, userId: string): Promise<number>
   );
   const others = holders.map((holder) => holder._id).filter((id) => id !== userId);
   if (others.length === 0) return 0;
-  return tx.memberships.countDocuments({ _id: { $in: others }, role: "hr", status: "active" });
+  const memberships = await tx.memberships.findMany(
+    { _id: { $in: others }, role: "hr", status: "active" },
+    { limit: maxFindManyLimit, projection: { personId: 1 } },
+  );
+  if (memberships.length === 0) return 0;
+  return tx.people.countDocuments({
+    _id: { $in: memberships.map((membership) => membership.personId) },
+    ...currentPeople,
+  });
 }
 
 function membershipEvent(
@@ -660,6 +697,7 @@ function buildPeopleService(
           await testHooks.afterGuard?.();
         }
         if (leaving) {
+          await assertNotLastPeopleManager(tx, person._id);
           await reassignReports(tx, actor, person, options.reassignTo, requestId, true);
         }
 
