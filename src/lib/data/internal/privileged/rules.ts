@@ -54,6 +54,22 @@ export function toObjectId(value: unknown, what: string): ObjectId {
 
 export type Actor = { personId: ObjectId; authUserId: string; role: "hr" };
 
+/** The command line, which acts for no person; every change it makes is audited as kind "cli". */
+export type CliActor = { readonly kind: "cli" };
+export const cliActor: CliActor = Object.freeze({ kind: "cli" });
+
+/** The actor field of an audit event for a change made by `actor`. */
+export function auditActor(actor: Actor | CliActor) {
+  return "kind" in actor
+    ? { kind: "cli" as const }
+    : {
+        kind: "person" as const,
+        personId: actor.personId,
+        authUserId: actor.authUserId,
+        role: actor.role,
+      };
+}
+
 /**
  * Whether the account holds people.manage. Grants live in their own collection, which only the
  * command-line provisioner writes; an empty or absent list is no grant. Read in the caller's
@@ -211,7 +227,7 @@ export async function countOtherPeopleManagers(tx: Tx, userId: string): Promise<
  */
 export async function leaveManagement(
   tx: Tx,
-  actor: Actor,
+  actor: Actor | CliActor,
   membership: Record<string, unknown> | null,
   reassignTo: string | undefined,
   requestId: string,
@@ -233,7 +249,7 @@ export async function leaveManagement(
  */
 export async function reassignReports(
   tx: Tx,
-  actor: Actor,
+  actor: Actor | CliActor,
   leaver: Record<string, unknown>,
   reassignToInput: string | undefined,
   requestId: string,
@@ -305,12 +321,7 @@ export async function reassignReports(
     }
     await tx.auditEvents.insertOne({
       at: now,
-      actor: {
-        kind: "person",
-        personId: actor.personId,
-        authUserId: actor.authUserId,
-        role: actor.role,
-      },
+      actor: auditActor(actor),
       action: "person.update",
       target: { type: "person", id: personId },
       before: { version, managerId: before?.managerId ?? null },

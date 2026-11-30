@@ -73,6 +73,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("permissions", ["find"]),
     ],
     hrProvisioner: [
+      // Collection options only, to refuse writes before migration 4 (never documents).
+      on("", ["listCollections"]),
       on("auditEvents", ["insert"]),
       on("departments", ["find"]),
       on("locations", ["find"]),

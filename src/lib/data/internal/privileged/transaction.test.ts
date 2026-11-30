@@ -11,7 +11,7 @@ import { join, relative, sep } from "node:path";
 import type { ClientSession, Db } from "mongodb";
 import { describe, expect, it } from "vitest";
 
-import { transactionContext } from "./transaction";
+import { provisionerContext, transactionContext } from "./transaction";
 
 const root = process.cwd();
 const toPosix = (path: string) => path.split(sep).join("/");
@@ -70,6 +70,22 @@ describe("the transaction context", () => {
     expect(Object.keys(tx.permissions).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
   });
 
+  it("gives the provisioner the same handles, with permissions writable", async () => {
+    const { db, calls } = fakeDatabase();
+    const tx = provisionerContext(db, session);
+    expect(Object.keys(tx).sort()).toEqual([...handles, "permissions", "touchGuards"].sort());
+    expect(Object.keys(tx.permissions).sort()).toEqual(methods);
+    expect(Object.isFrozen(tx)).toBe(true);
+    await tx.permissions.updateOne({}, { $set: {} }, { session: { id: "other" } } as never);
+    expect(calls).toEqual([
+      {
+        collection: "permissions",
+        method: "updateOne",
+        options: expect.objectContaining({ session }),
+      },
+    ]);
+  });
+
   it("runs every handle method in the transaction's session, whatever the caller passes", async () => {
     const { db, calls } = fakeDatabase();
     const tx = transactionContext(db, session);
@@ -102,12 +118,31 @@ describe("the transaction context", () => {
   });
 });
 
+/** The files among `files` (path to text) that contain `token`, sorted. */
+const naming = (token: string, files: [string, string][]) =>
+  files
+    .filter(([, text]) => text.includes(token))
+    .map(([path]) => path)
+    .sort();
+
 describe("organisation guards", () => {
+  it("would catch another file naming them", () => {
+    expect(
+      naming("orgGuards", [
+        ["src/lib/data/internal/provisioner/provisioner.ts", 'tx.touchGuards(["reportingLines"])'],
+        ["src/app/page.tsx", "db.collection(collections.orgGuards)"],
+      ]),
+    ).toEqual(["src/app/page.tsx"]);
+  });
+
   it("are named only where they are defined, granted, seeded and touched", () => {
-    const naming = applicationFiles.filter((file) =>
-      readFileSync(join(root, file), "utf8").includes("orgGuards"),
-    );
-    expect(naming.sort()).toEqual(
+    // rules.ts and the provisioner touch guards through tx.touchGuards and never name the
+    // collection, so they are not listed.
+    const files = applicationFiles.map((file): [string, string] => [
+      file,
+      readFileSync(join(root, file), "utf8"),
+    ]);
+    expect(naming("orgGuards", files)).toEqual(
       [
         "src/lib/data/internal/collections.ts",
         "src/lib/data/internal/migrations/0003-memberships-audit-and-guards.ts",
@@ -126,7 +161,7 @@ function rawClientCalls(source: string): string[] {
   );
 }
 
-describe("privileged modules", () => {
+describe("privileged modules and the provisioner", () => {
   it("recognises a raw client call", () => {
     expect(rawClientCalls('const people = client.db("hr").collection("people");')).toEqual([
       ".db(",
@@ -138,7 +173,8 @@ describe("privileged modules", () => {
     const offending = applicationFiles
       .filter(
         (file) =>
-          file.startsWith("src/lib/data/internal/privileged/") &&
+          (file.startsWith("src/lib/data/internal/privileged/") ||
+            file.startsWith("src/lib/data/internal/provisioner/")) &&
           file !== "src/lib/data/internal/privileged/transaction.ts",
       )
       .flatMap((file) =>

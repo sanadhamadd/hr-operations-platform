@@ -100,6 +100,13 @@ export type Tx = {
   touchGuards(names: readonly OrgGuardId[]): Promise<void>;
 };
 
+/**
+ * The provisioner's transaction context: the same handles, except that permissions is writable.
+ * Only the command-line provisioner receives it (a scan in transaction.test.ts), so grants change
+ * only from the command line.
+ */
+export type ProvisionerTx = Omit<Tx, "permissions"> & { permissions: Handle };
+
 function bind(
   collection: Collection<StoredDocument>,
   session: ClientSession,
@@ -197,6 +204,18 @@ export function transactionContext(
   });
 }
 
+/** The provisioner's context for one attempt. Exported for the shape tests only. */
+export function provisionerContext(
+  db: Db,
+  session: ClientSession,
+  assertOpen: () => void = () => {},
+): ProvisionerTx {
+  return Object.freeze({
+    ...transactionContext(db, session, assertOpen),
+    permissions: bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),
+  });
+}
+
 /** A transaction, with every retry, ran past its time limit and was abandoned. */
 export class TransactionTimeLimit extends Error {
   constructor(limitMs: number) {
@@ -255,11 +274,34 @@ function attempt<T>(
  * The client is the people admin user's. Privileged modules must not query it directly; the scan
  * in transaction.test.ts refuses .db(), .collection() and sessions anywhere else in privileged/.
  */
-export async function inTransaction<T>(
+export function inTransaction<T>(
   client: MongoClient,
   database: string,
   work: (tx: Tx) => Promise<T>,
-  { timeLimitMs = defaultTransactionTimeLimitMs }: { timeLimitMs?: number } = {},
+  options: { timeLimitMs?: number } = {},
+): Promise<T> {
+  return run(client, database, transactionContext, work, options);
+}
+
+/**
+ * The same transaction for the command-line provisioner, whose context can write permissions.
+ * Its client is the provisioner user's; nothing else may call it (scan in transaction.test.ts).
+ */
+export function inProvisionerTransaction<T>(
+  client: MongoClient,
+  database: string,
+  work: (tx: ProvisionerTx) => Promise<T>,
+  options: { timeLimitMs?: number } = {},
+): Promise<T> {
+  return run(client, database, provisionerContext, work, options);
+}
+
+async function run<C, T>(
+  client: MongoClient,
+  database: string,
+  context: (db: Db, session: ClientSession, assertOpen: () => void) => C,
+  work: (tx: C) => Promise<T>,
+  { timeLimitMs = defaultTransactionTimeLimitMs }: { timeLimitMs?: number },
 ): Promise<T> {
   const db = client.db(database);
   const deadline = Date.now() + timeLimitMs;
@@ -268,7 +310,7 @@ export async function inTransaction<T>(
       () => {
         if (Date.now() >= deadline) throw new TransactionTimeLimit(timeLimitMs);
         return attempt(
-          (assertOpen) => work(transactionContext(db, session, assertOpen)),
+          (assertOpen) => work(context(db, session, assertOpen)),
           deadline,
           timeLimitMs,
         );
@@ -281,4 +323,21 @@ export async function inTransaction<T>(
       },
     ),
   );
+}
+
+/**
+ * A collection's validator settings, or null when the collection does not exist. It reads
+ * collection options only, never documents, so the provisioner can refuse to write before the
+ * migration that creates a collection has run: an insert would otherwise create it unvalidated.
+ */
+export async function collectionRules(
+  client: MongoClient,
+  database: string,
+  name: string,
+): Promise<{ validator?: Document; validationLevel?: string; validationAction?: string } | null> {
+  const [info] = await client
+    .db(database)
+    .listCollections({ name }, { nameOnly: false, authorizedCollections: true })
+    .toArray();
+  return info ? ((info as { options?: Document }).options ?? {}) : null;
 }
