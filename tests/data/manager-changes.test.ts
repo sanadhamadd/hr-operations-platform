@@ -334,10 +334,9 @@ describe("valid managers", () => {
 
 describe("the acting member's authority", () => {
   it("is re-checked when it is revoked while their change is in flight", async () => {
-    const other = await addMember({ role: "hr", permissions: ["people.manage"] });
     const target = await addMember({ role: "employee" });
     const xRead = latch("X to read its authority");
-    const yCommitted = latch("Y to revoke X");
+    const yCommitted = latch("the command line to revoke X");
     let attempts = 0;
 
     const x = await serviceWith({
@@ -351,8 +350,31 @@ describe("the acting member's authority", () => {
 
     const change = x.updatePerson(hr.user, String(target.person._id), 1, { jobTitle: "Changed" });
     await xRead.wait();
-    // Y demotes X, which ends X's management and touches the same guard as a revoke would.
-    await service.setRole(other.user, hr.userId, 1, "manager");
+    // The command line revokes X's grant as the provisioner: the grant list is emptied and the
+    // guard every privileged write touches is advanced, in one transaction.
+    const provisioner = await db.as("provisioner");
+    const session = provisioner.client.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const now = new Date();
+        await provisioner
+          .collection<{ _id: string } & Document>(collections.permissions)
+          .updateOne(
+            { _id: hr.userId },
+            { $set: { grants: [], updatedAt: now }, $inc: { version: 1 } },
+            { session },
+          );
+        await provisioner
+          .collection<{ _id: string } & Document>(collections.orgGuards)
+          .updateOne(
+            { _id: "activePeopleManagers" },
+            { $inc: { version: 1 }, $set: { updatedAt: now } },
+            { session },
+          );
+      });
+    } finally {
+      await session.endSession();
+    }
     yCommitted.open();
 
     await expect(change).rejects.toMatchObject({ code: "not_authorized" });

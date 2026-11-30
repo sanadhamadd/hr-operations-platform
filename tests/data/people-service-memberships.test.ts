@@ -118,18 +118,22 @@ const guardVersion = async () =>
   (await root
     .collection<{ _id: string; version: number }>(collections.orgGuards)
     .findOne({ _id: "activePeopleManagers" }))!.version;
-/** Active hr members whose account holds people.manage in the permissions collection. */
+/** People who can manage people: a grant, an active hr membership, and a current person. */
 const activeManagers = async () => {
   const holders = await root
     .collection<{ _id: string }>(collections.permissions)
     .find({ grants: "people.manage" })
     .toArray();
-  return root.collection<{ _id: string }>(collections.memberships).countDocuments({
-    _id: { $in: holders.map((holder) => holder._id) },
-    role: "hr",
-    status: "active",
+  const memberships = await root
+    .collection<{ _id: string } & Document>(collections.memberships)
+    .find({ _id: { $in: holders.map((holder) => holder._id) }, role: "hr", status: "active" })
+    .toArray();
+  return root.collection(collections.people).countDocuments({
+    _id: { $in: memberships.map((membership) => membership.personId) },
+    employmentStatus: { $ne: "terminated" },
   });
 };
+const leaving = { employmentStatus: "terminated" as const, leftOn: new Date("2026-06-30") };
 
 let hr: Awaited<ReturnType<typeof addMember>>;
 
@@ -143,8 +147,8 @@ beforeEach(async () => {
 });
 
 describe("role changes", () => {
-  it("promotes and demotes, clearing permissions when leaving hr, with one audit event", async () => {
-    const other = await addMember();
+  it("demotes an HR member without a grant, with one audit event", async () => {
+    const other = await addMember({ permissions: [] });
     await expect(service.setRole(hr.user, other.userId, 1, "manager")).resolves.toEqual({
       version: 2,
     });
@@ -209,13 +213,41 @@ describe("role changes", () => {
 });
 
 describe("the members who manage people", () => {
-  it("touch the guard when one stops managing people", async () => {
-    const other = await addMember();
+  it.each([
+    ["demoting", (userId: string) => service.setRole(hr.user, userId, 1, "manager")],
+    ["disabling", (userId: string) => service.disable(hr.user, userId, 1)],
+  ])("refuse %s a grant holder until the command line revokes the grant", async (_case, change) => {
+    const holder = await addMember();
     const before = await guardVersion();
-    await service.setRole(hr.user, other.userId, 1, "manager");
-    expect(await guardVersion()).toBe(before + 1);
-    // The grant stays in the permissions collection, but counts only while the role is hr.
-    expect(await membershipOf(other.userId)).toMatchObject({ role: "manager" });
+    await expect(change(holder.userId)).rejects.toMatchObject({ code: "revoke_first" });
+    expect(await membershipOf(holder.userId)).toMatchObject({ role: "hr", status: "active" });
+    expect(await guardVersion()).toBe(before);
+  });
+
+  it("let a grant revoked by the command line stay dormant through demote and promote", async () => {
+    const holder = await addMember();
+    await root
+      .collection<{ _id: string } & Document>(collections.permissions)
+      .updateOne({ _id: holder.userId }, { $set: { grants: [] } });
+    await service.setRole(hr.user, holder.userId, 1, "manager");
+    await service.setRole(hr.user, holder.userId, 2, "hr");
+    const other = await addMember({ role: "employee", permissions: [] });
+    await expect(service.setRole(holder.user, other.userId, 1, "manager")).rejects.toMatchObject({
+      code: "not_authorized",
+    });
+  });
+
+  it("let a grant revoked by the command line stay dormant through disable and enable", async () => {
+    const holder = await addMember();
+    await root
+      .collection<{ _id: string } & Document>(collections.permissions)
+      .updateOne({ _id: holder.userId }, { $set: { grants: [] } });
+    await service.disable(hr.user, holder.userId, 1);
+    await service.enable(hr.user, holder.userId, 2);
+    const other = await addMember({ role: "employee", permissions: [] });
+    await expect(service.setRole(holder.user, other.userId, 1, "manager")).rejects.toMatchObject({
+      code: "not_authorized",
+    });
   });
 
   it("offer no way to revoke a grant, which only the command line may change", () => {
@@ -248,7 +280,9 @@ function latch(name: string, timeoutMs = 5_000) {
  * T1 touches the guard and counts, then waits until T2 has read; T2's snapshot still sees both
  * managing people, and it waits until T1 has committed before it writes.
  */
-describe("two members who manage people demoting each other at once", () => {
+// Demoting or disabling a grant holder is refused (revoke first), so terminating is the change in
+// the app that can end the last manager's ability to act.
+describe("two members who manage people terminating each other at once", () => {
   it("with the guard: exactly one commits, and the other is retried and refused", async () => {
     // Only the two of them manage people.
     await root.collection(collections.memberships).deleteMany({});
@@ -284,20 +318,22 @@ describe("two members who manage people demoting each other at once", () => {
     });
 
     const [one, two] = await Promise.allSettled([
-      first.setRole(a.user, b.userId, 1, "employee").finally(() => t1Committed.open()),
-      second.setRole(b.user, a.userId, 1, "employee"),
+      first
+        .updatePerson(a.user, String(b.person._id), 1, leaving)
+        .finally(() => t1Committed.open()),
+      second.updatePerson(b.user, String(a.person._id), 1, leaving),
     ]);
 
     expect(one.status).toBe("fulfilled");
     expect(t1Attempts).toBe(1);
-    // T2's guard write conflicts with T1's commit; on the retry its actor no longer manages people.
+    // T2's guard write conflicts with T1's commit; on the retry its actor has left.
     expect(t2Attempts).toBe(2);
     expect((two as PromiseRejectedResult).reason).toMatchObject({ code: "not_authorized" });
     expect(await activeManagers()).toBe(1);
     expect(await guardVersion()).toBe(before + 1);
   });
 
-  it("without the guard (control): both commit and nobody manages people", async () => {
+  it("without the guards (control): both commit and nobody can manage people", async () => {
     // Only the two of them manage people.
     await root.collection(collections.memberships).deleteMany({});
     const a = await addMember();
@@ -307,7 +343,8 @@ describe("two members who manage people demoting each other at once", () => {
     const t2Read = latch("T2 to read");
     const t1Committed = latch("T1 to commit");
 
-    // The same steps as the service, minus the guard: check the actor, count, demote the target.
+    // The same steps as the service, minus the guards: check the actor, count the others who can
+    // still act, terminate the target's person.
     const demote = (actorId: string, targetId: string, hooks: ConcurrencyTestHooks) =>
       inTransaction(peopleAdmin.client, db.name, async (tx) => {
         const actor = await tx.memberships.findOne({ _id: actorId });
@@ -327,9 +364,10 @@ describe("two members who manage people demoting each other at once", () => {
         });
         if (others < 1) throw new Error("last people manager");
         await hooks.afterGuard?.();
-        await tx.memberships.updateOne(
-          { _id: targetId },
-          { $set: { role: "employee" }, $inc: { version: 1 } },
+        const target = await tx.memberships.findOne({ _id: targetId });
+        await tx.people.updateOne(
+          { _id: target?.personId },
+          { $set: leaving, $inc: { version: 1 } },
         );
       });
 
@@ -589,7 +627,7 @@ describe("grants in their own collection", () => {
 
 describe("a change that cannot finish in time (Hunter T6a1 L5)", () => {
   it("reports busy, and writes nothing", async () => {
-    const other = await addMember({ role: "employee" });
+    const other = await addMember({ role: "employee", permissions: [] });
     const slow = createPeopleServiceWithTestHooks(
       {
         client: (await db.connect("peopleAdmin")).client,
@@ -603,5 +641,32 @@ describe("a change that cannot finish in time (Hunter T6a1 L5)", () => {
       code: "busy",
     });
     expect(await membershipOf(other.userId)).toMatchObject({ role: "employee", version: 1 });
+  });
+});
+
+describe("who counts as able to manage people (Hunter T6a2 M2)", () => {
+  it("leaves out a grant holder whose person has left", async () => {
+    await root.collection(collections.memberships).deleteMany({});
+    const a = await addMember();
+    const gone = await addMember();
+    await root
+      .collection(collections.people)
+      .updateOne({ _id: gone.person._id as never }, { $set: leaving });
+
+    // A is the last current manager: the leaver's grant does not make up for them.
+    await expect(
+      service.updatePerson(a.user, String(a.person._id), 1, leaving),
+    ).rejects.toMatchObject({ code: "last_people_manager" });
+    expect(await activeManagers()).toBe(1);
+  });
+
+  it("lets a manager leave while another current manager remains", async () => {
+    await root.collection(collections.memberships).deleteMany({});
+    const a = await addMember();
+    const b = await addMember();
+    await expect(service.updatePerson(b.user, String(a.person._id), 1, leaving)).resolves.toEqual({
+      version: 2,
+    });
+    expect(await activeManagers()).toBe(1);
   });
 });
