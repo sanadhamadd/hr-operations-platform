@@ -88,6 +88,25 @@ export type Provisioner = {
    * returned so they can be reported (Hunter T6a3 L2).
    */
   movePermissions(): Promise<{ moved: number; dropped: string[] }>;
+  /** Looks a person up by employee number or work email, for the command line's arguments. */
+  findPerson(
+    by: { employeeNumber: string } | { workEmail: string },
+  ): Promise<{ personId: string; authUserId?: string } | null>;
+  /** An account's membership, or null. */
+  findMembership(userId: string): Promise<MembershipState | null>;
+  /** A department's or location's id by its code, or null. */
+  findCode(kind: "department" | "location", code: string): Promise<string | null>;
+  /**
+   * Refuses an authenticator reset unless the target and the operator are different accounts,
+   * both active hr members whose people are current. With `factorsRemoved`, it also writes the
+   * audit event, in the same transaction as that re-check. The operator is named on the command
+   * line, so the event records it as declared: attribution, not proof.
+   */
+  authenticatorReset(
+    targetUserId: string,
+    operatorUserId: string,
+    factorsRemoved?: number,
+  ): Promise<void>;
 };
 
 /** Pause points for concurrency tests, as in the people service. Production never passes them. */
@@ -313,6 +332,7 @@ function buildProvisioner(
   async function transact<T>(
     stage: "moving" | "migrated",
     work: (tx: ProvisionerTx) => Promise<T>,
+    write = true,
   ): Promise<T> {
     await assertSchema(stage);
     try {
@@ -322,7 +342,7 @@ function buildProvisioner(
         async (tx) => {
           hooks.attempt?.();
           const result = await work(tx);
-          await touchOnce(tx, ["activePeopleManagers"]);
+          if (write) await touchOnce(tx, ["activePeopleManagers"]);
           return result;
         },
         transactionTimeLimitMs === undefined ? {} : { timeLimitMs: transactionTimeLimitMs },
@@ -586,6 +606,98 @@ function buildProvisioner(
         );
         return { changed: true };
       });
+    },
+
+    async findPerson(by) {
+      const filter =
+        "employeeNumber" in by
+          ? { employeeNumber: String(by.employeeNumber) }
+          : { workEmail: String(by.workEmail) };
+      return transact(
+        "migrated",
+        async (tx) => {
+          const person = await tx.people.findOne(filter);
+          if (!person) return null;
+          return {
+            personId: String(person._id),
+            ...(person.authUserId ? { authUserId: String(person.authUserId) } : {}),
+          };
+        },
+        false,
+      );
+    },
+
+    async findMembership(userIdInput) {
+      const userId = accountId(userIdInput);
+      return transact(
+        "migrated",
+        async (tx) => {
+          const membership = await tx.memberships.findOne({ _id: userId });
+          return membership
+            ? {
+                role: membership.role as Role,
+                status: membership.status as MembershipState["status"],
+              }
+            : null;
+        },
+        false,
+      );
+    },
+
+    async findCode(kind, code) {
+      if (typeof code !== "string") return fail("invalid_input", "A code must be text.");
+      return transact(
+        "migrated",
+        async (tx) => {
+          const found = await (kind === "department" ? tx.departments : tx.locations).findOne({
+            code,
+          });
+          return found ? String(found._id) : null;
+        },
+        false,
+      );
+    },
+
+    async authenticatorReset(targetInput, operatorInput, factorsRemoved) {
+      const target = accountId(targetInput);
+      const operator = accountId(operatorInput);
+      if (target === operator) {
+        fail("self_change", "An HR member cannot reset their own authenticator.");
+      }
+      if (
+        factorsRemoved !== undefined &&
+        (!Number.isInteger(factorsRemoved) || factorsRemoved < 0)
+      ) {
+        fail("invalid_input", "factorsRemoved must be a whole number.");
+      }
+      await transact(
+        "migrated",
+        async (tx) => {
+          for (const [userId, who] of [
+            [target, "target"],
+            [operator, "operator"],
+          ] as const) {
+            const membership = await tx.memberships.findOne({ _id: userId });
+            const current =
+              membership?.role === "hr" &&
+              membership.status === "active" &&
+              (await personIsCurrent(tx, membership.personId));
+            if (!current) fail("not_authorized", `The ${who} must be an active HR member.`);
+          }
+          if (factorsRemoved === undefined) return;
+          await tx.auditEvents.insertOne(
+            cliEvent(
+              randomUUID(),
+              "membership.authenticator_reset",
+              { type: "membership", id: target },
+              null,
+              // Declared on the command line: anyone running it can name any HR member.
+              { operator, operatorDeclared: true, factorsRemoved },
+            ),
+          );
+        },
+        factorsRemoved !== undefined,
+      );
     },
 
     async movePermissions() {

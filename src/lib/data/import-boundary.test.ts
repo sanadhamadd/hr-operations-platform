@@ -168,6 +168,13 @@ function violationsIn(file: string, source: string): string[] {
       if (target === null || inData || inDataTests) return [];
       if (target === "access" || target.startsWith("access/")) return [];
       if (inScripts && target === "internal/setup") return [];
+      // The provisioning command line is the provisioner's one importer (eslint.config.mjs).
+      if (
+        file === "src/lib/auth/provisioning.ts" &&
+        target === "internal/provisioner/provisioner"
+      ) {
+        return [];
+      }
       return [`${file} imports internal data module ${specifier}`];
     }),
   );
@@ -409,8 +416,25 @@ describe("the no-restricted-imports rule", () => {
     ["src/lib/auth/example.ts", 'import { value } from "../data/access/requests";'],
     ["scripts/example.ts", 'import { value } from "../src/lib/data/internal/setup";'],
     ["tests/data/example.test.ts", 'import { value } from "@/lib/data/internal/migrations";'],
+    [
+      "src/lib/auth/provisioning.ts",
+      'import { value } from "../data/internal/provisioner/provisioner";',
+    ],
   ])("allows %s importing: %s", async (filePath, code) => {
     expect(await restrictedImportErrors(filePath, code)).toBe(0);
+  });
+
+  // The provisioner exception is exact (eslint.config.mjs and violationsIn).
+  it.each([
+    [
+      "src/lib/auth/provisioning.ts",
+      'import { value } from "../data/internal/provisioner/loader";',
+    ],
+    ["src/lib/auth/provisioning.ts", 'import { value } from "../data/internal/setup";'],
+    ["src/lib/auth/other.ts", 'import { value } from "../data/internal/provisioner/provisioner";'],
+  ])("refuses %s: %s, in the scan and the lint rule", async (file, code) => {
+    expect(violationsIn(file, code)).toHaveLength(1);
+    expect(await restrictedImportErrors(file, code)).toBe(1);
   });
 });
 
