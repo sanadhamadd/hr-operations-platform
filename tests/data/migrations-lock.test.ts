@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
-import type { Db } from "@/lib/data/internal/connection";
+import type { Db, Document } from "@/lib/data/internal/connection";
 import {
   applyMigrations,
   applyMigrationsWithTestHooks,
@@ -24,9 +24,10 @@ afterEach(async () => {
 
 // Short leases, so a test outlives several of them.
 const timing = { lockTtlMs: 300, lockRenewMs: 100 };
-// For the test that must keep its lease: wide enough that a loaded machine, running other test
-// files in parallel, never delays one renewal past the lease.
-const steady = { lockTtlMs: 1_000, lockRenewMs: 200 };
+// For the tests that must keep their lease. Under the full suite's load, one lock write was
+// measured taking 1.5 s, and the server sets the new expiry from when the write started, so a 1 s
+// lease could lapse inside a single slow renewal. 3 s leaves twice the worst seen.
+const steady = { lockTtlMs: 3_000, lockRenewMs: 300 };
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function migration(id: number, calls: number[], up: () => Promise<void> = async () => {}) {
@@ -60,35 +61,69 @@ describe("migration test hooks", () => {
 });
 
 describe("the migration lock lease", () => {
-  it("is renewed past several leases, and holds off a second runner meanwhile", async () => {
-    const { db, admin, root } = await freshDatabase("renewed");
-    const calls: number[] = [];
-    let second: Promise<unknown> | undefined;
+  it(
+    "is renewed past several leases, and holds off a second runner meanwhile",
+    { timeout: 20_000 },
+    async () => {
+      const { db, admin, root } = await freshDatabase("renewed");
+      const calls: number[] = [];
+      let second: Promise<unknown> | undefined;
 
-    const first = applyMigrations(
-      admin,
-      [
-        migration(1, calls, async () => {
-          const other = await db.connectAdmin();
-          // Settled at once into a value, so its expected rejection is never left unhandled.
-          second = applyMigrations(other, [migration(1, [])], {
-            ...steady,
-            lockTimeoutMs: 1_500,
-            lockPollMs: 50,
-          }).then(
-            () => "applied",
-            (error: unknown) => error,
-          );
-          await sleep(3_000);
+      const first = applyMigrations(
+        admin,
+        [
+          migration(1, calls, async () => {
+            const other = await db.connectAdmin();
+            // Settled at once into a value, so its expected rejection is never left unhandled.
+            second = applyMigrations(other, [migration(1, [])], {
+              ...steady,
+              lockTimeoutMs: 1_500,
+              lockPollMs: 50,
+            }).then(
+              () => "applied",
+              (error: unknown) => error,
+            );
+            // More than two leases.
+            await sleep(7_000);
+          }),
+        ],
+        steady,
+      );
+
+      await expect(first).resolves.toEqual({ applied: [1] });
+      expect(String(await second)).toMatch(/holds the lock/);
+      expect(await recordedIds(root)).toEqual([1]);
+      expect(await lockOf(root)).toBeNull();
+    },
+  );
+
+  it("is waited for with reads only, so a waiting runner never contends with renewals", async () => {
+    const { admin, root } = await freshDatabase("waiting_reads");
+    await applyMigrations(admin, [], steady);
+    await root.collection<Document>(collections.schemaMigrationLocks).insertOne({
+      _id: "migrations" as never,
+      owner: "another-runner",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await root.command({ profile: 2 });
+    try {
+      await expect(
+        applyMigrations(admin, [migration(1, [])], {
+          ...steady,
+          lockTimeoutMs: 400,
+          lockPollMs: 50,
         }),
-      ],
-      steady,
-    );
-
-    await expect(first).resolves.toEqual({ applied: [1] });
-    expect(String(await second)).toMatch(/holds the lock/);
-    expect(await recordedIds(root)).toEqual([1]);
-    expect(await lockOf(root)).toBeNull();
+      ).rejects.toThrow(/holds the lock/);
+    } finally {
+      await root.command({ profile: 0 });
+    }
+    const writes = await root.collection("system.profile").countDocuments({
+      ns: `${root.databaseName}.${collections.schemaMigrationLocks}`,
+      op: { $in: ["update", "command"] },
+      "command.findAndModify": { $exists: true },
+    });
+    expect(writes).toBe(0);
+    expect(await lockOf(root)).toMatchObject({ owner: "another-runner" });
   });
 
   it("stops the run when a renewal fails, records nothing and releases the lock", async () => {

@@ -102,6 +102,20 @@ const eslintConfig = defineConfig([
     rules: { "no-restricted-imports": dataRestriction([anyLibData, siblingData], accessMessage) },
   },
   {
+    // The provisioning command line, and it alone, may use the provisioner: the only writer of
+    // people.manage. provisioner.test.ts checks that no other file imports it.
+    files: ["src/lib/auth/provisioning.ts"],
+    rules: {
+      "no-restricted-imports": dataRestriction(
+        [
+          "(^|/)lib/data(/(?!access(/|$)|internal/provisioner/provisioner(\\.ts)?$)|$)",
+          "^(\\./|(\\.\\./)+)data(/(?!access(/|$)|internal/provisioner/provisioner(\\.ts)?$)|$)",
+        ],
+        "provisioning.ts may import only the provisioner and the access modules.",
+      ),
+    },
+  },
+  {
     // The setup command may prepare a database, and nothing else internal.
     files: ["scripts/**"],
     rules: {
