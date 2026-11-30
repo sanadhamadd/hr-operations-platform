@@ -37,6 +37,12 @@ export const collections = {
    * guarded transaction writes one of them, which is what makes concurrent changes conflict.
    */
   orgGuards: "orgGuards",
+  /**
+   * Who holds people.manage, one document per account. Only the command-line provisioner writes it,
+   * so "only the command line grants people.manage" holds in the database itself. Future shard
+   * key: { _id: "hashed" }, like memberships.
+   */
+  permissions: "permissions",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -50,6 +56,7 @@ export const applicationCollections: readonly string[] = [
   collections.memberships,
   collections.auditEvents,
   collections.orgGuards,
+  collections.permissions,
 ];
 
 /** The organisation-wide invariants, each guarded by one orgGuards document seeded by migration. */
