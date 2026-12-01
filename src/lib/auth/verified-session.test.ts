@@ -1,7 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
-import type { JwtPayload, User } from "@supabase/supabase-js";
+import {
+  AuthRetryableFetchError,
+  AuthSessionMissingError,
+  type JwtPayload,
+  type User,
+} from "@supabase/supabase-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The module is server-only; outside Next.js the marker package would throw.
@@ -23,6 +28,8 @@ function verifiedUser(overrides: Partial<User> = {}): User {
     factors: [
       { id: "factor-verified", status: "verified", factor_type: "totp" },
       { id: "factor-pending", status: "unverified", factor_type: "totp" },
+      // Only TOTP factors count (Engineer A's T6b2c note 2).
+      { id: "factor-phone", status: "verified", factor_type: "phone" },
     ],
     ...overrides,
   } as unknown as User;
@@ -46,7 +53,7 @@ function claimsFor(overrides: Partial<JwtPayload> = {}): JwtPayload {
 function clientWith(user: User | null, claims: JwtPayload | null) {
   return {
     auth: {
-      getUser: async () => ({ data: { user }, error: user ? null : { message: "no session" } }),
+      getUser: async () => ({ data: { user }, error: null }),
       getClaims: async () => ({
         data: claims ? { claims } : null,
         error: claims ? null : { message: "no claims" },
@@ -91,6 +98,24 @@ describe("a verified session", () => {
 
   it("is not made without a signed-in user", async () => {
     expect(await verifySession(clientWith(null, claimsFor()))).toBeNull();
+    const missing = {
+      auth: {
+        getUser: async () => ({ data: { user: null }, error: new AuthSessionMissingError() }),
+      },
+    };
+    expect(await verifySession(missing as never)).toBeNull();
+  });
+
+  it("throws, rather than reading as signed out, when the Auth server cannot be reached", async () => {
+    const outage = {
+      auth: {
+        getUser: async () => ({
+          data: { user: null },
+          error: new AuthRetryableFetchError("fetch failed", 0),
+        }),
+      },
+    };
+    await expect(verifySession(outage as never)).rejects.toThrow(/could not verify/);
   });
 
   it("is refused when the claims are missing or belong to another account", async () => {

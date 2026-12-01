@@ -1,6 +1,11 @@
 import "server-only";
 
-import type { JwtPayload, SupabaseClient } from "@supabase/supabase-js";
+import {
+  isAuthApiError,
+  isAuthSessionMissingError,
+  type JwtPayload,
+  type SupabaseClient,
+} from "@supabase/supabase-js";
 
 /*
  * The identity the Auth server verified for one request, and the only input that resolves a user's
@@ -16,7 +21,7 @@ export interface VerifiedSession {
   readonly email: string;
   /** The session's authenticator assurance level; "aal1" when the claims carry none. */
   readonly aal: "aal1" | "aal2";
-  /** The ids of the account's verified authenticator factors. */
+  /** The ids of the account's verified authenticator (TOTP) factors. */
   readonly verifiedFactorIds: readonly string[];
   /** When the access token was issued, in seconds since the epoch. */
   readonly issuedAt: number;
@@ -104,7 +109,18 @@ export async function verifySession(client: AuthClient): Promise<VerifiedSession
     data: { user },
     error: userError,
   } = await client.auth.getUser();
-  if (userError || !user) return null;
+  if (userError) {
+    // A missing or rejected session means signed out. Anything else (the Auth server unreachable,
+    // a 5xx) is an outage, which the session turns into "unavailable", not a sign-in prompt.
+    if (
+      isAuthSessionMissingError(userError) ||
+      (isAuthApiError(userError) && userError.status < 500)
+    ) {
+      return null;
+    }
+    throw new Error("The Auth server could not verify the session.");
+  }
+  if (!user) return null;
 
   const { data, error } = await client.auth.getClaims();
   const claims: JwtPayload | undefined = data?.claims;
@@ -123,7 +139,7 @@ export async function verifySession(client: AuthClient): Promise<VerifiedSession
     email: user.email ?? "",
     aal: claims.aal === "aal2" ? "aal2" : "aal1",
     verifiedFactorIds: (user.factors ?? [])
-      .filter((factor) => factor.status === "verified")
+      .filter((factor) => factor.status === "verified" && factor.factor_type === "totp")
       .map((factor) => factor.id),
     issuedAt,
     sessionId: claims.session_id,

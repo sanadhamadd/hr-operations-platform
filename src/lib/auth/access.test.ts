@@ -4,67 +4,72 @@ import {
   decideAccess,
   homePathFor,
   isProtectedPath,
-  parseMembership,
+  unhandledDecision,
   type Membership,
+  type Refusal,
   type Viewer,
 } from "./access";
 
-function viewer(membership: Membership | null): Viewer {
-  return { userId: "00000000-0000-4000-8000-000000000001", email: "a@example.com", membership };
+function viewer(membership: Membership | null, refusal: Refusal | null = null): Viewer {
+  return {
+    userId: "00000000-0000-4000-8000-000000000001",
+    email: "a@example.com",
+    membership,
+    refusal,
+  };
 }
 
 describe("decideAccess", () => {
   it.each([
     ["no session", null, "employee", "unauthenticated"],
     ["no session", null, "hr", "unauthenticated"],
-    ["no membership", viewer(null), "employee", "no-membership"],
-    ["no membership", viewer(null), "hr", "no-membership"],
-    [
-      "a disabled employee",
-      viewer({ role: "employee", status: "disabled" }),
-      "employee",
-      "disabled",
-    ],
-    ["a disabled HR administrator", viewer({ role: "hr", status: "disabled" }), "hr", "disabled"],
+    ["no membership", viewer(null, "no-membership"), "employee", "no-membership"],
+    ["no membership", viewer(null, "no-membership"), "hr", "no-membership"],
+    ["a disabled member", viewer(null, "disabled"), "employee", "disabled"],
+    ["a disabled member", viewer(null, "disabled"), "hr", "disabled"],
+    ["an outage", viewer(null, "unavailable"), "employee", "unavailable"],
+    ["an outage", viewer(null, "unavailable"), "hr", "unavailable"],
     ["an active employee", viewer({ role: "employee", status: "active" }), "employee", "allow"],
     ["an active employee", viewer({ role: "employee", status: "active" }), "hr", "forbidden"],
-    ["an active HR administrator", viewer({ role: "hr", status: "active" }), "employee", "allow"],
-    ["an active HR administrator", viewer({ role: "hr", status: "active" }), "hr", "allow"],
+    ["an active manager", viewer({ role: "manager", status: "active" }), "employee", "allow"],
+    ["an active manager", viewer({ role: "manager", status: "active" }), "hr", "forbidden"],
+    ["an active HR member", viewer({ role: "hr", status: "active" }), "employee", "allow"],
+    ["an active HR member", viewer({ role: "hr", status: "active" }), "hr", "allow"],
   ] as const)("gives %s in the %s area: %s", (_label, input, area, expected) => {
     expect(decideAccess(input, area)).toBe(expected);
   });
+
+  // Hunter T6b2c 6: an inconsistent viewer is refused, never allowed.
+  it.each([
+    [
+      "a refusal next to a membership",
+      viewer({ role: "hr", status: "active" }, "disabled"),
+      "disabled",
+    ],
+    [
+      "an outage next to a membership",
+      viewer({ role: "hr", status: "active" }, "unavailable"),
+      "unavailable",
+    ],
+    ["neither a membership nor a refusal", viewer(null), "no-membership"],
+    ["an unknown role", viewer({ role: "owner" as never, status: "active" }), "no-membership"],
+    ["a membership that is not active", viewer({ role: "hr", status: "disabled" }), "disabled"],
+  ] as const)("refuses %s", (_label, input, expected) => {
+    expect(decideAccess(input, "hr")).toBe(expected);
+    expect(decideAccess(input, "employee")).toBe(expected);
+  });
 });
 
-describe("parseMembership", () => {
-  it("reads a single known membership row", () => {
-    expect(parseMembership([{ role: "hr_admin", status: "active" }])).toEqual({
-      role: "hr",
-      status: "active",
-    });
-  });
-
-  it.each([
-    ["no rows", []],
-    ["null", null],
-    ["an object instead of rows", { role: "hr_admin", status: "active" }],
-    [
-      "more than one row",
-      [
-        { role: "employee", status: "active" },
-        { role: "hr_admin", status: "active" },
-      ],
-    ],
-    ["an unknown role", [{ role: "owner", status: "active" }]],
-    ["an unknown status", [{ role: "hr_admin", status: "pending" }]],
-    ["a role with different case", [{ role: "HR_ADMIN", status: "active" }]],
-  ])("treats %s as no membership", (_label, rows) => {
-    expect(parseMembership(rows)).toBeNull();
+describe("unhandledDecision", () => {
+  it("refuses a decision no switch knows", () => {
+    expect(() => unhandledDecision("second-factor" as never)).toThrow(/Unhandled access decision/);
   });
 });
 
 describe("homePathFor", () => {
   it("sends each role to its own portal", () => {
     expect(homePathFor("employee")).toBe("/chat");
+    expect(homePathFor("manager")).toBe("/chat");
     expect(homePathFor("hr")).toBe("/admin/inbox");
   });
 });

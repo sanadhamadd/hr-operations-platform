@@ -4,6 +4,7 @@ import { createAccount } from "@/lib/auth/provisioning";
 
 import {
   admin,
+  disableMembershipOnly,
   Browser,
   createTestUser,
   deleteTestUsers,
@@ -157,7 +158,8 @@ describe("an active HR administrator", () => {
     const response = await hrBrowser.get("/api/admin/access");
 
     expect(response.status).toBe(200);
-    expect(JSON.parse(response.body)).toEqual({ role: "hr" });
+    // createTestUser("hr") grants people.manage, which the HR API now reports.
+    expect(JSON.parse(response.body)).toEqual({ role: "hr", managesPeople: true });
   });
 });
 
@@ -194,12 +196,7 @@ describe("sign-in outcomes", () => {
 
   it("refuses an account whose membership is disabled", async () => {
     const user = await createTestUser("employee", "disabled");
-    const { error } = await admin.rpc("provision_membership", {
-      target_user_id: user.userId,
-      new_role: "employee",
-      new_status: "disabled",
-    });
-    expect(error).toBeNull();
+    await disableMembershipOnly(user);
 
     const browser = new Browser();
     const response = await signIn(browser, user);

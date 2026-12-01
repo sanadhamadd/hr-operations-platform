@@ -37,9 +37,10 @@ process.env.MONGODB_DATABASE = inject("mongoDatabase");
  * MongoDB. Accounts where the stores agree must keep their access across the move. Accounts where
  * they disagree show which store the session reads: every HTTP expectation is computed from the
  * store named by sessionStore, so these cases fail until the session really reads that store
- * (Hunter T6b1 M1). The cutover changes sessionStore to "mongo" and nothing else here.
+ * (Hunter T6b1 M1). The cutover set sessionStore to "mongo": the disagreement accounts now follow
+ * MongoDB, and an account only PostgreSQL holds is refused.
  */
-const sessionStore: "postgres" | "mongo" = "postgres";
+const sessionStore: "postgres" | "mongo" = "mongo";
 
 type Classification = "agree" | "mongoOnly" | { wider: "postgres" | "mongo" | "neither" };
 type ContractCase = SeedOptions & { expected: Classification };
@@ -101,6 +102,12 @@ const cases: ContractCase[] = [
     expected: { wider: "postgres" },
   },
   {
+    label: "pg-only-hr",
+    postgres: { role: "hr_admin", status: active },
+    mongo: null,
+    expected: { wider: "postgres" },
+  },
+  {
     label: "pg-only-employee",
     postgres: { role: "employee", status: active },
     mongo: null,
@@ -142,7 +149,8 @@ async function mongoMembership({ user }: SignedInAccount): Promise<AppMembership
 }
 
 /** What a membership decides: no access, disabled, or access with a role. */
-type Decision = "no-membership" | "disabled" | { role: string };
+/** managesPeople is known only from the application's reader, which reads the grant. */
+type Decision = "no-membership" | "disabled" | { role: string; managesPeople?: boolean };
 
 function decisionOf(membership: AppMembership): Decision {
   if (!membership) return "no-membership";
@@ -155,10 +163,10 @@ function decisionOf(membership: AppMembership): Decision {
  */
 async function applicationDecision({ user }: SignedInAccount): Promise<Decision> {
   try {
-    return {
-      role: (await resolveCapabilities(createVerifiedSessionForTests({ authUserId: user.userId })))
-        .role,
-    };
+    const capabilities = await resolveCapabilities(
+      createVerifiedSessionForTests({ authUserId: user.userId }),
+    );
+    return { role: capabilities.role, managesPeople: capabilities.managesPeople };
   } catch (error) {
     if (!(error instanceof AccessDenied)) throw error;
     if (error.reason === "disabled") return "disabled";
@@ -174,7 +182,13 @@ async function sessionDecision(account: SignedInAccount): Promise<Decision> {
     : applicationDecision(account);
 }
 
-type Expected = { login: string; api: { status: number; body: unknown }; adminInbox: number };
+type Expected = {
+  login: string;
+  api: { status: number; body: unknown };
+  adminInbox: number;
+  chat: number;
+  adminApi: { status: number; body: unknown };
+};
 
 /** What the application must answer for a decision. */
 function expectedFor(decision: Decision): Expected {
@@ -183,6 +197,8 @@ function expectedFor(decision: Decision): Expected {
       login: `/login?error=${decision}`,
       api: { status: 403, body: { error: decision } },
       adminInbox: 307,
+      chat: 307,
+      adminApi: { status: 403, body: { error: decision } },
     };
   }
   const hr = decision.role === "hr";
@@ -190,6 +206,10 @@ function expectedFor(decision: Decision): Expected {
     login: hr ? "/admin/inbox" : "/chat",
     api: { status: 200, body: { role: decision.role, status: active } },
     adminInbox: hr ? 200 : 307,
+    chat: 200,
+    adminApi: hr
+      ? { status: 200, body: { role: "hr", managesPeople: decision.managesPeople } }
+      : { status: 403, body: { error: "forbidden" } },
   };
 }
 
@@ -222,9 +242,14 @@ describe("the membership contract between PostgreSQL and MongoDB", () => {
     // The reader uses the application's least-privileged user, not the provisioner.
     expect(getDatabase().client.options.credentials?.username).toBe("hr-app");
     for (const { contract, account } of seeded) {
-      expect(await applicationDecision(account), contract.label).toEqual(
-        decisionOf(await mongoMembership(account)),
-      );
+      const decision = await applicationDecision(account);
+      expect(
+        typeof decision === "string" ? decision : { role: decision.role },
+        contract.label,
+      ).toEqual(decisionOf(await mongoMembership(account)));
+      if (typeof decision !== "string") {
+        expect(decision.managesPeople, contract.label).toBe(Boolean(contract.mongo?.peopleManage));
+      }
     }
   });
 
@@ -244,7 +269,7 @@ describe("the membership contract between PostgreSQL and MongoDB", () => {
     ).toEqual(expected);
   });
 
-  it(`answers the session API and the HR console from ${sessionStore}`, async () => {
+  it(`answers the session API, the portals and the HR API from ${sessionStore}`, async () => {
     for (const { contract, account } of seeded) {
       const expected = expectedFor(await sessionDecision(account));
       const browser = sessionBrowserFor(account);
@@ -258,6 +283,15 @@ describe("the membership contract between PostgreSQL and MongoDB", () => {
       if (expected.adminInbox !== 200) {
         expect(inbox.location, contract.label).toBe("/access-denied");
       }
+
+      // The widened sweep (Engineer A's note 2): the employee portal and the HR API as well.
+      const chat = await browser.get("/chat");
+      expect(chat.status, contract.label).toBe(expected.chat);
+      if (expected.chat !== 200) expect(chat.location, contract.label).toBe("/access-denied");
+
+      const adminApi = await browser.get("/api/admin/access");
+      expect(adminApi.status, contract.label).toBe(expected.adminApi.status);
+      expect(JSON.parse(adminApi.body), contract.label).toEqual(expected.adminApi.body);
     }
   });
 

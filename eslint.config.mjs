@@ -116,6 +116,20 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    // The session resolves the verified user's capabilities: the policy module, and nothing else
+    // internal. import-boundary.test.ts holds the same rule.
+    files: ["src/lib/auth/session.ts"],
+    rules: {
+      "no-restricted-imports": dataRestriction(
+        [
+          "(^|/)lib/data(/(?!access(/|$)|internal/policy(\\.ts)?$)|$)",
+          "^(\\./|(\\.\\./)+)data(/(?!access(/|$)|internal/policy(\\.ts)?$)|$)",
+        ],
+        "The session may import only the policy module and the access modules.",
+      ),
+    },
+  },
+  {
     // The membership contract suite compares PostgreSQL with what the application itself reads from
     // MongoDB, so it alone among the integration tests uses that reader: the policy and client
     // modules, nothing else internal (Hunter T6b1 M2). import-boundary.test.ts holds the same rule.
