@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import { inject } from "vitest";
 
+import { createVerifiedSessionForTests, type VerifiedSession } from "@/lib/auth/verified-session";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { userNames } from "@/lib/data/internal/setup";
@@ -27,6 +28,10 @@ export async function useAppDatabase(fileUrl: string): Promise<{ db: TestDatabas
 
 let sequence = 0;
 const next = () => (++sequence).toString().padStart(4, "0");
+/** A verified session for an account, as session.ts would build after the Auth server verified it. */
+export const sessionFor = (authUserId: string): VerifiedSession =>
+  createVerifiedSessionForTests({ authUserId });
+
 export const accountId = () => `00000000-0000-4000-8000-${next().padStart(12, "0")}`;
 const tracked = () => ({ createdAt: new Date(), updatedAt: new Date(), version: 1 });
 

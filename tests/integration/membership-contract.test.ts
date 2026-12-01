@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 // The application's own MongoDB reader (Hunter T6b1 M2). This file alone among the integration
 // tests may import it (eslint.config.mjs, import-boundary.test.ts). server-only refuses to load
 // outside a server bundle, so it is stubbed for this test process.
+import { createVerifiedSessionForTests } from "@/lib/auth/verified-session";
 import { getDatabase } from "@/lib/data/internal/client";
 import { AccessDenied, resolveCapabilities } from "@/lib/data/internal/policy";
 
@@ -154,7 +155,10 @@ function decisionOf(membership: AppMembership): Decision {
  */
 async function applicationDecision({ user }: SignedInAccount): Promise<Decision> {
   try {
-    return { role: (await resolveCapabilities(user.userId)).role };
+    return {
+      role: (await resolveCapabilities(createVerifiedSessionForTests({ authUserId: user.userId })))
+        .role,
+    };
   } catch (error) {
     if (!(error instanceof AccessDenied)) throw error;
     if (error.reason === "disabled") return "disabled";
