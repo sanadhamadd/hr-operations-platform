@@ -5,17 +5,9 @@ import { AuthPage } from "@/components/auth/auth-page";
 import styles from "@/components/auth/auth.module.css";
 import { safeRedirectPath } from "@/lib/auth/redirect";
 
-export const metadata: Metadata = { title: "Sign in" };
+import { loginMessages } from "./messages";
 
-const errorMessages: Record<string, string> = {
-  missing: "Enter your email address and password.",
-  invalid: "The email address or password is incorrect.",
-  disabled: "This account has been disabled. Contact the HR team if you need access.",
-  "no-membership":
-    "This account has not been given access to the platform. Contact the HR team if you need access.",
-  link: "This link is invalid, has expired or was already used. Ask the HR team for a new invitation, or request a new password reset link.",
-  unavailable: "Sign-in is temporarily unavailable. Try again shortly.",
-};
+export const metadata: Metadata = { title: "Sign in" };
 
 function firstValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
@@ -24,7 +16,7 @@ function firstValue(value: string | string[] | undefined): string | undefined {
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const params = await searchParams;
   const next = safeRedirectPath(firstValue(params.next), null);
-  const error = errorMessages[firstValue(params.error) ?? ""];
+  const error = loginMessages[firstValue(params.error) ?? ""];
   const signedOut = firstValue(params.signed_out) === "1";
   const passwordChanged = firstValue(params.notice) === "password-changed";
 

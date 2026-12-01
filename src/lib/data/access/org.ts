@@ -2,6 +2,7 @@ import "server-only";
 
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
+import { readTimeLimitMs } from "./read-limits";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
 
 /*
@@ -20,7 +21,10 @@ export async function listDepartments(caps: Capabilities): Promise<Department[]>
   const rows = await readAccessData(() =>
     getDatabase()
       .collection(collections.departments)
-      .find({}, { projection: { code: 1, name: 1 }, sort: { name: 1 }, limit })
+      .find(
+        {},
+        { projection: { code: 1, name: 1 }, sort: { name: 1 }, limit, maxTimeMS: readTimeLimitMs },
+      )
       .toArray(),
   );
   return rows.map((row) => ({
@@ -35,7 +39,15 @@ export async function listLocations(caps: Capabilities): Promise<Location[]> {
   const rows = await readAccessData(() =>
     getDatabase()
       .collection(collections.locations)
-      .find({}, { projection: { code: 1, name: 1, timeZone: 1 }, sort: { name: 1 }, limit })
+      .find(
+        {},
+        {
+          projection: { code: 1, name: 1, timeZone: 1 },
+          sort: { name: 1 },
+          limit,
+          maxTimeMS: readTimeLimitMs,
+        },
+      )
       .toArray(),
   );
   return rows.map((row) => ({

@@ -65,7 +65,14 @@ export async function POST(request: NextRequest) {
     case "disabled":
     case "forbidden":
       await endRefusedSession(supabase);
-      return backToLogin(decision === "unauthenticated" ? "unavailable" : decision, null);
+      return backToLogin(
+        decision === "unauthenticated"
+          ? "unavailable"
+          : decision === "disabled" && viewer?.reason === "left"
+            ? "left"
+            : decision,
+        null,
+      );
     default:
       return unhandledDecision(decision);
   }
