@@ -2,16 +2,16 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { disableMember, inviteMember } from "@/lib/auth/provisioning";
-
 import {
   admin,
   appUrl,
   Browser,
   createTestUser,
   deleteTestUsers,
+  disableTestUser,
   expectNoCredentialLeaks,
   latestEmailHtml,
+  inviteTestUser,
   mailpitUrl,
   signedInBrowser,
   signIn,
@@ -165,7 +165,7 @@ describe("requesting a password reset", () => {
   it("answers every address the same way, padded to the same minimum time", async () => {
     const known = await createTestUser("employee", "reset-known");
     const disabled = await createTestUser("employee", "reset-disabled");
-    await disableMember(admin, disabled.userId);
+    await disableTestUser(disabled);
     const unknown = `it.reset-unknown.${randomUUID().slice(0, 8)}@example.com`;
 
     const results = [];
@@ -231,8 +231,7 @@ describe("requesting a password reset", () => {
   // This test records today's behaviour so the fix shows up as a deliberate change.
   it("known gap: an invited user who has not accepted can still be sent a working reset", async () => {
     const email = `it.reset-invited.${randomUUID().slice(0, 8)}@example.com`;
-    const userId = await inviteMember(admin, email, "employee");
-    trackUser(userId);
+    await inviteTestUser(email, "employee");
     await latestEmailHtml(email);
 
     const { response } = await requestReset(email, uniqueClient());
@@ -345,7 +344,7 @@ describe("completing a password reset", () => {
   it("gives a banned account no usable session from a reset link", async () => {
     const user = await createTestUser("employee", "reset-banned");
     const link = await generatedResetLink(user.email);
-    await disableMember(admin, user.userId);
+    await disableTestUser(user);
 
     const browser = new Browser();
     expect((await openResetLink(browser, link)).location).toBe("/login?error=link");

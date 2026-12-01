@@ -1,10 +1,14 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
   assertMembershipRole,
-  assertRole,
   assertSyntheticEmail,
+  commandEnvironment,
   createAdminClient,
   parseArguments,
   ProvisioningError,
@@ -27,13 +31,11 @@ describe("provisioning input checks", () => {
     expect(() => assertSyntheticEmail(email)).toThrow("example.com");
   });
 
-  it("accepts only the two PostgreSQL roles, and the three MongoDB roles", () => {
+  it("accepts only the three membership roles", () => {
     expect(assertMembershipRole("manager")).toBe("manager");
     expect(() => assertMembershipRole("hr_admin")).toThrow();
-    expect(assertRole("employee")).toBe("employee");
-    expect(assertRole("hr")).toBe("hr");
-    expect(() => assertRole("admin")).toThrow();
-    expect(() => assertRole("")).toThrow();
+    expect(() => assertMembershipRole("admin")).toThrow();
+    expect(() => assertMembershipRole("")).toThrow();
   });
 
   it("requires the secret key to create an admin client", () => {
@@ -60,6 +62,10 @@ function fakeStores(
     factors: ["f1", "f2"],
     mongoError: undefined as Error | undefined,
     onList: undefined as (() => void) | undefined,
+    /** Whether PostgreSQL has a membership, for set_membership_status. */
+    inPostgres: true,
+    /** Whether set_membership_role finds a role to change. */
+    roleChanges: true,
   };
   const step = (name: string) => {
     log.push(name);
@@ -76,12 +82,21 @@ function fakeStores(
     }
   };
   const admin = {
-    rpc: async (name: string, args: { new_role: string; new_status: string }) =>
-      result(
+    rpc: async (name: string, args: { new_role: string; new_status: string }) => {
+      if (name === "set_membership_role") {
+        const changed = result(`postgres role ${args.new_role}`);
+        return changed.error ? changed : { data: state.roleChanges ? 1 : 0, error: null };
+      }
+      if (name === "set_membership_status") {
+        const changed = result(`postgres status ${args.new_status}`);
+        return changed.error ? changed : { data: state.inPostgres ? 1 : 0, error: null };
+      }
+      return result(
         name === "end_user_sessions"
           ? "postgres end-sessions"
           : `postgres ${args.new_role} ${args.new_status}`,
-      ),
+      );
+    },
     auth: {
       admin: {
         listUsers: async () => ({
@@ -250,26 +265,74 @@ describe("reset-authenticator (Engineer A's note 2, Hunter T6a4 M2)", () => {
 });
 
 describe("cut-offs and reverts (Hunter T6a4 M1, L1, L3)", () => {
-  it("disables an account MongoDB has no membership for: PostgreSQL and the ban", async () => {
+  it("disables and re-enables an account MongoDB has no membership for, keeping its PostgreSQL role (Review C)", async () => {
     const { stores, log } = fakeStores(null);
     await expect(runCommand(stores, ["disable", "target@example.com"])).resolves.toMatch(
       /only PostgreSQL was changed/,
     );
-    expect(log).toEqual(["postgres employee disabled", "supabase ban"]);
+    await expect(runCommand(stores, ["enable", "target@example.com"])).resolves.toMatch(
+      /only PostgreSQL was changed/,
+    );
+    // Status only: provision_membership, which would set a role, is never called.
+    expect(log).toEqual([
+      "postgres status disabled",
+      "supabase ban",
+      "supabase unban",
+      "postgres status active",
+    ]);
   });
 
-  it("demotes such an account in PostgreSQL, but refuses to promote or enable it", async () => {
+  it("says on enable that a role dropped by an earlier disable must be set again (Review A)", async () => {
+    const { stores } = fakeStores(null);
+    await expect(runCommand(stores, ["enable", "target@example.com"])).resolves.toMatch(
+      /the role was not kept; set it with role/,
+    );
+  });
+
+  it("bans, then fails, when disabling an account with no membership in either store", async () => {
+    const { stores, log, state } = fakeStores(null);
+    state.inPostgres = false;
+    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
+      /it is banned, nothing more/,
+    );
+    expect(log).toEqual(["postgres status disabled", "supabase ban"]);
+  });
+
+  it("refuses to enable an account with no membership in either store", async () => {
+    const { stores, state } = fakeStores(null);
+    state.inPostgres = false;
+    await expect(runCommand(stores, ["enable", "target@example.com"])).rejects.toThrow(
+      /run create first/,
+    );
+  });
+
+  it("demotes such an account in PostgreSQL, but refuses to promote it", async () => {
     const demotion = fakeStores(null);
-    await runCommand(demotion.stores, ["role", "target@example.com", "employee"]);
-    expect(demotion.log).toEqual(["postgres employee active"]);
+    await expect(
+      runCommand(demotion.stores, ["role", "target@example.com", "employee"]),
+    ).resolves.toMatch(/its status unchanged/);
+    expect(demotion.log).toEqual(["postgres role employee"]);
     const promotion = fakeStores(null);
     await expect(
       runCommand(promotion.stores, ["role", "target@example.com", "hr"]),
     ).rejects.toThrow(/create or invite/);
-    await expect(runCommand(promotion.stores, ["enable", "target@example.com"])).rejects.toThrow(
-      /create or invite/,
-    );
     expect(promotion.log).toEqual([]);
+  });
+
+  it("keeps a disabled PostgreSQL-only account disabled through a role change (Hunter T6a5 M1)", async () => {
+    const { stores, log } = fakeStores(null);
+    await runCommand(stores, ["disable", "target@example.com"]);
+    await runCommand(stores, ["role", "target@example.com", "employee"]);
+    expect(log).toEqual(["postgres status disabled", "supabase ban", "postgres role employee"]);
+    expect(log.some((line) => line.includes("active"))).toBe(false);
+  });
+
+  it("refuses a PostgreSQL-only role change that would change nothing there", async () => {
+    const { stores, state } = fakeStores(null);
+    state.roleChanges = false;
+    await expect(runCommand(stores, ["role", "target@example.com", "manager"])).rejects.toThrow(
+      /Nothing to change/,
+    );
   });
 
   it("keeps PostgreSQL narrowed when MongoDB's outcome is unknown", async () => {
@@ -317,6 +380,102 @@ describe("the command line's arguments", () => {
     await expect(runCommand(stores, ["move-permissions"])).resolves.toMatch(
       new RegExp(`dropped 1 \\(accounts ${operatorId}\\).*data:setup`),
     );
+  });
+});
+
+describe("what a command loads (Hunter T6a4 L4)", () => {
+  it("reads exactly four settings, and none of the other passwords in the files", () => {
+    const directory = mkdtempSync(join(tmpdir(), "hr-provision-env-"));
+    writeFileSync(
+      join(directory, ".env.local"),
+      "SUPABASE_URL=http://127.0.0.1:54321\nSUPABASE_SECRET_KEY=sb_secret_x\n" +
+        "SUPABASE_PUBLISHABLE_KEY=sb_publishable_x\n" +
+        "MONGODB_URL=mongodb://hr-app:app@127.0.0.1/\n" +
+        "MONGODB_PEOPLE_ADMIN_URL=mongodb://hr-people-admin:pa@127.0.0.1/\n" +
+        "MONGODB_DATABASE=hr_operations\n",
+    );
+    writeFileSync(
+      join(directory, ".env.data"),
+      "MONGODB_PEOPLE_ADMIN_PASSWORD=people\nMONGODB_PROVISIONER_PASSWORD=p\n" +
+        "MONGODB_PROVISIONER_URL=mongodb://hr-provisioner:p@127.0.0.1/\n",
+    );
+    const before = { ...process.env };
+    const settings = commandEnvironment(directory, {});
+    // Nothing read from the files reaches the process environment.
+    expect(process.env).toEqual(before);
+    expect(settings).toEqual({
+      SUPABASE_URL: "http://127.0.0.1:54321",
+      SUPABASE_SECRET_KEY: "sb_secret_x",
+      MONGODB_DATABASE: "hr_operations",
+      MONGODB_PROVISIONER_URL: "mongodb://hr-provisioner:p@127.0.0.1/",
+    });
+    // A value already in the environment wins over the file.
+    expect(commandEnvironment(directory, { MONGODB_DATABASE: "other" }).MONGODB_DATABASE).toBe(
+      "other",
+    );
+  });
+
+  it("strips matching quotes and refuses a key given twice (Hunter T6a5 L2)", () => {
+    const directory = mkdtempSync(join(tmpdir(), "hr-provision-env-"));
+    writeFileSync(
+      join(directory, ".env.local"),
+      "SUPABASE_URL=\"http://127.0.0.1:54321\"\nexport MONGODB_DATABASE='hr_operations'\n",
+    );
+    writeFileSync(
+      join(directory, ".env.data"),
+      "MONGODB_PROVISIONER_URL=a\nMONGODB_PROVISIONER_URL=b\n",
+    );
+    expect(() => commandEnvironment(directory, {})).toThrow(
+      "MONGODB_PROVISIONER_URL appears more than once in .env.data.",
+    );
+    writeFileSync(join(directory, ".env.data"), "MONGODB_PROVISIONER_URL=a\n");
+    expect(commandEnvironment(directory, {})).toMatchObject({
+      SUPABASE_URL: "http://127.0.0.1:54321",
+      MONGODB_DATABASE: "hr_operations",
+    });
+  });
+
+  it("refuses unknown options, so a typo is never dropped (Hunter T6a5 L3)", async () => {
+    const { stores, log } = fakeStores();
+    await expect(
+      runCommand(stores, ["disable", "target@example.com", "--reasign-to", "LW-0003"]),
+    ).rejects.toThrow("Unknown option for disable: --reasign-to.");
+    await expect(runCommand(stores, ["grant", "target@example.com", "--root"])).rejects.toThrow(
+      /Unknown option/,
+    );
+    expect(log).toEqual([]);
+  });
+
+  it("is not loaded from env files by the npm script, whose flags are pinned", () => {
+    const script = JSON.parse(readFileSync("package.json", "utf8")).scripts["auth:provision"];
+    expect(script).not.toMatch(/--env-file/);
+    expect(script.split(" ")).toEqual(
+      expect.arrayContaining([
+        "--experimental-transform-types",
+        "--import",
+        "./src/lib/data/internal/provisioner/register.ts",
+        "src/lib/auth/provisioning.ts",
+      ]),
+    );
+  });
+
+  it("leaves PostgreSQL memberships to provisioning.ts alone among application files", () => {
+    const files = (directory: string): string[] =>
+      readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory()
+          ? files(join(directory, entry.name))
+          : /\.(ts|tsx|mjs)$/.test(entry.name) && !/\.test\./.test(entry.name)
+            ? [join(directory, entry.name)]
+            : [],
+      );
+    // Application code only: tests call these functions on purpose (fixtures that seed both
+    // stores, and the checks that the REST API refuses them), so test files are out of scope.
+    const writers = files("src").filter((file) =>
+      /provision_membership|set_membership_status|set_membership_role/.test(
+        readFileSync(file, "utf8"),
+      ),
+    );
+    expect(writers).toEqual([join("src", "lib", "auth", "provisioning.ts")]);
   });
 });
 
