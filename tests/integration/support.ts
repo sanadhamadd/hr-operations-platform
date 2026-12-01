@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, expect, inject } from "vitest";
 
 import {
@@ -329,67 +329,99 @@ export async function seedBoth({ label, postgres, mongo }: SeedOptions): Promise
 }
 
 /** PostgreSQL's role names in the application's terms; used by the contract suite alone. */
-const fromPostgres: Record<string, string> = { hr_admin: "hr", employee: "employee" };
+export const fromPostgres: Record<string, string> = { hr_admin: "hr", employee: "employee" };
 
-/** The account's PostgreSQL membership, read as the account itself, as the session reads it. */
-export async function postgresMembership(user: TestUser): Promise<StoredMembership> {
+/** A membership in the application's terms, whichever store it came from. */
+export type AppMembership = { role: string; status: "active" | "disabled" } | null;
+
+export function postgresInAppTerms(postgres: StoredMembership): AppMembership {
+  return postgres
+    ? { role: fromPostgres[postgres.role] ?? postgres.role, status: postgres.status }
+    : null;
+}
+
+/**
+ * A contract account with one sign-in, made outside the application with the publishable key and
+ * reused for every read and request (Hunter T6b1 L3), so the suite stays well under the Auth
+ * server's sign-in limit. Refused accounts get a real session this way too.
+ */
+export type SignedInAccount = { user: TestUser; client: SupabaseClient; session: Session };
+
+export async function signInOnce(user: TestUser): Promise<SignedInAccount> {
   const client = publicClient();
-  const { error: signInError } = await client.auth.signInWithPassword({
+  const { data, error } = await client.auth.signInWithPassword({
     email: user.email,
     password: user.password,
   });
-  if (signInError) throw new Error(`Could not sign in: ${signInError.message}`);
+  if (error || !data.session) throw new Error(`Could not sign in: ${error?.message}`);
+  return { user, client, session: data.session };
+}
+
+/** The account's PostgreSQL membership, read as the account itself, as the session reads it today. */
+export async function postgresMembership({ client }: SignedInAccount): Promise<StoredMembership> {
   const { data, error } = await client.rpc("current_membership");
-  // Only this session ends; a global sign-out would end the account's other test sessions too.
-  await client.auth.signOut({ scope: "local" });
   if (error) throw new Error(`Could not read the membership: ${error.message}`);
   const rows = data as { role: string; status: "active" | "disabled" }[];
   return rows.length === 1 ? { role: rows[0].role, status: rows[0].status } : null;
 }
 
-export type ContractReport = { agree: string[]; disagree: string[]; mongoOnly: string[] };
+/** How much access a membership gives: none, the employee portal, or the HR console as well. */
+function reach(membership: AppMembership): number {
+  if (!membership || membership.status !== "active") return 0;
+  return membership.role === "hr" ? 2 : 1;
+}
+
+export type Disagreement = {
+  email: string;
+  /** Which store gives more access; "neither" when they differ without either reaching further. */
+  wider: "postgres" | "mongo" | "neither";
+};
+export type ContractReport = { agree: string[]; disagree: Disagreement[]; mongoOnly: string[] };
 
 /**
  * Whether the two stores agree for the given accounts: the rollback check of the cutover's
  * decision 2. A revert to PostgreSQL is safe only while disagree and mongoOnly are both empty.
- * mongoOnly holds every account MongoDB grants something PostgreSQL cannot express: a membership
- * PostgreSQL lacks, or the manager role. Reads go through the provisioner, since integration tests
- * do not use the MongoDB driver; a whole-database reconciliation is a separate report.
+ * mongoOnly holds only what PostgreSQL cannot express and gives no different access: a MongoDB
+ * manager whose PostgreSQL record is employee with the same status (Hunter T6b1 M3). Every other
+ * difference is a disagreement, labelled with the store that reaches further. `readMongo` returns
+ * MongoDB's membership in the application's terms.
  */
-export async function contractHolds(users: TestUser[]): Promise<ContractReport> {
+export async function contractHolds(
+  accounts: SignedInAccount[],
+  readMongo: (account: SignedInAccount) => Promise<AppMembership>,
+): Promise<ContractReport> {
   const report: ContractReport = { agree: [], disagree: [], mongoOnly: [] };
-  for (const user of users) {
-    const postgres = await postgresMembership(user);
-    const mongo = await stores.provisioner.findMembership(user.userId);
-    if (mongo && (!postgres || mongo.role === "manager")) {
-      report.mongoOnly.push(user.email);
-    } else if (
+  for (const account of accounts) {
+    const postgres = postgresInAppTerms(await postgresMembership(account));
+    const mongo = await readMongo(account);
+    const { email } = account.user;
+    if (
       (!postgres && !mongo) ||
-      (postgres &&
-        mongo &&
-        fromPostgres[postgres.role] === mongo.role &&
-        postgres.status === mongo.status)
+      (postgres && mongo && postgres.role === mongo.role && postgres.status === mongo.status)
     ) {
-      report.agree.push(user.email);
+      report.agree.push(email);
+    } else if (
+      postgres &&
+      mongo?.role === "manager" &&
+      postgres.role === "employee" &&
+      postgres.status === mongo.status
+    ) {
+      report.mongoOnly.push(email);
     } else {
-      report.disagree.push(user.email);
+      const difference = reach(postgres) - reach(mongo);
+      report.disagree.push({
+        email,
+        wider: difference > 0 ? "postgres" : difference < 0 ? "mongo" : "neither",
+      });
     }
   }
   return report;
 }
 
-/**
- * A browser holding a session made outside the application, with the publishable key, so an
- * account the application refuses at sign-in can still present a real session to it.
- */
-export async function sessionBrowserFor(user: TestUser): Promise<Browser> {
-  const { data, error } = await publicClient().auth.signInWithPassword({
-    email: user.email,
-    password: user.password,
-  });
-  if (error || !data.session) throw new Error(`Could not sign in: ${error?.message}`);
+/** A browser presenting the account's one session to the application. */
+export function sessionBrowserFor({ session }: SignedInAccount): Browser {
   const browser = new Browser();
-  browser.writeSession(data.session as unknown as Record<string, unknown>);
+  browser.writeSession(session as unknown as Record<string, unknown>);
   return browser;
 }
 
