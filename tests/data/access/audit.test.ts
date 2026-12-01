@@ -12,7 +12,7 @@ import type { Db, Document } from "@/lib/data/internal/connection";
 import { resolveCapabilities, type Capabilities } from "@/lib/data/internal/policy";
 
 import type { TestDatabase } from "../support";
-import { addMember, addOrg, useAppDatabase, type Org } from "./fixtures";
+import { addMember, addOrg, useAppDatabase, type Org, sessionFor } from "./fixtures";
 
 let db: TestDatabase;
 let root: Db;
@@ -43,7 +43,9 @@ beforeAll(async () => {
     peopleHr: { role: "hr", permissions: ["people.manage"] },
   })) {
     const member = await addMember(root, org, membership);
-    viewers[kind as keyof typeof viewers] = await resolveCapabilities(member.authUserId);
+    viewers[kind as keyof typeof viewers] = await resolveCapabilities(
+      sessionFor(member.authUserId),
+    );
   }
 
   const personTarget = { type: "person", id: subject.person._id };

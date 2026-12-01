@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 const { actingUserFor } = await import("../access/acting-user");
+const { createVerifiedSessionForTests } = await import("@/lib/auth/verified-session");
 const { assertRegistryDescriptor, audienceOf, resolveCapabilities, AccessDenied, DataUnavailable } =
   await import("./policy");
 type Capabilities = import("./policy").Capabilities;
@@ -123,9 +124,19 @@ describe("capabilities", () => {
   it.each([undefined, "", "not-an-id", "00000000-0000-4000-8000-00000000000G", { $ne: null }])(
     "refuses an identity that is not an account id: %o",
     async (id) => {
-      await expect(resolveCapabilities(id as never)).rejects.toBeInstanceOf(AccessDenied);
+      await expect(
+        resolveCapabilities(createVerifiedSessionForTests({ authUserId: id as never })),
+      ).rejects.toBeInstanceOf(AccessDenied);
     },
   );
+
+  it("refuse anything but a verified session, however it is shaped", async () => {
+    const lookalike = Object.freeze({ authUserId: "00000000-0000-4000-8000-000000000001" });
+    await expect(resolveCapabilities(lookalike as never)).rejects.toThrow(TypeError);
+    await expect(
+      resolveCapabilities("00000000-0000-4000-8000-000000000001" as never),
+    ).rejects.toThrow(TypeError);
+  });
 
   it("are refused at runtime unless resolved here, even when frozen", () => {
     const forged = Object.freeze({ departmentId: "d1", locationId: "l1" }) as Capabilities;
@@ -149,7 +160,9 @@ describe("when the database settings are missing or refused", () => {
     vi.stubEnv("MONGODB_URL", (env as Record<string, string>).MONGODB_URL ?? "");
     vi.stubEnv("MONGODB_DATABASE", (env as Record<string, string>).MONGODB_DATABASE ?? "");
     await expect(
-      resolveCapabilities("00000000-0000-4000-8000-000000000001"),
+      resolveCapabilities(
+        createVerifiedSessionForTests({ authUserId: "00000000-0000-4000-8000-000000000001" }),
+      ),
     ).rejects.toBeInstanceOf(DataUnavailable);
   });
 });
@@ -182,7 +195,10 @@ describe("capabilities across module copies (Hunter T5a L4)", () => {
     const serverComponentCopy = await freshCopy();
     expect(serverComponentCopy).not.toBe(routeHandlerCopy);
 
-    const caps = await routeHandlerCopy.resolveCapabilities(userId);
+    // The session, too, is accepted across copies: both registries are one per process.
+    const caps = await routeHandlerCopy.resolveCapabilities(
+      createVerifiedSessionForTests({ authUserId: userId }),
+    );
     expect(serverComponentCopy.audienceOf(caps)).toEqual({ departmentId: "d1", locationId: "l1" });
   });
 

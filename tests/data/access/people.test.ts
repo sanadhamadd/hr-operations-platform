@@ -11,7 +11,7 @@ import type { Db, Document } from "@/lib/data/internal/connection";
 import { resolveCapabilities, type Capabilities } from "@/lib/data/internal/policy";
 
 import type { TestDatabase } from "../support";
-import { addMember, addOrg, addPerson, useAppDatabase, type Org } from "./fixtures";
+import { addMember, addOrg, addPerson, useAppDatabase, type Org, sessionFor } from "./fixtures";
 
 const directory = ["departmentId", "id", "jobTitle", "locationId", "managerId", "name"];
 const related = [...directory, "employmentStatus", "startDate", "workEmail"].sort();
@@ -78,7 +78,7 @@ beforeAll(async () => {
     hr,
     peopleHr,
   })) {
-    v[kind as keyof typeof v] = await resolveCapabilities(member.authUserId);
+    v[kind as keyof typeof v] = await resolveCapabilities(sessionFor(member.authUserId));
   }
 });
 
