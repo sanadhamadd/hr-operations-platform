@@ -6,6 +6,7 @@ import { cache } from "react";
 
 import {
   AccessDenied,
+  assertCapabilities,
   DataUnavailable,
   resolveCapabilities,
   type Capabilities,
@@ -50,11 +51,14 @@ const refusalFor: Record<AccessDenied["reason"], Exclude<Refusal, "unavailable">
  * rendering signal) is rethrown untouched.
  */
 export async function viewerFor(
-  supabase: AuthClient,
+  source: AuthClient | (() => Promise<AuthClient>),
 ): Promise<(Viewer & { capabilities?: Capabilities }) | null> {
   let email = "";
   let userId = "";
   try {
+    // Creating the client reads the request's cookies and the Supabase settings; a failure there
+    // fails closed like the rest (Hunter T6b2c L1).
+    const supabase = typeof source === "function" ? await source() : source;
     const session = await verifySession(supabase);
     if (!session) return null;
     ({ email, authUserId: userId } = session);
@@ -86,7 +90,7 @@ export async function viewerFor(
 }
 
 /** The signed-in user for this request, read once per render. */
-export const getViewer = cache(async () => viewerFor(await createClient()));
+export const getViewer = cache(async () => viewerFor(createClient));
 
 /**
  * The viewer on the client that has just signed in, whose session is not in the request's cookies
@@ -101,6 +105,8 @@ async function requireAccess(area: AccessArea): Promise<AuthorizedViewer> {
   const decision = decideAccess(viewer, area);
   switch (decision) {
     case "allow":
+      // A second check that the capabilities were resolved here, not merely present (A's note 4).
+      assertCapabilities((viewer as AuthorizedViewer).capabilities);
       return viewer as AuthorizedViewer;
     case "unauthenticated":
       return redirect(loginPath);
@@ -141,6 +147,7 @@ export async function authorizeApiRequest(
   const decision = decideAccess(viewer, area);
   switch (decision) {
     case "allow":
+      assertCapabilities((viewer as AuthorizedViewer).capabilities);
       return { viewer: viewer as AuthorizedViewer };
     case "unauthenticated":
       return refusalResponse(decision, 401);

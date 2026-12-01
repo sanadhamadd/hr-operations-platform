@@ -1,11 +1,14 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
+import { isNoSession } from "@/lib/auth/auth-errors";
+
 import { authCookieOptions, getSupabaseConfig } from "./config";
 
 /**
  * Refreshes the session for an incoming request and returns the response that carries any
- * updated session cookies, together with the verified user id (or null without a valid session).
+ * updated session cookies, together with the verified user id (or null without a valid session)
+ * and whether the Auth server could not answer (an outage), which is not the same as no session.
  * `extraHeaders` are added to the request that rendering receives.
  */
 export async function updateSession(request: NextRequest, extraHeaders: Record<string, string>) {
@@ -44,9 +47,13 @@ export async function updateSession(request: NextRequest, extraHeaders: Record<s
 
   // Verifies the access token and refreshes an expired session. Do not add code between creating
   // the client and this call.
-  const { data } = await supabase.auth.getClaims();
+  const { data, error } = await supabase.auth.getClaims();
 
-  return { response, userId: data?.claims.sub ?? null };
+  return {
+    response,
+    userId: data?.claims.sub ?? null,
+    outage: Boolean(error) && !isNoSession(error),
+  };
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

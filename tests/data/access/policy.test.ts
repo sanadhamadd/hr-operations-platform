@@ -177,6 +177,27 @@ describe("resolveCapabilities", () => {
         ).authUserId,
       "left",
     ],
+    [
+      // No application path anonymises a person yet, so this is checked at the reader level.
+      "an anonymised person",
+      async () => {
+        const { authUserId, person } = await addMember(root, org);
+        // The anonymised shape the validator requires: no name, work email or account link.
+        await root.collection(collections.people).updateOne(
+          { _id: person._id },
+          {
+            $set: {
+              employmentStatus: "terminated",
+              leftOn: new Date("2026-06-30"),
+              anonymisedAt: new Date("2026-07-31"),
+            },
+            $unset: { name: "", workEmail: "", authUserId: "" },
+          },
+        );
+        return authUserId;
+      },
+      "left",
+    ],
   ] as const)("refuses %s", async (_case, setUp, reason) => {
     const authUserId = await setUp();
     const refusal = resolveCapabilities(sessionFor(authUserId));

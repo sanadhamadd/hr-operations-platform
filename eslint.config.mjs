@@ -130,6 +130,18 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    // The integration helpers terminate a person through the people service, the one internal
+    // module they may use: no command terminates a person, so tests add no production surface.
+    // import-boundary.test.ts holds the same rule.
+    files: ["tests/integration/support.ts"],
+    rules: {
+      "no-restricted-imports": dataRestriction(
+        ["(^|/)lib/data(/(?!access(/|$)|internal/privileged/people-service(\\.ts)?$)|$)"],
+        "The integration helpers may import only the people service.",
+      ),
+    },
+  },
+  {
     // The membership contract suite compares PostgreSQL with what the application itself reads from
     // MongoDB, so it alone among the integration tests uses that reader: the policy and client
     // modules, nothing else internal (Hunter T6b1 M2). import-boundary.test.ts holds the same rule.

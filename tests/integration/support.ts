@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
-import { afterAll, expect, inject } from "vitest";
+import { afterAll, expect, inject, vi } from "vitest";
 
 import {
   changeRole,
@@ -16,6 +16,13 @@ import {
   revokePeopleManage,
   type MembershipRole,
 } from "@/lib/auth/provisioning";
+// The one internal data module the integration helpers may use (eslint.config.mjs): no command
+// terminates a person, and tests get no new production surface for it.
+import { actingUser, peopleService } from "@/lib/data/internal/privileged/people-service";
+
+// The people service is the one internal module these helpers use (terminatePerson); it is
+// server-only, and the marker package refuses to load outside a server bundle.
+vi.mock("server-only", () => ({}));
 
 export const appUrl = inject("appUrl");
 export const supabaseUrl = inject("supabaseUrl");
@@ -279,6 +286,31 @@ export async function disableMembershipOnly(user: TestUser): Promise<void> {
   assertNotSharedFixture(user);
   await revokePeopleManage(stores, user.email);
   await stores.provisioner.setMembership(user.userId, { status: "disabled" });
+}
+
+/**
+ * Terminates the person behind a freshly seeded account through the people service, acting as the
+ * shared root HR fixture, so the real rules apply and an audit event is written. Its people.manage
+ * grant is revoked first, through the command line, as the rules require. The shared root fixture
+ * itself is refused. A seeded person is at version 2: created, then linked to its account.
+ */
+export async function terminatePerson(
+  user: Pick<TestUser, "email">,
+  leftOn = new Date(),
+): Promise<void> {
+  assertNotSharedFixture(user);
+  await revokePeopleManage(stores, user.email);
+  const person = await stores.provisioner.findPerson({ workEmail: user.email });
+  const root = await stores.provisioner.findPerson({ employeeNumber: fixtureManager });
+  if (!person || !root?.authUserId) throw new Error("terminatePerson needs a seeded person.");
+  const service = peopleService({
+    MONGODB_PEOPLE_ADMIN_URL: inject("peopleAdminUrl"),
+    MONGODB_DATABASE: inject("mongoDatabase"),
+  });
+  await service.updatePerson(actingUser({ userId: root.authUserId }), person.personId, 2, {
+    employmentStatus: "terminated",
+    leftOn,
+  });
 }
 
 export async function enableTestUser(user: Pick<TestUser, "email">): Promise<void> {

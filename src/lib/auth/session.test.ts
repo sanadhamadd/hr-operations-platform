@@ -1,4 +1,4 @@
-import { AuthRetryableFetchError } from "@supabase/supabase-js";
+import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { redirect } from "next/navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,19 +11,27 @@ vi.mock("@/lib/supabase/server", () => ({ createClient: async () => client }));
 
 // Stand-ins for the policy module, which only session.ts may import: the same error classes the
 // session checks for, and a resolver each test controls.
-const { AccessDenied, DataUnavailable, resolveCapabilities } = vi.hoisted(() => {
-  class AccessDenied extends Error {
-    constructor(readonly reason: string) {
-      super(`Access denied: ${reason}.`);
+const { AccessDenied, DataUnavailable, resolveCapabilities, assertCapabilities } = vi.hoisted(
+  () => {
+    class AccessDenied extends Error {
+      constructor(readonly reason: string) {
+        super(`Access denied: ${reason}.`);
+      }
     }
-  }
-  class DataUnavailable extends Error {}
-  return { AccessDenied, DataUnavailable, resolveCapabilities: vi.fn() };
-});
+    class DataUnavailable extends Error {}
+    return {
+      AccessDenied,
+      DataUnavailable,
+      resolveCapabilities: vi.fn(),
+      assertCapabilities: vi.fn(),
+    };
+  },
+);
 vi.mock("@/lib/data/internal/policy", () => ({
   AccessDenied,
   DataUnavailable,
   resolveCapabilities,
+  assertCapabilities,
 }));
 
 const { authorizeApiRequest, requireEmployeeAccess, viewerFor } = await import("./session");
@@ -115,6 +123,28 @@ describe("viewerFor", () => {
     expect(resolveCapabilities).not.toHaveBeenCalled();
   });
 
+  it("is unavailable when creating the client fails (Hunter T6b2c L1)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = async () => {
+      throw new Error("SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY must be set.");
+    };
+    expect(await viewerFor(failing)).toMatchObject({ refusal: "unavailable" });
+  });
+
+  it.each([429, 500, 503])(
+    "is unavailable when the Auth server answers %s (Hunter T6b2c L2)",
+    async (status) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const error = new AuthApiError("Auth server trouble", status, "unexpected_failure");
+      expect(await viewerFor(authClient(error) as never)).toMatchObject({ refusal: "unavailable" });
+    },
+  );
+
+  it("is signed out when the Auth server rejects the session", async () => {
+    const error = new AuthApiError("invalid JWT", 401, "bad_jwt");
+    expect(await viewerFor(authClient(error) as never)).toBeNull();
+  });
+
   it("rethrows Next.js control flow untouched (Hunter T6b2c 2)", async () => {
     resolveCapabilities.mockImplementation(() => redirect("/somewhere"));
     await expect(viewerFor(authClient() as never)).rejects.toMatchObject({
@@ -143,6 +173,15 @@ describe("the entry points", () => {
     client = { auth: { getUser: async () => ({ data: { user: null }, error: null }) } };
     const { response } = await authorizeApiRequest("hr");
     expect(response!.status).toBe(401);
+  });
+
+  it("asserts the capabilities again on allow (A's T6b2b note 4)", async () => {
+    resolveCapabilities.mockResolvedValue(capabilities);
+    assertCapabilities.mockImplementationOnce(() => {
+      throw new TypeError("Resolved capabilities are required.");
+    });
+    await expect(authorizeApiRequest("employee")).rejects.toThrow(TypeError);
+    expect(assertCapabilities).toHaveBeenCalledWith(capabilities);
   });
 
   it("answers a manager in the HR API with 403 forbidden", async () => {
