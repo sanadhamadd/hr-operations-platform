@@ -68,6 +68,14 @@ describe("POST /auth/login", () => {
     },
   );
 
+  it("words a person who has left as no longer active, still refusing as disabled (A6)", async () => {
+    viewerAfterSignIn.mockResolvedValue({ ...refused, refusal: "disabled", reason: "left" });
+    auth.signOut.mockResolvedValue({ error: null });
+    const response = await POST(signInRequest());
+    expect(response.headers.get("location")).toBe("/login?error=left");
+    expect([...jar.keys()]).toEqual(["theme"]);
+  });
+
   it("still clears the session cookies when the sign-out fails (Hunter T6b2c 1)", async () => {
     viewerAfterSignIn.mockResolvedValue({ ...refused, refusal: "disabled" });
     auth.signOut.mockResolvedValue({ error: { status: 500, message: "unavailable" } });

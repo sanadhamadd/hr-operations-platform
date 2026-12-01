@@ -8,7 +8,8 @@ vi.mock("@/lib/supabase/proxy", () => ({
 
 const { proxy } = await import("./proxy");
 
-const request = (path: string) => new NextRequest(`http://127.0.0.1:3100${path}`);
+const request = (path: string, method = "GET") =>
+  new NextRequest(`http://127.0.0.1:3100${path}`, { method });
 
 /** The redirect target as a path, whatever host name the request was normalised to. */
 const target = (response: Response) => {
@@ -41,6 +42,18 @@ describe("the proxy on protected paths", () => {
     const api = await proxy(request("/api/admin/access"));
     expect(api.status).toBe(503);
     expect(await api.json()).toEqual({ error: "unavailable" });
+  });
+});
+
+describe("the proxy's redirect status (Hunter T6b2b L2)", () => {
+  it.each([
+    ["GET", false, 307],
+    ["POST", false, 303],
+    ["GET", true, 307],
+    ["POST", true, 303],
+  ] as const)("answers %s with an outage of %s with %s", async (method, outage, status) => {
+    updateSession.mockResolvedValue({ response: NextResponse.next(), userId: null, outage });
+    expect((await proxy(request("/chat", method))).status).toBe(status);
   });
 });
 

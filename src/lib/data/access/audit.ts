@@ -4,6 +4,7 @@ import { ObjectId, type Document } from "mongodb";
 
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
+import { readTimeLimitMs } from "./read-limits";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
 import { ReadRefused } from "./people";
 
@@ -67,7 +68,10 @@ export async function listHistory(
   const rows = await readAccessData(() =>
     getDatabase()
       .collection<Document>(collections.auditEvents)
-      .find({ "target.type": target.type, "target.id": id }, { sort: { at: -1, _id: -1 }, limit })
+      .find(
+        { "target.type": target.type, "target.id": id },
+        { sort: { at: -1, _id: -1 }, limit, maxTimeMS: readTimeLimitMs },
+      )
       .toArray(),
   );
   return rows.map((row) => {
