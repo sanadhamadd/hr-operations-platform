@@ -18,6 +18,8 @@ declare module "vitest" {
     serverLogPath: string;
     mongoDatabase: string;
     provisionerUrl: string;
+    /** The application's own MongoDB URL (hr-app), for the contract suite's reader; tests only. */
+    appMongoUrl: string;
     fixtureManager: string;
     fixtureHrEmail: string;
     fixtureHrPassword: string;
@@ -184,6 +186,7 @@ export default async function setup(project: TestProject) {
   project.provide("serverLogPath", serverLogPath);
   project.provide("mongoDatabase", mongoDatabase);
   project.provide("provisionerUrl", provisionerUrl);
+  project.provide("appMongoUrl", mongo.MONGODB_URL);
   project.provide("fixtureManager", fixtureManager);
   project.provide("fixtureHrEmail", fixtureHr.email);
   project.provide("fixtureHrPassword", fixtureHr.password);

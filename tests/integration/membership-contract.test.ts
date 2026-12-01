@@ -1,0 +1,277 @@
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
+
+// The application's own MongoDB reader (Hunter T6b1 M2). This file alone among the integration
+// tests may import it (eslint.config.mjs, import-boundary.test.ts). server-only refuses to load
+// outside a server bundle, so it is stubbed for this test process.
+import { getDatabase } from "@/lib/data/internal/client";
+import { AccessDenied, resolveCapabilities } from "@/lib/data/internal/policy";
+
+import {
+  Browser,
+  contractHolds,
+  deleteTestUsers,
+  expectNoCredentialLeaks,
+  postgresInAppTerms,
+  postgresMembership,
+  seedBoth,
+  sessionBrowserFor,
+  signIn,
+  signInOnce,
+  stores,
+  type AppMembership,
+  type ContractReport,
+  type SeedOptions,
+  type SignedInAccount,
+} from "./support";
+
+vi.mock("server-only", () => ({}));
+
+// The reader connects as the application does, through this test process's environment only; the
+// application server is started with its own.
+process.env.MONGODB_URL = inject("appMongoUrl");
+process.env.MONGODB_DATABASE = inject("mongoDatabase");
+
+/*
+ * The membership contract between the two stores, which gates moving the session from PostgreSQL to
+ * MongoDB. Accounts where the stores agree must keep their access across the move. Accounts where
+ * they disagree show which store the session reads: every HTTP expectation is computed from the
+ * store named by sessionStore, so these cases fail until the session really reads that store
+ * (Hunter T6b1 M1). The cutover changes sessionStore to "mongo" and nothing else here.
+ */
+const sessionStore: "postgres" | "mongo" = "postgres";
+
+type Classification = "agree" | "mongoOnly" | { wider: "postgres" | "mongo" | "neither" };
+type ContractCase = SeedOptions & { expected: Classification };
+
+const active = "active" as const;
+const disabled = "disabled" as const;
+
+const cases: ContractCase[] = [
+  // Both stores agree.
+  {
+    label: "agree-employee",
+    postgres: { role: "employee", status: active },
+    mongo: { role: "employee", status: active },
+    expected: "agree",
+  },
+  {
+    label: "agree-hr",
+    postgres: { role: "hr_admin", status: active },
+    mongo: { role: "hr", status: active },
+    expected: "agree",
+  },
+  {
+    label: "agree-hr-manages-people",
+    postgres: { role: "hr_admin", status: active },
+    mongo: { role: "hr", status: active, peopleManage: true },
+    expected: "agree",
+  },
+  {
+    label: "agree-employee-disabled",
+    postgres: { role: "employee", status: disabled },
+    mongo: { role: "employee", status: disabled },
+    expected: "agree",
+  },
+  {
+    label: "agree-hr-disabled",
+    postgres: { role: "hr_admin", status: disabled },
+    mongo: { role: "hr", status: disabled },
+    expected: "agree",
+  },
+  { label: "agree-none", postgres: null, mongo: null, expected: "agree" },
+
+  // PostgreSQL reaches further than MongoDB: access the cutover takes away.
+  {
+    label: "pg-wider-hr-vs-disabled",
+    postgres: { role: "hr_admin", status: active },
+    mongo: { role: "hr", status: disabled },
+    expected: { wider: "postgres" },
+  },
+  {
+    label: "pg-wider-hr-vs-employee",
+    postgres: { role: "hr_admin", status: active },
+    mongo: { role: "employee", status: active },
+    expected: { wider: "postgres" },
+  },
+  {
+    label: "pg-wider-hr-vs-manager",
+    postgres: { role: "hr_admin", status: active },
+    mongo: { role: "manager", status: active },
+    expected: { wider: "postgres" },
+  },
+  {
+    label: "pg-only-employee",
+    postgres: { role: "employee", status: active },
+    mongo: null,
+    expected: { wider: "postgres" },
+  },
+
+  // MongoDB reaches further than PostgreSQL: access the cutover grants.
+  {
+    label: "mongo-wider-disabled-vs-hr",
+    postgres: { role: "employee", status: disabled },
+    mongo: { role: "hr", status: active },
+    expected: { wider: "mongo" },
+  },
+  {
+    label: "mongo-only-hr",
+    postgres: null,
+    mongo: { role: "hr", status: active },
+    expected: { wider: "mongo" },
+  },
+  {
+    label: "mongo-only-manager",
+    postgres: null,
+    mongo: { role: "manager", status: active },
+    expected: { wider: "mongo" },
+  },
+
+  // What PostgreSQL cannot express and that gives no different access.
+  {
+    label: "manager-as-employee",
+    postgres: { role: "employee", status: active },
+    mongo: { role: "manager", status: active },
+    expected: "mongoOnly",
+  },
+];
+
+/** MongoDB's membership in the application's terms. */
+async function mongoMembership({ user }: SignedInAccount): Promise<AppMembership> {
+  return stores.provisioner.findMembership(user.userId);
+}
+
+/** What a membership decides: no access, disabled, or access with a role. */
+type Decision = "no-membership" | "disabled" | { role: string };
+
+function decisionOf(membership: AppMembership): Decision {
+  if (!membership) return "no-membership";
+  return membership.status === "active" ? { role: membership.role } : "disabled";
+}
+
+/**
+ * The decision the application's own MongoDB reader makes: resolveCapabilities over the hr-app
+ * connection, which reads the membership, the person and the grant as the session will.
+ */
+async function applicationDecision({ user }: SignedInAccount): Promise<Decision> {
+  try {
+    return { role: (await resolveCapabilities(user.userId)).role };
+  } catch (error) {
+    if (!(error instanceof AccessDenied)) throw error;
+    if (error.reason === "disabled") return "disabled";
+    if (error.reason === "no-membership") return "no-membership";
+    throw new Error(`Unexpected refusal for a contract account: ${error.reason}.`);
+  }
+}
+
+/** The decision the session makes, from the store sessionStore names. */
+async function sessionDecision(account: SignedInAccount): Promise<Decision> {
+  return sessionStore === "postgres"
+    ? decisionOf(postgresInAppTerms(await postgresMembership(account)))
+    : applicationDecision(account);
+}
+
+type Expected = { login: string; api: { status: number; body: unknown }; adminInbox: number };
+
+/** What the application must answer for a decision. */
+function expectedFor(decision: Decision): Expected {
+  if (decision === "no-membership" || decision === "disabled") {
+    return {
+      login: `/login?error=${decision}`,
+      api: { status: 403, body: { error: decision } },
+      adminInbox: 307,
+    };
+  }
+  const hr = decision.role === "hr";
+  return {
+    login: hr ? "/admin/inbox" : "/chat",
+    api: { status: 200, body: { role: decision.role, status: active } },
+    adminInbox: hr ? 200 : 307,
+  };
+}
+
+const seeded: { contract: ContractCase; account: SignedInAccount }[] = [];
+
+beforeAll(async () => {
+  for (const contract of cases) {
+    seeded.push({ contract, account: await signInOnce(await seedBoth(contract)) });
+  }
+}, 180_000);
+
+afterAll(async () => {
+  expectNoCredentialLeaks();
+  await deleteTestUsers();
+});
+
+// The tests run in this order: the login test comes last, because the application ends every
+// session of an account it refuses, including the one the earlier tests reuse.
+describe("the membership contract between PostgreSQL and MongoDB", () => {
+  it("holds in each store what was seeded there", async () => {
+    for (const { contract, account } of seeded) {
+      expect(await postgresMembership(account), contract.label).toEqual(contract.postgres);
+      expect(await mongoMembership(account), contract.label).toEqual(
+        contract.mongo ? { role: contract.mongo.role, status: contract.mongo.status } : null,
+      );
+    }
+  });
+
+  it("decides through the application's own MongoDB reader as MongoDB's record implies", async () => {
+    // The reader uses the application's least-privileged user, not the provisioner.
+    expect(getDatabase().client.options.credentials?.username).toBe("hr-app");
+    for (const { contract, account } of seeded) {
+      expect(await applicationDecision(account), contract.label).toEqual(
+        decisionOf(await mongoMembership(account)),
+      );
+    }
+  });
+
+  it("classifies every account: agreement, disagreement by the wider store, or MongoDB-only", async () => {
+    const expected: ContractReport = { agree: [], disagree: [], mongoOnly: [] };
+    for (const { contract, account } of seeded) {
+      const { email } = account.user;
+      if (contract.expected === "agree") expected.agree.push(email);
+      else if (contract.expected === "mongoOnly") expected.mongoOnly.push(email);
+      else expected.disagree.push({ email, wider: contract.expected.wider });
+    }
+    expect(
+      await contractHolds(
+        seeded.map(({ account }) => account),
+        mongoMembership,
+      ),
+    ).toEqual(expected);
+  });
+
+  it(`answers the session API and the HR console from ${sessionStore}`, async () => {
+    for (const { contract, account } of seeded) {
+      const expected = expectedFor(await sessionDecision(account));
+      const browser = sessionBrowserFor(account);
+
+      const api = await browser.get("/api/session");
+      expect(api.status, contract.label).toBe(expected.api.status);
+      expect(JSON.parse(api.body), contract.label).toEqual(expected.api.body);
+
+      const inbox = await browser.get("/admin/inbox");
+      expect(inbox.status, contract.label).toBe(expected.adminInbox);
+      if (expected.adminInbox !== 200) {
+        expect(inbox.location, contract.label).toBe("/access-denied");
+      }
+    }
+  });
+
+  it(`signs each account in, or refuses it, from ${sessionStore}`, async () => {
+    // Read first: each refused sign-in ends that account's sessions.
+    const expectations = [];
+    for (const { account } of seeded) {
+      expectations.push(expectedFor(await sessionDecision(account)));
+    }
+    for (const [index, { contract, account }] of seeded.entries()) {
+      const expected = expectations[index];
+      const browser = new Browser();
+      const response = await signIn(browser, account.user);
+      expect(response.status, contract.label).toBe(303);
+      expect(response.location, contract.label).toBe(expected.login);
+      expect(browser.hasSession(), contract.label).toBe(expected.api.status === 200);
+    }
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

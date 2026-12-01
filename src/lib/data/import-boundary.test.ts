@@ -168,6 +168,13 @@ function violationsIn(file: string, source: string): string[] {
       if (target === null || inData || inDataTests) return [];
       if (target === "access" || target.startsWith("access/")) return [];
       if (inScripts && target === "internal/setup") return [];
+      // The contract suite reads MongoDB as the application does (eslint.config.mjs).
+      if (
+        file === "tests/integration/membership-contract.test.ts" &&
+        (target === "internal/policy" || target === "internal/client")
+      ) {
+        return [];
+      }
       // The provisioning command line is the provisioner's one importer (eslint.config.mjs).
       if (
         file === "src/lib/auth/provisioning.ts" &&
@@ -420,6 +427,14 @@ describe("the no-restricted-imports rule", () => {
       "src/lib/auth/provisioning.ts",
       'import { value } from "../data/internal/provisioner/provisioner";',
     ],
+    [
+      "tests/integration/membership-contract.test.ts",
+      'import { value } from "@/lib/data/internal/policy";',
+    ],
+    [
+      "tests/integration/membership-contract.test.ts",
+      'import { value } from "@/lib/data/internal/client";',
+    ],
   ])("allows %s importing: %s", async (filePath, code) => {
     expect(await restrictedImportErrors(filePath, code)).toBe(0);
   });
@@ -432,6 +447,16 @@ describe("the no-restricted-imports rule", () => {
     ],
     ["src/lib/auth/provisioning.ts", 'import { value } from "../data/internal/setup";'],
     ["src/lib/auth/other.ts", 'import { value } from "../data/internal/provisioner/provisioner";'],
+    // The contract suite's exception is exact too: one file, two modules (Hunter T6b1 M2).
+    ["tests/integration/session.test.ts", 'import { value } from "@/lib/data/internal/policy";'],
+    [
+      "tests/integration/membership-contract.test.ts",
+      'import { value } from "@/lib/data/internal/setup";',
+    ],
+    [
+      "tests/integration/membership-contract.test.ts",
+      'import { value } from "@/lib/data/internal/provisioner/provisioner";',
+    ],
   ])("refuses %s: %s, in the scan and the lint rule", async (file, code) => {
     expect(violationsIn(file, code)).toHaveLength(1);
     expect(await restrictedImportErrors(file, code)).toBe(1);
