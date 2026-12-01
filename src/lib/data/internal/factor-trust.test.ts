@@ -78,7 +78,8 @@ const collectionName = ["factor", "Trust"].join("");
 /**
  * The application files that may name the trust registry: where it is defined, created, granted,
  * read and written. Anything else naming it could change which factors count as trusted (C's
- * T10a1 note 7: exact files, tests/data/support.ts the only test-side writer).
+ * T10a1 note 7: exact files, tests/data/support.ts the only test-side writer). src, scripts and
+ * tests are all scanned.
  */
 const allowed = [
   "src/lib/data/internal/collections.ts",
@@ -86,8 +87,8 @@ const allowed = [
   "src/lib/data/internal/migrations/index.ts",
   "src/lib/data/internal/security/roles.ts",
   "src/lib/data/internal/policy.ts",
-  "src/lib/data/internal/privileged/people-service.ts",
-  "src/lib/data/internal/provisioner/provisioner.ts",
+  // The people service and the provisioner join this list when they start writing it (Hunter
+  // T10a1 L3).
   "tests/data/support.ts",
 ];
 

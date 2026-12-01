@@ -60,7 +60,8 @@ export const peopleAdminRole: RoleSpec = {
     { collection: collections.locations, actions: ["find"] },
     { collection: collections.orgGuards, actions: ["find", "update"] },
     { collection: collections.permissions, actions: ["find"] },
-    { collection: collections.factorTrust, actions: ["find", "insert", "update"] },
+    // No factorTrust grant yet: the people-admin write arrives with recordEnrolment (T10b, Hunter
+    // T10a1 M1).
   ],
 };
 

@@ -236,4 +236,49 @@ describe("permissions are written by the provisioner alone", () => {
   });
 });
 
+describe("the factor trust registry", () => {
+  const entry = (_id: string) => ({
+    _id,
+    trustedFactorIds: ["00000000-0000-4000-8000-00000000f001"],
+    updatedAt: new Date(),
+    version: 1,
+  });
+
+  it("lets only the provisioner write it, and nobody remove an entry", async () => {
+    const trust = provisioner.collection<{ _id: string } & Document>(collections.factorTrust);
+    await trust.insertOne(entry("00000000-0000-4000-8000-00000000fa01"));
+    await expect(
+      trust.updateOne(
+        { _id: "00000000-0000-4000-8000-00000000fa01" },
+        { $set: { trustedFactorIds: [] }, $inc: { version: 1 } },
+      ),
+    ).resolves.toMatchObject({ modifiedCount: 1 });
+    await expect(trust.deleteOne({})).rejects.toMatchObject(unauthorized);
+  });
+
+  it("lets the application user read it but never write it", async () => {
+    const trust = app.collection<{ _id: string } & Document>(collections.factorTrust);
+    await expect(trust.findOne({})).resolves.toBeDefined();
+    await expect(
+      trust.insertOne(entry("00000000-0000-4000-8000-00000000fa02")),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(trust.updateOne({}, { $set: { trustedFactorIds: [] } })).rejects.toMatchObject(
+      unauthorized,
+    );
+    await expect(trust.deleteOne({})).rejects.toMatchObject(unauthorized);
+  });
+
+  // The people-admin write arrives with recordEnrolment in T10b (Hunter T10a1 M1).
+  it("gives the people admin user no access to it yet", async () => {
+    const trust = peopleAdmin.collection<{ _id: string } & Document>(collections.factorTrust);
+    await expect(trust.findOne({})).rejects.toMatchObject(unauthorized);
+    await expect(
+      trust.insertOne(entry("00000000-0000-4000-8000-00000000fa03")),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(trust.updateOne({}, { $set: { trustedFactorIds: [] } })).rejects.toMatchObject(
+      unauthorized,
+    );
+  });
+});
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

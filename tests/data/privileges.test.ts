@@ -59,7 +59,6 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
     ],
     hrPeopleAdmin: [
       on("auditEvents", ["insert"]),
-      on("factorTrust", ["find", "insert", "update"]),
       on("departments", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find", "insert", "update"]),

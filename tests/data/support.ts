@@ -232,6 +232,8 @@ export async function writeFactorTrust(
   userId: string,
   trust: { trustedFactorIds: string[]; resetAt?: Date },
 ): Promise<void> {
+  // The entry becomes exactly `trust`: a resetAt left out is cleared, and the version moves on
+  // every write, as the application's writers will do (Hunter T10a1 L4).
   await root.collection<Document>(collections.factorTrust).updateOne(
     { _id: userId as never },
     {
@@ -240,7 +242,8 @@ export async function writeFactorTrust(
         ...(trust.resetAt ? { resetAt: trust.resetAt } : {}),
         updatedAt: new Date(),
       },
-      $setOnInsert: { version: 1 },
+      ...(trust.resetAt ? {} : { $unset: { resetAt: "" } }),
+      $inc: { version: 1 },
     },
     { upsert: true },
   );
