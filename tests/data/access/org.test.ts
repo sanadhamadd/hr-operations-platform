@@ -7,7 +7,7 @@ vi.mock("server-only", () => ({}));
 import type { Db } from "@/lib/data/internal/connection";
 
 import type { TestDatabase } from "../support";
-import { addMember, addOrg, useAppDatabase, type Org } from "./fixtures";
+import { addMember, addOrg, useAppDatabase, type Org, sessionFor } from "./fixtures";
 
 import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { getDatabase } from "@/lib/data/internal/client";
@@ -33,7 +33,9 @@ describe.each([
   ["HR", { role: "hr", permissions: ["people.manage"] }],
 ])("for %s", (_label, membership) => {
   it("lists departments and locations, sorted by name, as plain values", async () => {
-    const caps = await resolveCapabilities((await addMember(root, org, membership)).authUserId);
+    const caps = await resolveCapabilities(
+      sessionFor((await addMember(root, org, membership)).authUserId),
+    );
 
     const departments = await listDepartments(caps);
     expect(departments.map((department) => department.code)).toEqual(["ENG", "PAY"]);

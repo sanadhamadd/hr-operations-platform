@@ -2,12 +2,14 @@ import "server-only";
 
 import type { ObjectId } from "mongodb";
 
+import { assertVerifiedSession, type VerifiedSession } from "@/lib/auth/verified-session";
+
 import { getDatabase } from "./client";
 import { collections } from "./collections";
 
 /*
  * What a signed-in user may do, worked out on the server from their own records. The session
- * passes only the account id that Supabase verified; the role, status, permissions and place in
+ * passes only the verified session it built from what the Auth server returned; the role, status, permissions and place in
  * the organisation are read fresh from MongoDB on every request, so nothing a request sends can
  * grant a capability. Access modules take Capabilities and scope every query by them.
  */
@@ -136,24 +138,33 @@ export async function readAccessData<T>(work: () => Promise<T>): Promise<T> {
 
 const read = readAccessData;
 
+/** How long one access-record read may take; with the 2 s server selection, an outage refuses fast. */
+const readTimeLimitMs = 2_000;
+
 /**
- * Resolves the capabilities of the account Supabase verified. `authUserId` must come from the
- * verified session (src/lib/auth/session.ts), never from request input.
+ * Resolves the capabilities of the account the Auth server verified. `session` must come from
+ * src/lib/auth/session.ts, which alone builds it; any other object is refused.
  */
-export async function resolveCapabilities(authUserId: string): Promise<Capabilities> {
+export async function resolveCapabilities(session: VerifiedSession): Promise<Capabilities> {
+  assertVerifiedSession(session);
+  const { authUserId } = session;
   if (typeof authUserId !== "string" || !accountIdPattern.test(authUserId)) {
     throw new AccessDenied("invalid-identity");
   }
 
   const db = await read(async () => getDatabase());
   const membership = await read(() =>
-    db.collection<MembershipRecord>(collections.memberships).findOne({ _id: authUserId }),
+    db
+      .collection<MembershipRecord>(collections.memberships)
+      .findOne({ _id: authUserId }, { maxTimeMS: readTimeLimitMs }),
   );
   if (!membership || !roles.includes(membership.role)) throw new AccessDenied("no-membership");
   if (membership.status !== "active") throw new AccessDenied("disabled");
 
   const person = await read(() =>
-    db.collection<PersonRecord>(collections.people).findOne({ _id: membership.personId }),
+    db
+      .collection<PersonRecord>(collections.people)
+      .findOne({ _id: membership.personId }, { maxTimeMS: readTimeLimitMs }),
   );
   if (!person) throw new AccessDenied("no-person");
   if (person.employmentStatus === "terminated" || person.anonymisedAt) {
@@ -164,9 +175,9 @@ export async function resolveCapabilities(authUserId: string): Promise<Capabilit
   // Grants live in their own collection, written only by the command-line provisioner. An empty
   // or absent list is no grant, and a grant counts only while the role is hr.
   const grant = await read(() =>
-    db.collection<{ _id: string; grants?: unknown }>(collections.permissions).findOne({
-      _id: authUserId,
-    }),
+    db
+      .collection<{ _id: string; grants?: unknown }>(collections.permissions)
+      .findOne({ _id: authUserId }, { maxTimeMS: readTimeLimitMs }),
   );
   const permissions = Array.isArray(grant?.grants)
     ? grant.grants.filter((value): value is string => typeof value === "string")
@@ -188,7 +199,7 @@ export async function resolveCapabilities(authUserId: string): Promise<Capabilit
           .collection(collections.people)
           .find(
             { managerId: person._id, employmentStatus: { $ne: "terminated" } },
-            { projection: { _id: 1 } },
+            { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs },
           )
           .toArray();
         return Object.freeze(rows.map((row) => String(row._id)));

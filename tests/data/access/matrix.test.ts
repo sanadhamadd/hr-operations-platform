@@ -14,7 +14,7 @@ import type { Db, Document } from "@/lib/data/internal/connection";
 import { AccessDenied, resolveCapabilities } from "@/lib/data/internal/policy";
 
 import type { TestDatabase } from "../support";
-import { addMember, addOrg, addPerson, useAppDatabase, type Org } from "./fixtures";
+import { addMember, addOrg, addPerson, useAppDatabase, type Org, sessionFor } from "./fixtures";
 import { matrix, viewerKinds, type Outcome, type ViewerKind, type World } from "./matrix";
 
 const modules: Record<string, Record<string, unknown>> = {
@@ -65,7 +65,7 @@ beforeAll(async () => {
   };
   const members = { employee, colleague, teamManager, otherManager, lonelyManager, hr, peopleHr };
   for (const [kind, member] of Object.entries(members)) {
-    viewers[kind as ViewerKind] = await resolveCapabilities(member.authUserId);
+    viewers[kind as ViewerKind] = await resolveCapabilities(sessionFor(member.authUserId));
   }
   // Frozen and shaped like real capabilities, but not issued by the policy module.
   viewers.forged = Object.freeze({ ...(viewers.peopleHr as object) });
@@ -136,7 +136,9 @@ describe("accounts that are refused before any read", () => {
         ).authUserId,
     ],
   ])("%s never gets capabilities", async (_case, setUp) => {
-    await expect(resolveCapabilities(await setUp())).rejects.toBeInstanceOf(AccessDenied);
+    await expect(resolveCapabilities(sessionFor(await setUp()))).rejects.toBeInstanceOf(
+      AccessDenied,
+    );
   });
 });
 

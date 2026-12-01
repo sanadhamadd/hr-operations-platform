@@ -17,7 +17,15 @@ import type { Db, Document } from "@/lib/data/internal/connection";
 import { userNames } from "@/lib/data/internal/setup";
 
 import type { TestDatabase } from "../support";
-import { accountId, addMember, addOrg, addPerson, useAppDatabase, type Org } from "./fixtures";
+import {
+  accountId,
+  addMember,
+  addOrg,
+  addPerson,
+  useAppDatabase,
+  type Org,
+  sessionFor,
+} from "./fixtures";
 
 let db: TestDatabase;
 let root: Db;
@@ -56,7 +64,7 @@ describe("the application connection", () => {
 describe("resolveCapabilities", () => {
   it("reads an active employee's role and place fresh from the database", async () => {
     const { authUserId, person } = await addMember(root, org);
-    const caps = await resolveCapabilities(authUserId);
+    const caps = await resolveCapabilities(sessionFor(authUserId));
 
     expect(caps).toMatchObject({
       authUserId,
@@ -79,12 +87,12 @@ describe("resolveCapabilities", () => {
     const manager = await addMember(root, org, { role: "hr", permissions: ["people.manage"] });
     const plain = await addMember(root, org, { role: "hr", permissions: [] });
 
-    expect(await resolveCapabilities(manager.authUserId)).toMatchObject({
+    expect(await resolveCapabilities(sessionFor(manager.authUserId))).toMatchObject({
       isHr: true,
       managesPeople: true,
       permissions: ["people.manage"],
     });
-    expect(await resolveCapabilities(plain.authUserId)).toMatchObject({
+    expect(await resolveCapabilities(sessionFor(plain.authUserId))).toMatchObject({
       isHr: true,
       managesPeople: false,
     });
@@ -98,13 +106,13 @@ describe("resolveCapabilities", () => {
     expect(
       await root.collection(collections.memberships).findOne({ _id: authUserId as never }),
     ).not.toHaveProperty("permissions");
-    expect((await resolveCapabilities(authUserId)).managesPeople).toBe(true);
+    expect((await resolveCapabilities(sessionFor(authUserId))).managesPeople).toBe(true);
 
     // Revoked as the command line does it: the list is emptied, the document stays.
     await root
       .collection<{ _id: string } & Document>(collections.permissions)
       .updateOne({ _id: authUserId }, { $set: { grants: [] } });
-    expect(await resolveCapabilities(authUserId)).toMatchObject({
+    expect(await resolveCapabilities(sessionFor(authUserId))).toMatchObject({
       managesPeople: false,
       permissions: [],
     });
@@ -115,12 +123,12 @@ describe("resolveCapabilities", () => {
       role: "hr",
       permissions: ["people.manage"],
     });
-    expect((await resolveCapabilities(authUserId)).managesPeople).toBe(true);
+    expect((await resolveCapabilities(sessionFor(authUserId))).managesPeople).toBe(true);
 
     await root
       .collection<{ _id: string } & Document>(collections.memberships)
       .updateOne({ _id: authUserId }, { $set: { role: "employee", permissions: [] } });
-    expect(await resolveCapabilities(authUserId)).toMatchObject({
+    expect(await resolveCapabilities(sessionFor(authUserId))).toMatchObject({
       role: "employee",
       managesPeople: false,
     });
@@ -136,7 +144,7 @@ describe("resolveCapabilities", () => {
     });
     await addPerson(root, org);
 
-    const caps = await resolveCapabilities(manager.authUserId);
+    const caps = await resolveCapabilities(sessionFor(manager.authUserId));
     expect(await caps.directReportIds()).toEqual([String(report._id)]);
   });
 
@@ -171,7 +179,7 @@ describe("resolveCapabilities", () => {
     ],
   ] as const)("refuses %s", async (_case, setUp, reason) => {
     const authUserId = await setUp();
-    const refusal = resolveCapabilities(authUserId);
+    const refusal = resolveCapabilities(sessionFor(authUserId));
     await expect(refusal).rejects.toBeInstanceOf(AccessDenied);
     await expect(refusal).rejects.toMatchObject({ reason });
   });
@@ -181,7 +189,7 @@ describe("resolveCapabilities", () => {
       role: "hr",
       permissions: ["people.manage"],
     });
-    const user = actingUserFor(await resolveCapabilities(authUserId));
+    const user = actingUserFor(await resolveCapabilities(sessionFor(authUserId)));
     expect(user).toEqual({ authUserId });
   });
 });
@@ -194,7 +202,9 @@ describe("when the database cannot be read", () => {
     process.env.MONGODB_URL =
       "mongodb://127.0.0.1:1/?directConnection=true&serverSelectionTimeoutMS=500";
     try {
-      await expect(resolveCapabilities(authUserId)).rejects.toBeInstanceOf(DataUnavailable);
+      await expect(resolveCapabilities(sessionFor(authUserId))).rejects.toBeInstanceOf(
+        DataUnavailable,
+      );
     } finally {
       await getDatabase().client.close();
       process.env.MONGODB_URL = saved.url;
