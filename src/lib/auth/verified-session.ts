@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { JwtPayload, User } from "@supabase/supabase-js";
+import type { JwtPayload, SupabaseClient } from "@supabase/supabase-js";
 
 /*
  * The identity the Auth server verified for one request, and the only input that resolves a user's
@@ -89,20 +89,34 @@ function amrOf(claims: JwtPayload): VerifiedSession["amr"] {
   );
 }
 
+/** The part of a Supabase server client the session is verified with. */
+export type AuthClient = Pick<SupabaseClient, "auth">;
+
 /**
- * Builds the verified session from what the Auth server returned for one client: the user from
- * getUser() and the claims from getClaims(). Refuses when they name different accounts. Only
- * session.ts may call it.
+ * Asks the Auth server who the client's session belongs to: the user from getUser() and the
+ * claims from getClaims(), both on this client, so no caller can supply the values a session is
+ * built from (Hunter T6b2 M1). Returns null when there is no signed-in user. Refuses claims that
+ * name another account, or that lack a positive issue time or a session id. Only session.ts may
+ * call it; a scan keeps it so.
  */
-export function createVerifiedSession({
-  user,
-  claims,
-}: {
-  user: User;
-  claims: JwtPayload;
-}): VerifiedSession {
-  if (typeof user?.id !== "string" || claims?.sub !== user.id) {
+export async function verifySession(client: AuthClient): Promise<VerifiedSession | null> {
+  const {
+    data: { user },
+    error: userError,
+  } = await client.auth.getUser();
+  if (userError || !user) return null;
+
+  const { data, error } = await client.auth.getClaims();
+  const claims: JwtPayload | undefined = data?.claims;
+  if (error || !claims || typeof user.id !== "string" || claims.sub !== user.id) {
     throw new Error("The session's claims do not belong to the verified user.");
+  }
+  const issuedAt = Number(claims.iat);
+  if (!Number.isFinite(issuedAt) || issuedAt <= 0) {
+    throw new Error("The session's claims have no valid issue time.");
+  }
+  if (typeof claims.session_id !== "string" || claims.session_id === "") {
+    throw new Error("The session's claims have no session id.");
   }
   return issue({
     authUserId: user.id,
@@ -111,21 +125,21 @@ export function createVerifiedSession({
     verifiedFactorIds: (user.factors ?? [])
       .filter((factor) => factor.status === "verified")
       .map((factor) => factor.id),
-    issuedAt: Number(claims.iat),
-    sessionId: String(claims.session_id),
+    issuedAt,
+    sessionId: claims.session_id,
     amr: amrOf(claims),
   });
 }
 
 /**
  * A verified session for tests, which have no Auth server to ask. It refuses to run outside the
- * test runner, and inside a Next.js server (which sets NEXT_RUNTIME), so the application can never
+ * test runner (NODE_ENV test and VITEST set), and inside a Next.js server (which sets NEXT_RUNTIME), so the application can never
  * use it; a scan allows it in test files only.
  */
 export function createVerifiedSessionForTests(
   fields: Partial<VerifiedSession> & { authUserId: string },
 ): VerifiedSession {
-  if (process.env.NODE_ENV !== "test" || process.env.NEXT_RUNTIME) {
+  if (process.env.NODE_ENV !== "test" || !process.env.VITEST || process.env.NEXT_RUNTIME) {
     throw new Error("Test sessions are available only under the test runner.");
   }
   return issue({

@@ -10,7 +10,7 @@ vi.mock("server-only", () => ({}));
 const {
   assertSessionRegistryDescriptor,
   assertVerifiedSession,
-  createVerifiedSession,
+  verifySession,
   createVerifiedSessionForTests,
 } = await import("./verified-session");
 
@@ -42,9 +42,22 @@ function claimsFor(overrides: Partial<JwtPayload> = {}): JwtPayload {
   } as JwtPayload;
 }
 
+/** A client whose Auth server answers with this user and these claims. */
+function clientWith(user: User | null, claims: JwtPayload | null) {
+  return {
+    auth: {
+      getUser: async () => ({ data: { user }, error: user ? null : { message: "no session" } }),
+      getClaims: async () => ({
+        data: claims ? { claims } : null,
+        error: claims ? null : { message: "no claims" },
+      }),
+    },
+  } as never;
+}
+
 describe("a verified session", () => {
-  it("carries the identity and the assurance fields from the user and the claims", () => {
-    const session = createVerifiedSession({ user: verifiedUser(), claims: claimsFor() });
+  it("carries the identity and the assurance fields from the user and the claims", async () => {
+    const session = await verifySession(clientWith(verifiedUser(), claimsFor()));
     expect(session).toEqual({
       authUserId: userId,
       email: "pat.lee@example.com",
@@ -58,15 +71,17 @@ describe("a verified session", () => {
       ],
     });
     expect(Object.isFrozen(session)).toBe(true);
-    expect(Object.isFrozen(session.verifiedFactorIds)).toBe(true);
-    expect(Object.isFrozen(session.amr[0])).toBe(true);
+    expect(Object.isFrozen(session!.verifiedFactorIds)).toBe(true);
+    expect(Object.isFrozen(session!.amr[0])).toBe(true);
   });
 
-  it("reads aal1 when the claims carry no aal, and amr given as plain method names", () => {
-    const session = createVerifiedSession({
-      user: verifiedUser({ factors: undefined }),
-      claims: claimsFor({ aal: undefined as never, amr: ["password"] }),
-    });
+  it("reads aal1 when the claims carry no aal, and amr given as plain method names", async () => {
+    const session = await verifySession(
+      clientWith(
+        verifiedUser({ factors: undefined }),
+        claimsFor({ aal: undefined as never, amr: ["password"] }),
+      ),
+    );
     expect(session).toMatchObject({
       aal: "aal1",
       verifiedFactorIds: [],
@@ -74,17 +89,36 @@ describe("a verified session", () => {
     });
   });
 
-  it("is refused when the claims belong to another account", () => {
-    expect(() =>
-      createVerifiedSession({
-        user: verifiedUser(),
-        claims: claimsFor({ sub: "00000000-0000-4000-8000-0000000000c2" }),
-      }),
-    ).toThrow(/do not belong/);
+  it("is not made without a signed-in user", async () => {
+    expect(await verifySession(clientWith(null, claimsFor()))).toBeNull();
   });
 
-  it("is checked by issue, not by shape: copies and look-alikes are refused", () => {
-    const session = createVerifiedSession({ user: verifiedUser(), claims: claimsFor() });
+  it("is refused when the claims are missing or belong to another account", async () => {
+    await expect(verifySession(clientWith(verifiedUser(), null))).rejects.toThrow(/do not belong/);
+    await expect(
+      verifySession(
+        clientWith(verifiedUser(), claimsFor({ sub: "00000000-0000-4000-8000-0000000000c2" })),
+      ),
+    ).rejects.toThrow(/do not belong/);
+  });
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, "soon"])(
+    "is refused when the issue time is %s (Hunter T6b2 L1)",
+    async (iat) => {
+      await expect(
+        verifySession(clientWith(verifiedUser(), claimsFor({ iat: iat as never }))),
+      ).rejects.toThrow(/issue time/);
+    },
+  );
+
+  it.each([undefined, ""])("is refused when the session id is %o", async (sessionId) => {
+    await expect(
+      verifySession(clientWith(verifiedUser(), claimsFor({ session_id: sessionId as never }))),
+    ).rejects.toThrow(/session id/);
+  });
+
+  it("is checked by issue, not by shape: copies and look-alikes are refused", async () => {
+    const session = await verifySession(clientWith(verifiedUser(), claimsFor()));
     expect(() => assertVerifiedSession(session)).not.toThrow();
     expect(() => assertVerifiedSession({ ...session })).toThrow(TypeError);
     expect(() => assertVerifiedSession(Object.freeze({ ...session }))).toThrow(TypeError);
@@ -136,6 +170,11 @@ describe("the test builder", () => {
     expect(() => createVerifiedSessionForTests({ authUserId: userId })).toThrow(/test runner/);
   });
 
+  it("refuses without VITEST, even with NODE_ENV test (Hunter T6b2 L3)", () => {
+    vi.stubEnv("VITEST", "");
+    expect(() => createVerifiedSessionForTests({ authUserId: userId })).toThrow(/test runner/);
+  });
+
   it("refuses inside a Next.js server, even under the test runner", () => {
     vi.stubEnv("NEXT_RUNTIME", "nodejs");
     expect(() => createVerifiedSessionForTests({ authUserId: userId })).toThrow(/test runner/);
@@ -161,20 +200,25 @@ const sources = new Map(
     .map((file) => [file, readFileSync(join(root, file), "utf8")]),
 );
 
-/** The files among `files` matching `pattern` that are not in `allowed`. */
+/** Comments may name these in prose; only code counts. */
+const withoutComments = (source: string) =>
+  source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+/** The files among `files` whose code matches `pattern` and that are not in `allowed`. */
 function unexpected(
   pattern: RegExp,
   allowed: readonly string[],
   files: ReadonlyMap<string, string>,
 ) {
   return [...files]
-    .filter(([path, text]) => pattern.test(text) && !allowed.includes(path))
+    .filter(([path, text]) => pattern.test(withoutComments(text)) && !allowed.includes(path))
     .map(([path]) => path);
 }
 
-const builder = /\bcreateVerifiedSession\b(?!ForTests)/;
+const builder = /\bverifySession\b/;
 const registry = new RegExp(["hr-operations-platform", "verified-sessions"].join("\\."));
-const resolver = /\bresolveCapabilities\s*\(/;
+// Any mention, so an aliased import or a destructured one is caught too (Hunter T6b2 M2).
+const resolver = /\bresolveCapabilities\b/;
 const testBuilder = /\bcreateVerifiedSessionForTests\b/;
 
 const definer = "src/lib/auth/verified-session.ts";
@@ -197,14 +241,17 @@ describe("who may build and use a verified session", () => {
 
   it("would catch another file doing any of these (fixture)", () => {
     const fixture = new Map([
-      ["src/app/example/route.ts", "createVerifiedSession({ user, claims });"],
-      ["src/app/other/page.tsx", "await resolveCapabilities(session);"],
+      ["src/app/example/route.ts", "await verifySession(client);"],
+      [
+        "src/app/other/page.tsx",
+        'import { resolveCapabilities as resolve } from "@/lib/data/internal/policy";',
+      ],
       ["src/lib/example.ts", "createVerifiedSessionForTests({ authUserId });"],
       [
         "src/lib/forged.ts",
         `Symbol.for("${["hr-operations-platform", "verified-sessions"].join(".")}")`,
       ],
-      [session, "createVerifiedSession({ user, claims }); resolveCapabilities(verified);"],
+      [session, "await verifySession(client); resolveCapabilities(verified);"],
     ]);
     expect(unexpected(builder, [definer, session], fixture)).toEqual(["src/app/example/route.ts"]);
     expect(unexpected(resolver, [policy, session], fixture)).toEqual(["src/app/other/page.tsx"]);
