@@ -244,7 +244,10 @@ describe("who may build and use a verified session", () => {
       ["src/app/example/route.ts", "await verifySession(client);"],
       [
         "src/app/other/page.tsx",
-        'import { resolveCapabilities as resolve } from "@/lib/data/internal/policy";',
+        // Assembled, so the data boundary scan does not read this fixture as a real import.
+        ['import { resolveCapabilities as resolve } from "@/lib/', 'data/internal/policy";'].join(
+          "",
+        ),
       ],
       ["src/lib/example.ts", "createVerifiedSessionForTests({ authUserId });"],
       [
