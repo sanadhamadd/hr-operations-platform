@@ -10,12 +10,14 @@ import {
   type Viewer,
 } from "./access";
 
+/** A viewer as the session builds it: a membership comes with its resolved capabilities. */
 function viewer(membership: Membership | null, refusal: Refusal | null = null): Viewer {
   return {
     userId: "00000000-0000-4000-8000-000000000001",
     email: "a@example.com",
     membership,
     refusal,
+    ...(membership ? { capabilities: {} } : {}),
   };
 }
 
@@ -52,6 +54,11 @@ describe("decideAccess", () => {
       "unavailable",
     ],
     ["neither a membership nor a refusal", viewer(null), "no-membership"],
+    [
+      "a membership without resolved capabilities (Hunter T6b2c item 6)",
+      { ...viewer({ role: "hr", status: "active" }), capabilities: undefined },
+      "no-membership",
+    ],
     ["an unknown role", viewer({ role: "owner" as never, status: "active" }), "no-membership"],
     ["a membership that is not active", viewer({ role: "hr", status: "disabled" }), "disabled"],
   ] as const)("refuses %s", (_label, input, expected) => {

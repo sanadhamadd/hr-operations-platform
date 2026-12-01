@@ -157,6 +157,7 @@ describe("the store order now MongoDB decides access (Engineer A's T6b2a note 1)
       'mongo {"status":"disabled"}',
       "postgres hr_admin disabled",
       "supabase ban",
+      "postgres end-sessions",
     ]);
   });
 
@@ -200,7 +201,24 @@ describe("the store order now MongoDB decides access (Engineer A's T6b2a note 1)
       'mongo {"status":"disabled"}',
       "postgres hr_admin disabled",
       "supabase ban",
+      "postgres end-sessions",
     ]);
+  });
+
+  it("says when PostgreSQL could not be narrowed either, after an unknown MongoDB outcome (Hunter T6b2c L3)", async () => {
+    const { stores, failing, state } = fakeStores();
+    failing.add("mongo");
+    failing.add("postgres hr_admin disabled");
+    state.mongoError = new ProvisioningError("busy", "busy");
+    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
+      /PostgreSQL could not be narrowed either\. Run the command again/,
+    );
+  });
+
+  it("ends the account's sessions on disable, so it is refused at once (A's T6b2b note 2)", async () => {
+    const { stores, log } = fakeStores();
+    await runCommand(stores, ["disable", "target@example.com"]);
+    expect(log.slice(-2)).toEqual(["supabase ban", "postgres end-sessions"]);
   });
 
   it("reports, never undoes, a PostgreSQL failure after MongoDB narrowed, and still bans", async () => {
@@ -213,6 +231,7 @@ describe("the store order now MongoDB decides access (Engineer A's T6b2a note 1)
       'mongo {"status":"disabled"}',
       "postgres hr_admin disabled",
       "supabase ban",
+      "postgres end-sessions",
     ]);
   });
 
@@ -354,6 +373,7 @@ describe("cut-offs and reverts (Hunter T6a4 M1, L1, L3)", () => {
     expect(log).toEqual([
       "postgres status disabled",
       "supabase ban",
+      "postgres end-sessions",
       "supabase unban",
       "postgres status active",
     ]);
@@ -372,7 +392,7 @@ describe("cut-offs and reverts (Hunter T6a4 M1, L1, L3)", () => {
     await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
       /it is banned, nothing more/,
     );
-    expect(log).toEqual(["postgres status disabled", "supabase ban"]);
+    expect(log).toEqual(["postgres status disabled", "supabase ban", "postgres end-sessions"]);
   });
 
   it("refuses to enable an account with no membership in either store", async () => {
@@ -400,7 +420,12 @@ describe("cut-offs and reverts (Hunter T6a4 M1, L1, L3)", () => {
     const { stores, log } = fakeStores(null);
     await runCommand(stores, ["disable", "target@example.com"]);
     await runCommand(stores, ["role", "target@example.com", "employee"]);
-    expect(log).toEqual(["postgres status disabled", "supabase ban", "postgres role employee"]);
+    expect(log).toEqual([
+      "postgres status disabled",
+      "supabase ban",
+      "postgres end-sessions",
+      "postgres role employee",
+    ]);
     expect(log.some((line) => line.includes("active"))).toBe(false);
   });
 

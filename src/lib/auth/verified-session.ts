@@ -94,6 +94,17 @@ function amrOf(claims: JwtPayload): VerifiedSession["amr"] {
   );
 }
 
+/**
+ * Whether an Auth error means there is no session: none was sent, or the Auth server rejected it
+ * (400, 401, 403, 404). Anything else is an outage, which callers treat as unavailable, never as
+ * signed out: a network failure, a rate limit (429) or a server error (Hunter T6b2c L2, A's
+ * T6b2b note 1). The proxy uses the same rule.
+ */
+export function isNoSession(error: unknown): boolean {
+  if (isAuthSessionMissingError(error)) return true;
+  return isAuthApiError(error) && error.status >= 400 && error.status < 500 && error.status !== 429;
+}
+
 /** The part of a Supabase server client the session is verified with. */
 export type AuthClient = Pick<SupabaseClient, "auth">;
 
@@ -110,14 +121,8 @@ export async function verifySession(client: AuthClient): Promise<VerifiedSession
     error: userError,
   } = await client.auth.getUser();
   if (userError) {
-    // A missing or rejected session means signed out. Anything else (the Auth server unreachable,
-    // a 5xx) is an outage, which the session turns into "unavailable", not a sign-in prompt.
-    if (
-      isAuthSessionMissingError(userError) ||
-      (isAuthApiError(userError) && userError.status < 500)
-    ) {
-      return null;
-    }
+    // Only a genuine no-session means signed out; an outage becomes "unavailable".
+    if (isNoSession(userError)) return null;
     throw new Error("The Auth server could not verify the session.");
   }
   if (!user) return null;

@@ -48,6 +48,7 @@ describe("POST /auth/login", () => {
       ...refused,
       membership: { role: "manager", status: "active" },
       refusal: null,
+      capabilities: {},
     });
     const response = await POST(signInRequest());
     expect(response.headers.get("location")).toBe("/chat");

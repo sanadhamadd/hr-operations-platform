@@ -380,10 +380,16 @@ async function changeMembership(
       await mongo();
     } catch (error) {
       if (named(error)) throw error;
-      // Unknown: MongoDB may already be narrowed, so PostgreSQL follows, and nothing claims success.
-      await postgresAfter().catch(() => {});
+      // Unknown: MongoDB may already be narrowed, so PostgreSQL follows, and nothing claims
+      // success. The message says whether PostgreSQL's write went through (Hunter T6b2c L3).
+      const followed = await postgresAfter().then(
+        () => true,
+        () => false,
+      );
       throw new Error(
-        "MongoDB did not confirm the change; PostgreSQL is narrowed. Run the command again.",
+        `MongoDB did not confirm the change; ${
+          followed ? "PostgreSQL is narrowed" : "PostgreSQL could not be narrowed either"
+        }. Run the command again.`,
         { cause: error },
       );
     }
@@ -434,8 +440,10 @@ export async function changeRole(
 }
 
 /**
- * Narrows MongoDB, then PostgreSQL, then bans the account in Supabase. The ban is applied even when
- * a membership step failed, and every failure is reported together (Hunter T6b2c 8).
+ * Narrows MongoDB, then PostgreSQL, then bans the account in Supabase and ends its sessions, so it
+ * is refused at once rather than when its access token expires (A's T6b2b note 2). The ban and
+ * the session ending are applied even when a membership step failed, and every failure is
+ * reported together (Hunter T6b2c 8).
  */
 export async function disableAccount(
   stores: Stores,
@@ -452,16 +460,29 @@ export async function disableAccount(
     if (error instanceof ProvisioningError && definiteRefusals.has(error.code)) throw error;
     membershipFailure = error;
   }
-  const { error } = await stores.admin.auth.admin.updateUserById(userId, {
+  const { error: banError } = await stores.admin.auth.admin.updateUserById(userId, {
     ban_duration: disabledBanDuration,
   });
+  const sessionsEnded = await (stores.endSessions ?? ((id) => endSessions(stores.admin, id)))(
+    userId,
+  ).then(
+    () => null,
+    (failure: unknown) => failure as Error,
+  );
+  const error = banError ?? sessionsEnded;
   if (membershipFailure) {
-    const ban = error ? ` The ban failed too: ${error.message}` : " The account is banned.";
+    const ban = error
+      ? ` The ban or the session ending failed too: ${error.message}`
+      : " The account is banned and its sessions are ended.";
     throw new Error(`${(membershipFailure as Error).message ?? membershipFailure}${ban}`, {
       cause: membershipFailure,
     });
   }
-  if (error) throw new Error(`Disabled, but the ban failed; run disable again: ${error.message}`);
+  if (error) {
+    throw new Error(
+      `Disabled, but the ban or the session ending failed; run disable again: ${error.message}`,
+    );
+  }
   // The ban still applies: a cut-off is never refused. But nothing else was changed, so say so.
   if (note === noMembership) {
     throw new Error("Neither store has a membership for this account; it is banned, nothing more.");

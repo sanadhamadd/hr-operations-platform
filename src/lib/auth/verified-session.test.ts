@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 import {
+  AuthApiError,
   AuthRetryableFetchError,
   AuthSessionMissingError,
   type JwtPayload,
@@ -104,6 +105,36 @@ describe("a verified session", () => {
       },
     };
     expect(await verifySession(missing as never)).toBeNull();
+  });
+
+  it.each([
+    ["a rate limit", 429],
+    ["a server error", 500],
+  ])(
+    "throws on %s, rather than reading as signed out (A's T6b2b note 1)",
+    async (_case, status) => {
+      const failing = {
+        auth: {
+          getUser: async () => ({
+            data: { user: null },
+            error: new AuthApiError("trouble", status, "unexpected_failure"),
+          }),
+        },
+      };
+      await expect(verifySession(failing as never)).rejects.toThrow(/could not verify/);
+    },
+  );
+
+  it("reads a rejected session as signed out", async () => {
+    const rejected = {
+      auth: {
+        getUser: async () => ({
+          data: { user: null },
+          error: new AuthApiError("invalid JWT", 401, "bad_jwt"),
+        }),
+      },
+    };
+    expect(await verifySession(rejected as never)).toBeNull();
   });
 
   it("throws, rather than reading as signed out, when the Auth server cannot be reached", async () => {
