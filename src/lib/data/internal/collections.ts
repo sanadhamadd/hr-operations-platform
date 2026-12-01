@@ -36,6 +36,12 @@ export const collections = {
    * key: { _id: "hashed" }, like memberships.
    */
   permissions: "permissions",
+  /**
+   * One document per account whose authenticators the app trusts, keyed by the Supabase user id:
+   * the trusted TOTP factor ids and the time of the last authenticator reset. Future shard key:
+   * { _id: "hashed" }, like memberships.
+   */
+  factorTrust: "factorTrust",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -50,6 +56,7 @@ export const applicationCollections: readonly string[] = [
   collections.auditEvents,
   collections.orgGuards,
   collections.permissions,
+  collections.factorTrust,
 ];
 
 /** The organisation-wide invariants, each guarded by one orgGuards document seeded by migration. */

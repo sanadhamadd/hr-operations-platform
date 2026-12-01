@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createVerifiedSessionForTests } from "@/lib/auth/verified-session";
 
 // The data modules are server-only; outside Next.js the marker package would throw. vi.mock is
 // hoisted above the imports.
@@ -16,7 +17,7 @@ import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { userNames } from "@/lib/data/internal/setup";
 
-import type { TestDatabase } from "../support";
+import { writeFactorTrust, type TestDatabase } from "../support";
 import {
   accountId,
   addMember,
@@ -81,6 +82,31 @@ describe("resolveCapabilities", () => {
       departmentId: String(org.departmentId),
       locationId: String(org.locationId),
     });
+  });
+
+  it("carries an HR member's two-factor standing from the trust registry, and ok for others", async () => {
+    const hr = await addMember(root, org, { role: "hr", permissions: [] });
+    const employee = await addMember(root, org);
+    const totp = { id: "00000000-0000-4000-8000-00000000f001", type: "totp" };
+    const at = (aal: "aal1" | "aal2") =>
+      createVerifiedSessionForTests({ authUserId: hr.authUserId, aal, verifiedFactors: [totp] });
+
+    // No registry entry: the factor is untrusted.
+    expect((await resolveCapabilities(at("aal2"))).secondFactor).toBe("reset-needed");
+
+    await writeFactorTrust(root, hr.authUserId, { trustedFactorIds: [totp.id] });
+    expect((await resolveCapabilities(at("aal2"))).secondFactor).toBe("ok");
+    expect((await resolveCapabilities(at("aal1"))).secondFactor).toBe("challenge");
+
+    // A reset after the token was issued puts it back to reset-needed.
+    await writeFactorTrust(root, hr.authUserId, {
+      trustedFactorIds: [totp.id],
+      resetAt: new Date(Date.now() + 60_000),
+    });
+    expect((await resolveCapabilities(at("aal2"))).secondFactor).toBe("reset-needed");
+
+    const plain = createVerifiedSessionForTests({ authUserId: employee.authUserId });
+    expect((await resolveCapabilities(plain)).secondFactor).toBe("ok");
   });
 
   it("gives HR with people.manage the right to manage people, and HR without it not", async () => {

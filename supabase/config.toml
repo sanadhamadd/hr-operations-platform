@@ -304,13 +304,15 @@ message_service_sid = ""
 
 # Multi-factor-authentication is available to Supabase Pro plan.
 [auth.mfa]
-# Control how many MFA factors can be enrolled at once per user.
-max_enrolled_factors = 10
+# Control how many MFA factors can be enrolled at once per user. Two lets an HR member add a new
+# authenticator before removing the old one.
+max_enrolled_factors = 2
 
-# Control MFA via App Authenticator (TOTP)
+# Control MFA via App Authenticator (TOTP). The only second factor the platform accepts; a config
+# test fails if any other type is turned on.
 [auth.mfa.totp]
-enroll_enabled = false
-verify_enabled = false
+enroll_enabled = true
+verify_enabled = true
 
 # Configure MFA via Phone Messaging
 [auth.mfa.phone]
@@ -320,10 +322,10 @@ otp_length = 6
 template = "Your code is {{ .Code }}"
 max_frequency = "5s"
 
-# Configure MFA via WebAuthn
-# [auth.mfa.web_authn]
-# enroll_enabled = true
-# verify_enabled = true
+# Configure MFA via WebAuthn. Pinned off: HR access trusts TOTP factors only.
+[auth.mfa.web_authn]
+enroll_enabled = false
+verify_enabled = false
 
 # Use an external OAuth provider. The full list of providers are: `apple`, `azure`, `bitbucket`,
 # `discord`, `facebook`, `github`, `gitlab`, `google`, `keycloak`, `linkedin_oidc`, `notion`, `twitch`,

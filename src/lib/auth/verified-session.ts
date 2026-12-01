@@ -13,12 +13,23 @@ import { isNoSession } from "./auth-errors";
  * reads them, not the plumbing that builds them.
  */
 
+export interface VerifiedFactor {
+  readonly id: string;
+  /** The factor type as the Auth server reports it: "totp", "phone", "webauthn"... */
+  readonly type: string;
+}
+
 export interface VerifiedSession {
   readonly authUserId: string;
   readonly email: string;
   /** The session's authenticator assurance level; "aal1" when the claims carry none. */
   readonly aal: "aal1" | "aal2";
-  /** The ids of the account's verified authenticator (TOTP) factors. */
+  /**
+   * Every verified factor of the account, of any type. HR access requires each one to be a trusted
+   * TOTP factor, so a factor of another type is never invisible to the rule (Hunter T10 v2 item 1).
+   */
+  readonly verifiedFactors: readonly VerifiedFactor[];
+  /** The ids of the verified TOTP factors, derived from verifiedFactors; the challenge uses these. */
   readonly verifiedFactorIds: readonly string[];
   /** When the access token was issued, in seconds since the epoch. */
   readonly issuedAt: number;
@@ -66,10 +77,19 @@ function openRegistry(): WeakSet<object> {
 
 const issued = openRegistry();
 
-function issue(fields: VerifiedSession): VerifiedSession {
+/** What a session is built from; the TOTP factor ids are derived, never given. */
+type SessionFields = Omit<VerifiedSession, "verifiedFactorIds">;
+
+function issue(fields: SessionFields): VerifiedSession {
+  const verifiedFactors = Object.freeze(
+    fields.verifiedFactors.map((factor) => Object.freeze({ id: factor.id, type: factor.type })),
+  );
   const session = Object.freeze({
     ...fields,
-    verifiedFactorIds: Object.freeze([...fields.verifiedFactorIds]),
+    verifiedFactors,
+    verifiedFactorIds: Object.freeze(
+      verifiedFactors.filter((factor) => factor.type === "totp").map((factor) => factor.id),
+    ),
     amr: Object.freeze(fields.amr.map((entry) => Object.freeze({ ...entry }))),
   });
   weakSetAdd.call(issued, session);
@@ -129,9 +149,9 @@ export async function verifySession(client: AuthClient): Promise<VerifiedSession
     authUserId: user.id,
     email: user.email ?? "",
     aal: claims.aal === "aal2" ? "aal2" : "aal1",
-    verifiedFactorIds: (user.factors ?? [])
-      .filter((factor) => factor.status === "verified" && factor.factor_type === "totp")
-      .map((factor) => factor.id),
+    verifiedFactors: (user.factors ?? [])
+      .filter((factor) => factor.status === "verified")
+      .map((factor) => ({ id: factor.id, type: String(factor.factor_type) })),
     issuedAt,
     sessionId: claims.session_id,
     amr: amrOf(claims),
@@ -144,7 +164,7 @@ export async function verifySession(client: AuthClient): Promise<VerifiedSession
  * use it; a scan allows it in test files only.
  */
 export function createVerifiedSessionForTests(
-  fields: Partial<VerifiedSession> & { authUserId: string },
+  fields: Partial<SessionFields> & { authUserId: string },
 ): VerifiedSession {
   if (process.env.NODE_ENV !== "test" || !process.env.VITEST || process.env.NEXT_RUNTIME) {
     throw new Error("Test sessions are available only under the test runner.");
@@ -152,7 +172,7 @@ export function createVerifiedSessionForTests(
   return issue({
     email: "",
     aal: "aal1",
-    verifiedFactorIds: [],
+    verifiedFactors: [],
     issuedAt: Math.floor(Date.now() / 1000),
     sessionId: "00000000-0000-4000-8000-000000000000",
     amr: [{ method: "password" }],
