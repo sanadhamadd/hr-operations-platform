@@ -158,7 +158,8 @@ describe("an active HR administrator", () => {
     const response = await hrBrowser.get("/api/admin/access");
 
     expect(response.status).toBe(200);
-    expect(JSON.parse(response.body)).toEqual({ role: "hr" });
+    // createTestUser("hr") grants people.manage, which the HR API now reports.
+    expect(JSON.parse(response.body)).toEqual({ role: "hr", managesPeople: true });
   });
 });
 
