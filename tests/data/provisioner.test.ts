@@ -388,7 +388,8 @@ describe("revoke", () => {
     const holder = await addMember();
     await expect(provisioner.revoke(holder.userId)).resolves.toEqual({ changed: true });
     expect(await grantsOf(holder.userId)).toEqual([]);
-    expect(await events()).toEqual([
+    // The fixtures' own grants are audited too; only the revoke is this test's.
+    expect((await events()).filter((event) => event.action === "permission.revoke")).toEqual([
       expect.objectContaining({
         action: "permission.revoke",
         actor: { kind: "cli" },
@@ -409,7 +410,7 @@ describe("revoke", () => {
       code: "last_people_manager",
     });
     expect(await grantsOf(holder.userId)).toEqual(["people.manage"]);
-    expect(await events()).toEqual([]);
+    expect((await events()).filter((event) => event.action === "permission.revoke")).toEqual([]);
   });
 });
 

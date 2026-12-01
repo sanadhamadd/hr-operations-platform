@@ -13,7 +13,11 @@ import {
   type MongoClient,
 } from "@/lib/data/internal/connection";
 import type { Migration } from "@/lib/data/internal/migrations";
+import { createProvisioner } from "@/lib/data/internal/provisioner/provisioner";
 import { setUpDatabase, userNames } from "@/lib/data/internal/setup";
+
+/** Each test database's provisioner connection, so fixtures can grant as the command line does. */
+const provisionerClients = new Map<string, MongoClient>();
 
 /**
  * A database name unique to one test file (and optional tag): test_<name>_<8 hex>. The readable
@@ -114,6 +118,7 @@ export async function createTestDatabase(
     password: appPassword,
   });
 
+  provisionerClients.set(name, provisionerClient);
   const extraClients: MongoClient[] = [];
   const clients = {
     root: rootClient,
@@ -157,6 +162,7 @@ export async function createTestDatabase(
       return assertConnectedAs(client.db(name), expected.admin);
     },
     async drop() {
+      provisionerClients.delete(name);
       await Promise.all(
         [appClient, peopleAdminClient, provisionerClient, adminClient, ...extraClients].map(
           (client) => client.close(),
@@ -177,18 +183,34 @@ export const validationFailed = { code: 121 };
 
 /**
  * Inserts a membership as root. A `permissions` list in the fixture is moved where grants live:
- * the permissions collection, written in the application only by the command-line provisioner.
+ * through the provisioner's own grant when the membership can hold one (an active hr member whose
+ * person is current), so
+ * the fixture is a state the command line can produce; otherwise by a raw write (rawGrant).
  */
 export async function insertMembership(root: Db, membership: Document): Promise<void> {
   const { permissions, ...stored } = membership;
   await root.collection<Document>(collections.memberships).insertOne(stored);
-  if (Array.isArray(permissions) && permissions.includes("people.manage")) {
-    await grantPeopleManage(root, String(stored._id));
+  if (!Array.isArray(permissions) || !permissions.includes("people.manage")) return;
+  const client = provisionerClients.get(root.databaseName);
+  const person = await root.collection<Document>(collections.people).findOne({
+    _id: stored.personId,
+    employmentStatus: { $ne: "terminated" },
+    anonymisedAt: { $exists: false },
+  });
+  if (client && person && stored.role === "hr" && stored.status === "active") {
+    await createProvisioner({ client, database: root.databaseName }).grant(String(stored._id));
+  } else {
+    await rawGrant(root, String(stored._id));
   }
 }
 
-/** Grants people.manage to an account, as the command-line provisioner does. */
-export async function grantPeopleManage(root: Db, userId: string): Promise<void> {
+/**
+ * Writes a people.manage grant directly, as root. Only for states the provisioner refuses on
+ * purpose, which tests must still build: a dormant grant on a demoted or disabled membership, a
+ * leaver's grant, a grant for a membership with no person (the guard tests), or one left over
+ * from before migration 4.
+ */
+export async function rawGrant(root: Db, userId: string): Promise<void> {
   const now = new Date();
   await root.collection<Document>(collections.permissions).updateOne(
     { _id: userId as never },

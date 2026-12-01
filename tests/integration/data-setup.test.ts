@@ -1,37 +1,59 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
+/**
+ * Runs data:setup into a temporary settings file, reads it and deletes it at once: it holds four
+ * connection strings, the provisioner's among them (Hunter T6a5 L1).
+ */
 function setUp(database: string) {
-  const file = join(mkdtempSync(join(tmpdir(), "hr-data-setup-")), "settings.json");
-  const output = execFileSync(
-    "npm",
-    ["run", "--silent", "data:setup", "--", "--generate-into", file],
-    {
-      env: { ...process.env, MONGODB_DATABASE: database },
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  return {
-    output,
-    file,
-    settings: JSON.parse(readFileSync(file, "utf8")) as Record<string, string>,
-  };
+  const directory = mkdtempSync(join(tmpdir(), "hr-data-setup-"));
+  const file = join(directory, "settings.json");
+  try {
+    const output = execFileSync(
+      "npm",
+      ["run", "--silent", "data:setup", "--", "--generate-into", file],
+      {
+        env: { ...process.env, MONGODB_DATABASE: database },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    return {
+      output,
+      mode: statSync(file).mode,
+      settings: JSON.parse(readFileSync(file, "utf8")) as Record<string, string>,
+    };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 describe("npm run data:setup", () => {
   const database = `hr_setup_${process.pid}`;
 
-  it("prepares a database, applies the migrations, and writes only the app's settings", () => {
-    const { output, file, settings } = setUp(database);
+  afterAll(() => {
+    execFileSync("npm", ["run", "--silent", "data:setup", "--", "--drop-test-database"], {
+      env: { ...process.env, MONGODB_DATABASE: database },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  });
+
+  it("prepares a database, applies the migrations, and writes the suite's settings", () => {
+    const { output, mode, settings } = setUp(database);
 
     expect(output).toMatch(new RegExp(`Set up ${database}: .*migrations [0-9, ]+ applied`));
-    expect(Object.keys(settings).sort()).toEqual(["appUrl", "database", "peopleAdminUrl"]);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // The provisioner's URL is for the suite's fixtures; global-setup never gives it to the app.
+    expect(Object.keys(settings).sort()).toEqual([
+      "appUrl",
+      "database",
+      "peopleAdminUrl",
+      "provisionerUrl",
+    ]);
+    expect(mode & 0o777).toBe(0o600);
     // No connection string, and so no password, reaches the output.
     expect(output).not.toContain("mongodb://");
   });

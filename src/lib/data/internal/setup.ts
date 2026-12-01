@@ -37,6 +37,28 @@ const passwordFields = [
   "provisionerPassword",
 ] as const;
 
+/** The databases the test suites create for one run, the only ones dropTestDatabase removes. */
+export const testDatabasePattern = /^hr_(integration_[0-9a-f]{8}|setup_[0-9]{1,10})$/;
+
+/**
+ * Drops one test suite's database with its users and roles (Hunter T6a5 L1). Refuses any name
+ * that is not a per-run test database, so it can never remove a developer's data.
+ */
+export async function dropTestDatabase(rootUrl: string, database: string): Promise<void> {
+  if (!testDatabasePattern.test(database)) {
+    throw new Error("Only a test suite's per-run database can be dropped this way.");
+  }
+  const root = createMongoClient(rootUrl);
+  try {
+    const db = root.db(database);
+    await db.dropDatabase();
+    await db.command({ dropAllUsersFromDatabase: 1 });
+    await db.command({ dropAllRolesFromDatabase: 1 });
+  } finally {
+    await root.close();
+  }
+}
+
 /**
  * Prepares a database: creates or updates the custom roles and their users, then applies the
  * migrations connected as the migration user, so migrations run with no more than its role grants.
