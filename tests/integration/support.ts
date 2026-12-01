@@ -67,7 +67,8 @@ export type HttpResult = {
 
 /** Every response body the tests receive, checked for leaked credentials. */
 const observedBodies: string[] = [];
-const testPasswords: string[] = [];
+// The shared root HR fixture's generated password is checked too (Hunter T6a5 L5).
+const testPasswords: string[] = [inject("fixtureHrPassword")].filter(Boolean);
 
 /**
  * A minimal browser: keeps cookies between requests and does not follow redirects, so each

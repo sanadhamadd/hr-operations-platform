@@ -64,6 +64,8 @@ function fakeStores(
     onList: undefined as (() => void) | undefined,
     /** Whether PostgreSQL has a membership, for set_membership_status. */
     inPostgres: true,
+    /** Whether set_membership_role finds a role to change. */
+    roleChanges: true,
   };
   const step = (name: string) => {
     log.push(name);
@@ -81,6 +83,10 @@ function fakeStores(
   };
   const admin = {
     rpc: async (name: string, args: { new_role: string; new_status: string }) => {
+      if (name === "set_membership_role") {
+        const changed = result(`postgres role ${args.new_role}`);
+        return changed.error ? changed : { data: state.roleChanges ? 1 : 0, error: null };
+      }
       if (name === "set_membership_status") {
         const changed = result(`postgres status ${args.new_status}`);
         return changed.error ? changed : { data: state.inPostgres ? 1 : 0, error: null };
@@ -302,13 +308,31 @@ describe("cut-offs and reverts (Hunter T6a4 M1, L1, L3)", () => {
 
   it("demotes such an account in PostgreSQL, but refuses to promote it", async () => {
     const demotion = fakeStores(null);
-    await runCommand(demotion.stores, ["role", "target@example.com", "employee"]);
-    expect(demotion.log).toEqual(["postgres employee active"]);
+    await expect(
+      runCommand(demotion.stores, ["role", "target@example.com", "employee"]),
+    ).resolves.toMatch(/its status unchanged/);
+    expect(demotion.log).toEqual(["postgres role employee"]);
     const promotion = fakeStores(null);
     await expect(
       runCommand(promotion.stores, ["role", "target@example.com", "hr"]),
     ).rejects.toThrow(/create or invite/);
     expect(promotion.log).toEqual([]);
+  });
+
+  it("keeps a disabled PostgreSQL-only account disabled through a role change (Hunter T6a5 M1)", async () => {
+    const { stores, log } = fakeStores(null);
+    await runCommand(stores, ["disable", "target@example.com"]);
+    await runCommand(stores, ["role", "target@example.com", "employee"]);
+    expect(log).toEqual(["postgres status disabled", "supabase ban", "postgres role employee"]);
+    expect(log.some((line) => line.includes("active"))).toBe(false);
+  });
+
+  it("refuses a PostgreSQL-only role change that would change nothing there", async () => {
+    const { stores, state } = fakeStores(null);
+    state.roleChanges = false;
+    await expect(runCommand(stores, ["role", "target@example.com", "manager"])).rejects.toThrow(
+      /Nothing to change/,
+    );
   });
 
   it("keeps PostgreSQL narrowed when MongoDB's outcome is unknown", async () => {
@@ -391,6 +415,37 @@ describe("what a command loads (Hunter T6a4 L4)", () => {
     );
   });
 
+  it("strips matching quotes and refuses a key given twice (Hunter T6a5 L2)", () => {
+    const directory = mkdtempSync(join(tmpdir(), "hr-provision-env-"));
+    writeFileSync(
+      join(directory, ".env.local"),
+      "SUPABASE_URL=\"http://127.0.0.1:54321\"\nexport MONGODB_DATABASE='hr_operations'\n",
+    );
+    writeFileSync(
+      join(directory, ".env.data"),
+      "MONGODB_PROVISIONER_URL=a\nMONGODB_PROVISIONER_URL=b\n",
+    );
+    expect(() => commandEnvironment(directory, {})).toThrow(
+      "MONGODB_PROVISIONER_URL appears more than once in .env.data.",
+    );
+    writeFileSync(join(directory, ".env.data"), "MONGODB_PROVISIONER_URL=a\n");
+    expect(commandEnvironment(directory, {})).toMatchObject({
+      SUPABASE_URL: "http://127.0.0.1:54321",
+      MONGODB_DATABASE: "hr_operations",
+    });
+  });
+
+  it("refuses unknown options, so a typo is never dropped (Hunter T6a5 L3)", async () => {
+    const { stores, log } = fakeStores();
+    await expect(
+      runCommand(stores, ["disable", "target@example.com", "--reasign-to", "LW-0003"]),
+    ).rejects.toThrow("Unknown option for disable: --reasign-to.");
+    await expect(runCommand(stores, ["grant", "target@example.com", "--root"])).rejects.toThrow(
+      /Unknown option/,
+    );
+    expect(log).toEqual([]);
+  });
+
   it("is not loaded from env files by the npm script, whose flags are pinned", () => {
     const script = JSON.parse(readFileSync("package.json", "utf8")).scripts["auth:provision"];
     expect(script).not.toMatch(/--env-file/);
@@ -413,11 +468,13 @@ describe("what a command loads (Hunter T6a4 L4)", () => {
             ? [join(directory, entry.name)]
             : [],
       );
-    const writers = ["src", "scripts"]
-      .flatMap(files)
-      .filter((file) =>
-        /provision_membership|set_membership_status/.test(readFileSync(file, "utf8")),
-      );
+    // Application code only: tests call these functions on purpose (fixtures that seed both
+    // stores, and the checks that the REST API refuses them), so test files are out of scope.
+    const writers = files("src").filter((file) =>
+      /provision_membership|set_membership_status|set_membership_role/.test(
+        readFileSync(file, "utf8"),
+      ),
+    );
     expect(writers).toEqual([join("src", "lib", "auth", "provisioning.ts")]);
   });
 });

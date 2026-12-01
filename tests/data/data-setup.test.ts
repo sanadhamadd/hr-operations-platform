@@ -17,7 +17,7 @@ import {
   writeAppUrls,
   writeProvisionerUrl,
 } from "@/lib/data/internal/run-setup";
-import { setUpDatabase } from "@/lib/data/internal/setup";
+import { dropTestDatabase, setUpDatabase } from "@/lib/data/internal/setup";
 
 import { rootUrlFromEnvironment } from "./environment";
 import { testDatabaseName } from "./support";
@@ -100,6 +100,15 @@ describe("data:setup's target", () => {
   it("is refused in production, even locally and with --allow-remote", () => {
     expect(() => assertSetupTarget(local, { NODE_ENV: "production" }, true)).toThrow(/production/);
   });
+});
+
+describe("dropping a test suite's database (Hunter T6a5 L1)", () => {
+  it.each(["hr_operations", "hr_integration", "hr_integration_x1", "test_people_ab12cd34", ""])(
+    "refuses %j, which is not a per-run test database",
+    async (name) => {
+      await expect(dropTestDatabase("mongodb://unused", name)).rejects.toThrow(/per-run database/);
+    },
+  );
 });
 
 describe("data:setup end to end", () => {

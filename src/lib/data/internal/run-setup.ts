@@ -123,6 +123,15 @@ if (isEntryPoint) {
     const rootUrl = rootUrlFrom(env);
     assertSetupTarget(rootUrl, env, argument("--allow-remote") >= 0);
 
+    // The test suites remove their per-run database when they finish; nothing else is dropped.
+    if (argument("--drop-test-database") >= 0) {
+      resolveExtensionlessImports();
+      const { dropTestDatabase } = await import("./setup.ts");
+      await dropTestDatabase(rootUrl, database);
+      console.log(`Dropped ${database}.`);
+      process.exit(0);
+    }
+
     // Test suites get throwaway passwords; a developer's live in .env.data.
     const passwords = generateInto
       ? {

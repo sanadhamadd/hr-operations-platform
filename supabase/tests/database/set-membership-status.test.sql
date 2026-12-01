@@ -6,7 +6,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 
-select plan(11);
+select plan(16);
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-0000000006a1', 'status.hr@example.com'),
@@ -80,6 +80,39 @@ select is(
    where user_id = '00000000-0000-4000-8000-0000000006b1'),
   'active',
   'another membership is unchanged'
+);
+
+-- set_membership_role: changes the role, keeps the status (Hunter T6a5 M1).
+select ok(
+  (select prosecdef and pg_get_userbyid(proowner) = 'app_provisioner'
+          and proconfig @> array['search_path=""']
+   from pg_proc where oid = 'public.set_membership_role(uuid, text)'::regprocedure)
+  and has_function_privilege('service_role', 'public.set_membership_role(uuid, text)', 'execute')
+  and not has_function_privilege('anon', 'public.set_membership_role(uuid, text)', 'execute')
+  and not has_function_privilege('authenticated', 'public.set_membership_role(uuid, text)', 'execute'),
+  'set_membership_role runs as app_provisioner, with an empty search_path, for service_role only'
+);
+set local role service_role;
+select is(
+  public.set_membership_role('00000000-0000-4000-8000-0000000006a1', 'employee'),
+  1,
+  'service_role demotes a disabled membership'
+);
+select is(
+  public.set_membership_role('00000000-0000-4000-8000-0000000006a1', 'employee'),
+  0,
+  'a role that would not change changes nothing'
+);
+select throws_ok(
+  $$ select public.set_membership_role('00000000-0000-4000-8000-0000000006a1', 'manager') $$,
+  '22023', 'unknown membership role: manager', 'an unknown role is refused by name'
+);
+reset role;
+select is(
+  (select role || '/' || status from app_private.memberships
+   where user_id = '00000000-0000-4000-8000-0000000006a1'),
+  'employee/disabled',
+  'the demoted membership stays disabled'
 );
 
 select * from finish();

@@ -308,11 +308,24 @@ async function changeMembership(
         ? `${note} If an earlier disable dropped its role, the role was not kept; set it with role.`
         : note;
     }
-    if (change.status === "active" || !change.role || postgresRole(change.role) === "hr") {
+    if (change.status || !change.role || postgresRole(change.role) === "hr") {
       throw new Error("This account has no membership in MongoDB; run create or invite first.");
     }
-    await setMembership(admin, userId, postgresRole(change.role), change.status ?? "active");
-    return note;
+    // Leaving hr in PostgreSQL only: the role changes and the status is kept, so a disabled
+    // account stays disabled (Hunter T6a5 M1). Manager is employee there, so a change that would
+    // not alter PostgreSQL is refused rather than reported as done.
+    const { data, error } = await admin.rpc("set_membership_role", {
+      target_user_id: userId,
+      new_role: postgresRole(change.role),
+    });
+    if (error) throw new Error(`Could not update the membership: ${error.message}`);
+    if (Number(data) === 0) {
+      throw new Error(
+        "Nothing to change: PostgreSQL already has this role for the account, or no membership; " +
+          "MongoDB has none. Run create to add one.",
+      );
+    }
+    return " MongoDB has no membership for this account; PostgreSQL's role is now employee, its status unchanged.";
   }
   const after = { role: change.role ?? before.role, status: change.status ?? before.status };
   const reassignTo = change.reassignTo ? await personId(provisioner, change.reassignTo) : undefined;
@@ -491,9 +504,25 @@ const usage =
   "Usage: ensure-person, invite, create, role, grant, revoke, disable, enable, " +
   "move-permissions or reset-authenticator; see the comment at the top of provisioning.ts.";
 
+/** The options each command accepts; any other is refused, so a typo is never dropped silently. */
+const commandOptions: Record<string, readonly string[]> = {
+  "ensure-person": ["given", "family", "title", "department", "location", "manager", "root"],
+  invite: ["person"],
+  create: ["person"],
+  role: ["reassign-to"],
+  disable: ["reassign-to"],
+  "reset-authenticator": ["operator"],
+};
+
 export async function runCommand(stores: Stores, args: string[]): Promise<string> {
   const { positional, options } = parseArguments(args);
   const [command, first = "", second = ""] = positional;
+  const unknown = Object.keys(options).filter(
+    (name) => !(commandOptions[command] ?? []).includes(name),
+  );
+  if (unknown.length > 0) {
+    throw new Error(`Unknown option for ${command ?? "this command"}: --${unknown.join(", --")}.`);
+  }
   const option = (name: string) => {
     const value = options[name];
     return typeof value === "string" ? value : undefined;
@@ -572,6 +601,20 @@ const commandKeys = {
 } as const;
 
 /**
+ * One key's value in an env file: matching surrounding quotes are removed, as dotenv does, and a key
+ * that appears twice is refused, since the command and the application could read different values
+ * (Hunter T6a5 L2). The value is never part of an error.
+ */
+function fileValue(text: string, key: string, file: string): string | undefined {
+  const matches = [...text.matchAll(new RegExp(`^\\s*(?:export\\s+)?${key}=(.*)$`, "gm"))];
+  if (matches.length > 1) throw new Error(`${key} appears more than once in ${file}.`);
+  const raw = matches[0]?.[1]?.trim();
+  if (!raw) return undefined;
+  const quoted = /^(["'])(.*)\1$/.exec(raw);
+  return quoted ? quoted[2] : raw;
+}
+
+/**
  * Reads exactly the four settings a command needs: from the process environment when set, else
  * from .env.local (Supabase and the database name) or .env.data (the provisioner URL). Files are
  * parsed here rather than loaded, so the other passwords in them never enter the process.
@@ -590,8 +633,7 @@ export function commandEnvironment(
   };
   const settings = {} as Record<keyof typeof commandKeys, string | undefined>;
   for (const [key, file] of Object.entries(commandKeys) as [keyof typeof commandKeys, string][]) {
-    settings[key] =
-      env[key] || new RegExp(`^${key}=(.+)$`, "m").exec(text(file))?.[1]?.trim() || undefined;
+    settings[key] = env[key] || fileValue(text(file), key, file);
   }
   return settings;
 }

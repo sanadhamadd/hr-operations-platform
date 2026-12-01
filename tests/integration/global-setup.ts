@@ -20,6 +20,7 @@ declare module "vitest" {
     provisionerUrl: string;
     fixtureManager: string;
     fixtureHrEmail: string;
+    fixtureHrPassword: string;
   }
 }
 
@@ -111,14 +112,18 @@ async function attachFirstHr(status: SupabaseStatus, provisionerUrl: string) {
   });
   try {
     const email = `it.fixture-hr.${randomBytes(4).toString("hex")}@example.com`;
-    const { userId } = await provisionAccount(stores, {
+    const { userId, password = "" } = await provisionAccount(stores, {
       email,
       role: "hr",
       person: fixtureManager,
       invite: false,
     });
     await grantPeopleManage(stores, email);
-    return { email, remove: async () => void (await stores.admin.auth.admin.deleteUser(userId)) };
+    return {
+      email,
+      password,
+      remove: async () => void (await stores.admin.auth.admin.deleteUser(userId)),
+    };
   } finally {
     await stores.close();
   }
@@ -181,10 +186,16 @@ export default async function setup(project: TestProject) {
   project.provide("provisionerUrl", provisionerUrl);
   project.provide("fixtureManager", fixtureManager);
   project.provide("fixtureHrEmail", fixtureHr.email);
+  project.provide("fixtureHrPassword", fixtureHr.password);
 
   return async () => {
     server.kill();
     await fixtureHr.remove();
+    // The per-run database, its users and its data go with the run (Hunter T6a5 L1).
+    execFileSync("npm", ["run", "--silent", "data:setup", "--", "--drop-test-database"], {
+      env: { ...process.env, MONGODB_DATABASE: mongoDatabase },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
   };
 }
 

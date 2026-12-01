@@ -110,8 +110,8 @@ select is(
    where p.prosecdef
      and pg_get_userbyid(p.proowner) in ('app_table_owner', 'app_function_owner', 'app_provisioner')),
   array['current_membership()', 'provision_membership(uuid,text,text)',
-        'set_membership_status(uuid,text)'],
-  'current_membership, provision_membership and set_membership_status are the only SECURITY DEFINER functions of the owner roles'
+        'set_membership_role(uuid,text)', 'set_membership_status(uuid,text)'],
+  'current_membership, provision_membership, set_membership_role and set_membership_status are the only SECURITY DEFINER functions of the owner roles'
 );
 select ok(
   (select prosecdef and pg_get_userbyid(proowner) = 'app_provisioner'
