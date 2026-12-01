@@ -77,8 +77,11 @@ const testPasswords: string[] = [inject("fixtureHrPassword")].filter(Boolean);
 export class Browser {
   readonly cookies = new Map<string, string>();
 
+  /** The server it talks to: the suite's application, or another one a test starts. */
+  constructor(readonly baseUrl: string = appUrl) {}
+
   clone(): Browser {
-    const copy = new Browser();
+    const copy = new Browser(this.baseUrl);
     for (const [name, value] of this.cookies) copy.cookies.set(name, value);
     return copy;
   }
@@ -92,7 +95,11 @@ export class Browser {
       );
     }
 
-    const response = await fetch(new URL(path, appUrl), { ...init, headers, redirect: "manual" });
+    const response = await fetch(new URL(path, this.baseUrl), {
+      ...init,
+      headers,
+      redirect: "manual",
+    });
     const setCookies = response.headers.getSetCookie();
     for (const header of setCookies) this.storeCookie(header);
 
@@ -101,7 +108,7 @@ export class Browser {
 
     return {
       status: response.status,
-      location: localLocation(response.headers.get("location")),
+      location: localLocation(response.headers.get("location"), this.baseUrl),
       body,
       headers: response.headers,
       setCookies,
@@ -127,14 +134,15 @@ export class Browser {
   postForm(
     path: string,
     fields: Record<string, string>,
-    origin: string | null = new URL(appUrl).origin,
+    origin: string | null = new URL(this.baseUrl).origin,
   ): Promise<HttpResult> {
     const headers: Record<string, string> = {
       "content-type": "application/x-www-form-urlencoded",
     };
     if (origin) {
       headers.origin = origin;
-      headers["sec-fetch-site"] = origin === new URL(appUrl).origin ? "same-origin" : "cross-site";
+      headers["sec-fetch-site"] =
+        origin === new URL(this.baseUrl).origin ? "same-origin" : "cross-site";
     }
     return this.request(path, { method: "POST", headers, body: new URLSearchParams(fields) });
   }
@@ -189,10 +197,10 @@ function chunkIndex(name: string): number {
 }
 
 /** Returns the redirect target as a path when it stays on the application, or the raw value. */
-function localLocation(location: string | null): string | null {
+function localLocation(location: string | null, baseUrl: string): string | null {
   if (!location) return null;
-  const url = new URL(location, appUrl);
-  return url.origin === new URL(appUrl).origin ? `${url.pathname}${url.search}` : location;
+  const url = new URL(location, baseUrl);
+  return url.origin === new URL(baseUrl).origin ? `${url.pathname}${url.search}` : location;
 }
 
 export type TestUser = { userId: string; email: string; password: string };
@@ -260,6 +268,17 @@ export async function setTestRole(user: Pick<TestUser, "email">, role: Membershi
   assertNotSharedFixture(user);
   if (role !== "hr") await revokePeopleManage(stores, user.email);
   await changeRole(stores, user.email, role);
+}
+
+/**
+ * Disables only the membership in MongoDB, which decides access, leaving the Supabase account and
+ * its sessions alone, so a test can show the record alone refuses the next request. An hr
+ * fixture's grant is revoked first, as the rules require.
+ */
+export async function disableMembershipOnly(user: TestUser): Promise<void> {
+  assertNotSharedFixture(user);
+  await revokePeopleManage(stores, user.email);
+  await stores.provisioner.setMembership(user.userId, { status: "disabled" });
 }
 
 export async function enableTestUser(user: Pick<TestUser, "email">): Promise<void> {

@@ -120,10 +120,13 @@ clear, accessible interface.
   `public.provision_membership()`, which only the server-side secret key can call. Both functions
   run as dedicated non-login owner roles with forced row level security.
 - **Checked on every request.** Pages, layouts and API routes call the server-side access layer in
-  `src/lib/auth/session.ts`. It verifies the user with the Auth server and reads the membership
-  from the database each time, so a role or status change applies to the next request even while
-  an older session token is still valid. Roles in cookies, request headers, user metadata or JWT
-  claims are never used.
+  `src/lib/auth/session.ts`. It verifies the user and the session's claims with the Auth server and
+  reads the membership from MongoDB each time, so a role or status change applies to the next
+  request even while an older session token is still valid. Roles in cookies, request headers,
+  user metadata or JWT claims are never used. If MongoDB or the Auth server cannot be reached,
+  access is refused: pages go to `/unavailable` and the API answers 503. Reading the claims is one
+  more Auth server request per page; with asymmetric signing keys in a hosted project it becomes a
+  local check.
 - **Sessions** are kept in HttpOnly, SameSite=Lax cookies (Secure in production) and refreshed by
   `src/proxy.ts`, which also sends visitors without a session to `/login`. The proxy is not the
   authorization check.
@@ -202,6 +205,10 @@ npm run auth:provision -- create <email> <employee|hr>  # creates an account wit
 npm run auth:provision -- grant <email> <employee|hr>   # sets the role and re-enables the account
 npm run auth:provision -- disable <email>                     # disables the membership and blocks sign-in
 ```
+
+The session reads memberships from MongoDB. An account that has a PostgreSQL membership but none
+in MongoDB is refused, whatever PostgreSQL says; give it one with
+`npm run auth:provision -- create <email> <role> --person <employee number>`.
 
 Only synthetic `example.com` addresses are accepted. Invitation emails are captured by the local
 email inbox at <http://127.0.0.1:54324>; nothing is sent externally.

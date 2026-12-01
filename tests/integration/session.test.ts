@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 
 import {
-  admin,
+  disableMembershipOnly,
   Browser,
   createTestUser,
   deleteTestUsers,
@@ -129,12 +129,7 @@ describe("role and status changes", () => {
     expect((await browser.get("/chat")).status).toBe(200);
 
     // The database record alone decides: the Auth account and its session are left untouched.
-    const { error } = await admin.rpc("provision_membership", {
-      target_user_id: user.userId,
-      new_role: "hr_admin",
-      new_status: "disabled",
-    });
-    expect(error).toBeNull();
+    await disableMembershipOnly(user);
 
     expect((await browser.get("/chat")).location).toBe("/access-denied");
     expect((await browser.get("/admin/inbox")).location).toBe("/access-denied");

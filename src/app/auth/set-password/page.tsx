@@ -3,7 +3,14 @@ import { redirect } from "next/navigation";
 
 import { AuthPage } from "@/components/auth/auth-page";
 import styles from "@/components/auth/auth.module.css";
-import { loginPath, minimumPasswordLength } from "@/lib/auth/access";
+import {
+  decideAccess,
+  loginPath,
+  minimumPasswordLength,
+  unavailablePath,
+  unhandledDecision,
+  type Viewer,
+} from "@/lib/auth/access";
 import { getViewer } from "@/lib/auth/session";
 
 export const metadata: Metadata = { title: "Choose a password" };
@@ -17,9 +24,29 @@ const errorMessages: Record<string, string> = {
 const signOutFailed =
   "Your new password is saved, but your other sessions could not be signed out. Sign them out now before continuing.";
 
+/**
+ * Any signed-in user may choose a password, whatever their membership: an invited member sets one
+ * before using the platform. Only a missing session or an outage sends them elsewhere.
+ */
+function signedInViewer(viewer: Viewer | null): Viewer {
+  const decision = decideAccess(viewer, "employee");
+  switch (decision) {
+    case "unauthenticated":
+      return redirect(loginPath);
+    case "unavailable":
+      return redirect(unavailablePath);
+    case "allow":
+    case "no-membership":
+    case "disabled":
+    case "forbidden":
+      return viewer as Viewer;
+    default:
+      return unhandledDecision(decision);
+  }
+}
+
 export default async function SetPasswordPage({ searchParams }: PageProps<"/auth/set-password">) {
-  const viewer = await getViewer();
-  if (!viewer) redirect(loginPath);
+  const viewer = signedInViewer(await getViewer());
 
   const { error } = await searchParams;
   const message = typeof error === "string" ? errorMessages[error] : undefined;

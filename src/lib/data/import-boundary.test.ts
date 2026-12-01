@@ -168,6 +168,10 @@ function violationsIn(file: string, source: string): string[] {
       if (target === null || inData || inDataTests) return [];
       if (target === "access" || target.startsWith("access/")) return [];
       if (inScripts && target === "internal/setup") return [];
+      // The session resolves the verified user's capabilities (eslint.config.mjs).
+      if (file === "src/lib/auth/session.ts" && target === "internal/policy") {
+        return [];
+      }
       // The contract suite reads MongoDB as the application does (eslint.config.mjs).
       if (
         file === "tests/integration/membership-contract.test.ts" &&
@@ -435,6 +439,7 @@ describe("the no-restricted-imports rule", () => {
       "tests/integration/membership-contract.test.ts",
       'import { value } from "@/lib/data/internal/client";',
     ],
+    ["src/lib/auth/session.ts", 'import { value } from "@/lib/data/internal/policy";'],
   ])("allows %s importing: %s", async (filePath, code) => {
     expect(await restrictedImportErrors(filePath, code)).toBe(0);
   });
@@ -447,6 +452,10 @@ describe("the no-restricted-imports rule", () => {
     ],
     ["src/lib/auth/provisioning.ts", 'import { value } from "../data/internal/setup";'],
     ["src/lib/auth/other.ts", 'import { value } from "../data/internal/provisioner/provisioner";'],
+    // The session's exception is exact: one file, one module.
+    ["src/lib/auth/access.ts", 'import { value } from "@/lib/data/internal/policy";'],
+    ["src/lib/auth/session.test.ts", 'import { value } from "@/lib/data/internal/policy";'],
+    ["src/lib/auth/session.ts", 'import { value } from "@/lib/data/internal/client";'],
     // The contract suite's exception is exact too: one file, two modules (Hunter T6b1 M2).
     ["tests/integration/session.test.ts", 'import { value } from "@/lib/data/internal/policy";'],
     [

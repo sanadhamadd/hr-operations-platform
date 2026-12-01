@@ -149,54 +149,130 @@ function fakeStores(
   return { stores: { admin, provisioner } satisfies Stores, log, failing, state };
 }
 
-describe("the store order (Engineer A's note 1): the read store narrowed first, widened last", () => {
-  it("disables in PostgreSQL, then MongoDB, then bans", async () => {
+describe("the store order now MongoDB decides access (Engineer A's T6b2a note 1)", () => {
+  it("disables in MongoDB, then PostgreSQL, then bans", async () => {
     const { stores, log } = fakeStores();
     await runCommand(stores, ["disable", "target@example.com"]);
     expect(log).toEqual([
-      "postgres hr_admin disabled",
       'mongo {"status":"disabled"}',
+      "postgres hr_admin disabled",
       "supabase ban",
     ]);
   });
 
-  it("enables by lifting the ban, then MongoDB, then PostgreSQL", async () => {
+  it("enables by lifting the ban, then PostgreSQL, then MongoDB last", async () => {
     const { stores, log } = fakeStores({ role: "hr", status: "disabled" });
     await runCommand(stores, ["enable", "target@example.com"]);
     expect(log).toEqual([
       "supabase unban",
-      'mongo {"status":"active"}',
       "postgres hr_admin active",
+      'mongo {"status":"active"}',
     ]);
   });
 
-  it("demotes from hr in PostgreSQL first, and promotes to hr in PostgreSQL last", async () => {
+  it("demotes from hr in MongoDB first, and promotes to hr in MongoDB last", async () => {
     const demotion = fakeStores();
     await runCommand(demotion.stores, ["role", "target@example.com", "manager"]);
-    expect(demotion.log).toEqual(["postgres employee active", 'mongo {"role":"manager"}']);
+    expect(demotion.log).toEqual(['mongo {"role":"manager"}', "postgres employee active"]);
     const promotion = fakeStores({ role: "employee", status: "active" });
     await runCommand(promotion.stores, ["role", "target@example.com", "hr"]);
-    expect(promotion.log).toEqual(['mongo {"role":"hr"}', "postgres hr_admin active"]);
+    expect(promotion.log).toEqual(["postgres hr_admin active", 'mongo {"role":"hr"}']);
   });
 
-  it("puts PostgreSQL back when MongoDB refuses a narrowing by a named rule", async () => {
+  it("writes nothing more, and does not ban, when MongoDB refuses a narrowing by a named rule", async () => {
     const { stores, log, failing, state } = fakeStores();
     failing.add("mongo");
     state.mongoError = new ProvisioningError("reports_need_manager", "Reports need a manager.");
-    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow();
+    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
+      "Reports need a manager.",
+    );
+    expect(log).toEqual(['mongo {"status":"disabled"}']);
+  });
+
+  it("still narrows PostgreSQL and bans, but never reports success, when MongoDB's outcome is unknown", async () => {
+    const { stores, log, failing, state } = fakeStores();
+    failing.add("mongo");
+    state.mongoError = new ProvisioningError("busy", "busy");
+    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
+      /did not confirm the change; PostgreSQL is narrowed\. Run the command again\. The account is banned/,
+    );
     expect(log).toEqual([
-      "postgres hr_admin disabled",
       'mongo {"status":"disabled"}',
-      "postgres hr_admin active",
+      "postgres hr_admin disabled",
+      "supabase ban",
     ]);
   });
 
-  it("leaves the read store unwidened when a widening fails part way", async () => {
-    const { stores, log, failing } = fakeStores({ role: "hr", status: "disabled" });
+  it("reports, never undoes, a PostgreSQL failure after MongoDB narrowed, and still bans", async () => {
+    const { stores, log, failing } = fakeStores();
+    failing.add("postgres hr_admin disabled");
+    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
+      /PostgreSQL could not follow/,
+    );
+    expect(log).toEqual([
+      'mongo {"status":"disabled"}',
+      "postgres hr_admin disabled",
+      "supabase ban",
+    ]);
+  });
+
+  it("puts PostgreSQL back when MongoDB refuses a widening by a named rule", async () => {
+    const { stores, log, failing, state } = fakeStores({ role: "employee", status: "active" });
     failing.add("mongo");
-    await expect(runCommand(stores, ["enable", "target@example.com"])).rejects.toThrow();
-    // The ban is lifted, but PostgreSQL still says disabled, so the session refuses the account.
-    expect(log).toEqual(["supabase unban", 'mongo {"status":"active"}']);
+    state.mongoError = new ProvisioningError("invalid_input", "Not a current person.");
+    await expect(runCommand(stores, ["role", "target@example.com", "hr"])).rejects.toThrow(
+      "Not a current person.",
+    );
+    expect(log).toEqual([
+      "postgres hr_admin active",
+      'mongo {"role":"hr"}',
+      "postgres employee active",
+    ]);
+  });
+
+  it("leaves PostgreSQL ahead, with a rerun instruction, when a widening's outcome is unknown", async () => {
+    const { stores, log, failing, state } = fakeStores({ role: "hr", status: "disabled" });
+    failing.add("mongo");
+    state.mongoError = new ProvisioningError("busy", "busy");
+    await expect(runCommand(stores, ["enable", "target@example.com"])).rejects.toThrow(
+      /PostgreSQL is ahead of it\. Run the command again/,
+    );
+    // MongoDB, which decides access, still says disabled, so the session refuses the account.
+    expect(log).toEqual([
+      "supabase unban",
+      "postgres hr_admin active",
+      'mongo {"status":"active"}',
+    ]);
+  });
+
+  // A create or invite is a widening too (B's review of T6b2c).
+  const created =
+    'mongo {"personId":"64b7f0c2a1b2c3d4e5f60718","role":"employee","status":"active"}';
+
+  it("creates the membership in PostgreSQL first and MongoDB last", async () => {
+    const { stores, log } = fakeStores(null);
+    await runCommand(stores, ["create", "target@example.com", "employee"]);
+    expect(log).toEqual(["postgres employee active", created]);
+  });
+
+  it("disables PostgreSQL's copy when MongoDB refuses a create by a named rule", async () => {
+    const { stores, log, failing, state } = fakeStores(null);
+    failing.add("mongo");
+    state.mongoError = new ProvisioningError("conflict", "This person already has a membership.");
+    await expect(runCommand(stores, ["create", "target@example.com", "employee"])).rejects.toThrow(
+      "This person already has a membership.",
+    );
+    expect(log).toEqual(["postgres employee active", created, "postgres status disabled"]);
+  });
+
+  it("leaves PostgreSQL ahead, with a rerun instruction, when a create's outcome is unknown", async () => {
+    const { stores, log, failing, state } = fakeStores(null);
+    failing.add("mongo");
+    state.mongoError = new ProvisioningError("busy", "busy");
+    await expect(runCommand(stores, ["create", "target@example.com", "employee"])).rejects.toThrow(
+      /PostgreSQL is ahead of it\. Run the command again/,
+    );
+    expect(log).toEqual(["postgres employee active", created]);
   });
 
   it("leaves the account narrowed when the ban fails after a disable", async () => {
@@ -205,7 +281,7 @@ describe("the store order (Engineer A's note 1): the read store narrowed first, 
     await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
       /run disable again/,
     );
-    expect(log.slice(0, 2)).toEqual(["postgres hr_admin disabled", 'mongo {"status":"disabled"}']);
+    expect(log.slice(0, 2)).toEqual(['mongo {"status":"disabled"}', "postgres hr_admin disabled"]);
   });
 });
 
@@ -268,10 +344,11 @@ describe("cut-offs and reverts (Hunter T6a4 M1, L1, L3)", () => {
   it("disables and re-enables an account MongoDB has no membership for, keeping its PostgreSQL role (Review C)", async () => {
     const { stores, log } = fakeStores(null);
     await expect(runCommand(stores, ["disable", "target@example.com"])).resolves.toMatch(
-      /only PostgreSQL was changed/,
+      /refused whatever PostgreSQL says; only PostgreSQL was changed/,
     );
+    // Enabling it in PostgreSQL gives no access: the operator is told so (Hunter T6b2c 7).
     await expect(runCommand(stores, ["enable", "target@example.com"])).resolves.toMatch(
-      /only PostgreSQL was changed/,
+      /refused whatever PostgreSQL says.*Run create with --person/,
     );
     // Status only: provision_membership, which would set a role, is never called.
     expect(log).toEqual([
@@ -332,26 +409,6 @@ describe("cut-offs and reverts (Hunter T6a4 M1, L1, L3)", () => {
     state.roleChanges = false;
     await expect(runCommand(stores, ["role", "target@example.com", "manager"])).rejects.toThrow(
       /Nothing to change/,
-    );
-  });
-
-  it("keeps PostgreSQL narrowed when MongoDB's outcome is unknown", async () => {
-    const { stores, log, failing, state } = fakeStores();
-    failing.add("mongo");
-    state.mongoError = new ProvisioningError("busy", "busy");
-    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
-      /stays narrowed; run the command again/,
-    );
-    expect(log).toEqual(["postgres hr_admin disabled", 'mongo {"status":"disabled"}']);
-  });
-
-  it("keeps the refusal when undoing the narrowing fails too", async () => {
-    const { stores, failing, state } = fakeStores();
-    failing.add("mongo");
-    failing.add("postgres hr_admin active");
-    state.mongoError = new ProvisioningError("revoke_first", "Revoke people.manage first.");
-    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
-      /Revoke people\.manage first\. PostgreSQL also stays narrowed/,
     );
   });
 
