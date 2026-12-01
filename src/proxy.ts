@@ -53,10 +53,13 @@ export async function proxy(request: NextRequest) {
 
   // An Auth outage is not "signed out": it never sends anyone to sign in again (A's T6b2b note 1).
   const api = pathname.startsWith("/api/");
+  // A redirect after anything but GET or HEAD is a 303, so the browser follows it with a GET and
+  // never replays a form submission against /unavailable or /login (Hunter T6b2b L2).
+  const redirectStatus = request.method === "GET" || request.method === "HEAD" ? 307 : 303;
   const denied = outage
     ? api
       ? NextResponse.json({ error: "unavailable" }, { status: 503 })
-      : NextResponse.redirect(new URL(unavailablePath, request.url))
+      : NextResponse.redirect(new URL(unavailablePath, request.url), redirectStatus)
     : api
       ? NextResponse.json({ error: "unauthenticated" }, { status: 401 })
       : NextResponse.redirect(
@@ -64,6 +67,7 @@ export async function proxy(request: NextRequest) {
             `${loginPath}?${new URLSearchParams({ next: `${pathname}${search}` })}`,
             request.url,
           ),
+          redirectStatus,
         );
 
   // Keep any cookie changes, such as clearing an invalid session.

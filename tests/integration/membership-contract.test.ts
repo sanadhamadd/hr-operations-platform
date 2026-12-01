@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 // outside a server bundle, so it is stubbed for this test process.
 import { createVerifiedSessionForTests } from "@/lib/auth/verified-session";
 import { getDatabase } from "@/lib/data/internal/client";
+import { getPerson } from "@/lib/data/access/people";
 import { AccessDenied, resolveCapabilities } from "@/lib/data/internal/policy";
 
 import {
@@ -23,6 +24,7 @@ import {
   type ContractReport,
   type SeedOptions,
   type SignedInAccount,
+  type TestUser,
   admin,
   terminatePerson,
 } from "./support";
@@ -314,12 +316,32 @@ describe("the membership contract between PostgreSQL and MongoDB", () => {
   });
 });
 
+/**
+ * The person's record version, read exactly through the application's own reader as the shared
+ * root HR fixture, who may see every field of every person (Hunter T6b2b L4).
+ */
+async function personVersion(user: TestUser): Promise<number> {
+  const root = await stores.provisioner.findPerson({ employeeNumber: inject("fixtureManager") });
+  const person = await stores.provisioner.findPerson({ workEmail: user.email });
+  if (!root?.authUserId || !person) throw new Error("personVersion needs a seeded person.");
+  const hr = await resolveCapabilities(
+    createVerifiedSessionForTests({ authUserId: root.authUserId }),
+  );
+  const view = await getPerson(hr, person.personId);
+  if (typeof view?.version !== "number") throw new Error("The person's version could not be read.");
+  return view.version;
+}
+
 /*
  * Account states the session must refuse or follow over HTTP now that it reads MongoDB (Hunter
  * T6b1 L1, T6b2c M1). Each account here has its own sign-in, separate from the contract set above.
  */
 describe("account states over HTTP, with the session on MongoDB", () => {
-  async function expectRefused(account: SignedInAccount, decision: "disabled" | "no-membership") {
+  async function expectRefused(
+    account: SignedInAccount,
+    decision: "disabled" | "no-membership",
+    loginError: string = decision,
+  ) {
     const browser = sessionBrowserFor(account);
     for (const path of ["/chat", "/admin/inbox"]) {
       expect((await browser.get(path)).location, path).toBe("/access-denied");
@@ -330,7 +352,7 @@ describe("account states over HTTP, with the session on MongoDB", () => {
       expect(JSON.parse(response.body), path).toEqual({ error: decision });
     }
     const login = await signIn(new Browser(), account.user);
-    expect(login.location).toBe(`/login?error=${decision}`);
+    expect(login.location).toBe(`/login?error=${loginError}`);
   }
 
   it("refuses a person who has left, while PostgreSQL still holds an active membership", async () => {
@@ -340,10 +362,13 @@ describe("account states over HTTP, with the session on MongoDB", () => {
       mongo: { role: "employee", status: active },
     });
     const account = await signInOnce(user);
-    await terminatePerson(user);
+    await terminatePerson(user, await personVersion(user));
     // PostgreSQL gives the opposite answer: the session no longer reads it.
     expect(await postgresMembership(account)).toEqual({ role: "employee", status: active });
-    await expectRefused(account, "disabled");
+    // Refused as disabled, worded for a leaver (A6).
+    const deniedPage = await sessionBrowserFor(account).get("/access-denied");
+    expect(deniedPage.body).toContain("This account is no longer active.");
+    await expectRefused(account, "disabled", "left");
   });
 
   it("applies a role change on the very next request, with no new sign-in", async () => {

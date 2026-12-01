@@ -289,13 +289,15 @@ export async function disableMembershipOnly(user: TestUser): Promise<void> {
 }
 
 /**
- * Terminates the person behind a freshly seeded account through the people service, acting as the
- * shared root HR fixture, so the real rules apply and an audit event is written. Its people.manage
- * grant is revoked first, through the command line, as the rules require. The shared root fixture
- * itself is refused. A seeded person is at version 2: created, then linked to its account.
+ * Terminates the person behind an account through the people service, acting as the shared root
+ * HR fixture, so the real rules apply and an audit event is written. Its people.manage grant is
+ * revoked first, through the command line, as the rules require. The shared root fixture itself
+ * is refused. `version` is the person's current record version, which the caller reads exactly
+ * (Hunter T6b2b L4); a stale one fails with "conflict" rather than being guessed.
  */
 export async function terminatePerson(
   user: Pick<TestUser, "email">,
+  version: number,
   leftOn = new Date(),
 ): Promise<void> {
   assertNotSharedFixture(user);
@@ -307,7 +309,7 @@ export async function terminatePerson(
     MONGODB_PEOPLE_ADMIN_URL: inject("peopleAdminUrl"),
     MONGODB_DATABASE: inject("mongoDatabase"),
   });
-  await service.updatePerson(actingUser({ userId: root.authUserId }), person.personId, 2, {
+  await service.updatePerson(actingUser({ userId: root.authUserId }), person.personId, version, {
     employmentStatus: "terminated",
     leftOn,
   });

@@ -32,9 +32,12 @@ export function missingEntries(
 }
 
 const accessDirectory = join(process.cwd(), "src", "lib", "data", "access");
+/** Modules that hold only shared constants for the access modules, and no access function. */
+const constantModules = ["read-limits"];
 const moduleNames = readdirSync(accessDirectory)
   .filter((file) => /\.ts$/.test(file) && !/\.test\.ts$/.test(file))
-  .map((file) => file.replace(/\.ts$/, ""));
+  .map((file) => file.replace(/\.ts$/, ""))
+  .filter((name) => !constantModules.includes(name));
 
 async function accessModules(): Promise<Record<string, Record<string, unknown>>> {
   const entries = await Promise.all(
@@ -51,6 +54,13 @@ describe("the access matrix", () => {
     expect(Object.keys(await accessModules()).sort()).toEqual(
       [...new Set(matrix.map((entry) => entry.module))].sort(),
     );
+  });
+
+  it("lets a constants module through only while it exports no function", async () => {
+    for (const name of constantModules) {
+      const constants = (await import(`./${name}.ts`)) as Record<string, unknown>;
+      expect(exportedFunctions(constants), name).toEqual([]);
+    }
   });
 
   it("has an entry for every exported access function", async () => {

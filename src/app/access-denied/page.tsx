@@ -14,18 +14,21 @@ import {
 import { getViewer } from "@/lib/auth/session";
 import { employeePortal } from "@/lib/navigation";
 
+import { loginMessages } from "../login/messages";
+
 export const metadata: Metadata = { title: "Access denied" };
 
-function messageFor(decision: AccessDecision): string {
+/** The refusal in the sign-in page's words; the reason only changes the wording (A6). */
+function messageFor(decision: AccessDecision, reason?: string): string {
   switch (decision) {
     case "unauthenticated":
       return redirect(loginPath);
     case "unavailable":
       return redirect(unavailablePath);
     case "disabled":
-      return "Your account has been disabled. Contact the HR team if you need access.";
+      return reason === "left" ? loginMessages.left : loginMessages.disabled;
     case "no-membership":
-      return "Your account has not been given access to the platform. Contact the HR team if you need access.";
+      return loginMessages["no-membership"];
     case "allow":
     case "forbidden":
       return "Your account does not have access to that page.";
@@ -36,8 +39,9 @@ function messageFor(decision: AccessDecision): string {
 
 export default async function AccessDeniedPage() {
   // The reason is worked out from the current membership rather than taken from the URL.
-  const decision = decideAccess(await getViewer(), "employee");
-  const message = messageFor(decision);
+  const viewer = await getViewer();
+  const decision = decideAccess(viewer, "employee");
+  const message = messageFor(decision, viewer?.reason);
 
   return (
     <AuthPage title="Access denied" intro={message}>

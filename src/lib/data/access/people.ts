@@ -4,6 +4,7 @@ import { ObjectId, type Document } from "mongodb";
 
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
+import { readTimeLimitMs } from "./read-limits";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
 
 /*
@@ -85,16 +86,19 @@ export async function getPerson(caps: Capabilities, personId: string): Promise<P
   const id = toObjectId(personId);
   if (!id) return null;
 
-  const people = getDatabase().collection(collections.people);
   const current = caps.isHr
     ? {}
     : { employmentStatus: { $ne: "terminated" }, anonymisedAt: { $exists: false } };
   const read = (tier: Tier, filter: Document = {}) =>
+    // The database is reached inside the read, so a missing or refused configuration is
+    // DataUnavailable too, never a raw error (D3).
     readAccessData(async () => {
-      const person = await people.findOne(
-        { _id: id, ...current, ...filter },
-        { projection: projectionOf(tier) },
-      );
+      const person = await getDatabase()
+        .collection(collections.people)
+        .findOne(
+          { _id: id, ...current, ...filter },
+          { projection: projectionOf(tier), maxTimeMS: readTimeLimitMs },
+        );
       return person ? view(person, tier) : null;
     });
 
@@ -133,6 +137,7 @@ export async function listDirectory(
         projection: projectionOf("directory"),
         sort: { "name.family": 1, "name.given": 1, _id: 1 },
         limit,
+        maxTimeMS: readTimeLimitMs,
       })
       .toArray(),
   );
@@ -156,7 +161,12 @@ export async function listMyTeam(caps: Capabilities): Promise<PersonView[]> {
           employmentStatus: { $ne: "terminated" },
           anonymisedAt: { $exists: false },
         },
-        { projection: projectionOf(tier), sort: { "name.family": 1, _id: 1 }, limit: ids.length },
+        {
+          projection: projectionOf(tier),
+          sort: { "name.family": 1, _id: 1 },
+          limit: ids.length,
+          maxTimeMS: readTimeLimitMs,
+        },
       )
       .toArray(),
   );
