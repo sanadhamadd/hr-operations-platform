@@ -1,15 +1,37 @@
+import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
 
-import { decideAccess, homePathFor, loginPath, parseMembership } from "@/lib/auth/access";
+import { decideAccess, homePathFor, loginPath, unhandledDecision } from "@/lib/auth/access";
 import { forbiddenRequest, seeOther } from "@/lib/auth/http";
 import { safeRedirectPath } from "@/lib/auth/redirect";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
+import { viewerAfterSignIn } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 
 function backToLogin(error: string, next: string | null) {
   const params = new URLSearchParams({ error });
   if (next) params.set("next", next);
   return seeOther(`${loginPath}?${params}`);
+}
+
+/** Supabase's session cookies, including the chunks a large session is split into. */
+const sessionCookie = /^sb-.+-auth-token(?:\.\d+)?$/;
+
+/**
+ * Ends the session a refused sign-in just created. The sign-out is local, so the account's other
+ * sessions are untouched, and the cookies are cleared on the response directly as well: a sign-out
+ * that fails on the Auth server leaves them in place (Hunter T6b2c 1).
+ */
+async function endRefusedSession(supabase: Awaited<ReturnType<typeof createClient>>) {
+  try {
+    await supabase.auth.signOut({ scope: "local" });
+  } catch {
+    // The cookies are cleared below either way.
+  }
+  const store = await cookies();
+  for (const { name } of store.getAll()) {
+    if (sessionCookie.test(name)) store.delete(name);
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -31,18 +53,22 @@ export async function POST(request: NextRequest) {
     return backToLogin(signInError.code === "user_banned" ? "disabled" : "invalid", next);
   }
 
-  const { data, error: membershipError } = await supabase.rpc("current_membership");
-  const membership = membershipError ? null : parseMembership(data);
-  const decision = membershipError
-    ? "unavailable"
-    : decideAccess({ userId: "", email, membership }, "employee");
-
-  if (decision !== "allow" || !membership) {
-    await supabase.auth.signOut();
-    return backToLogin(decision, null);
+  // The same session check as every page, on the client that has just signed in.
+  const viewer = await viewerAfterSignIn(supabase);
+  const decision = decideAccess(viewer, "employee");
+  switch (decision) {
+    case "allow":
+      return seeOther(next ?? homePathFor(viewer!.membership!.role));
+    case "unauthenticated":
+    case "unavailable":
+    case "no-membership":
+    case "disabled":
+    case "forbidden":
+      await endRefusedSession(supabase);
+      return backToLogin(decision === "unauthenticated" ? "unavailable" : decision, null);
+    default:
+      return unhandledDecision(decision);
   }
-
-  return seeOther(next ?? homePathFor(membership.role));
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

@@ -279,11 +279,15 @@ const definiteRefusals = new Set([
 ]);
 
 /**
- * Changes a membership in both stores. A change that removes access from the session's view
- * (disabling, or leaving hr) narrows PostgreSQL first. If MongoDB then refuses with a named rule,
- * PostgreSQL is put back; if MongoDB's outcome is unknown (busy, a timeout), PostgreSQL stays
- * narrowed, since the account may already be narrowed there (Hunter T6a4 L1). Any other change
- * runs MongoDB first and PostgreSQL last. Returns a note for the operator, or "".
+ * Changes a membership in both stores. MongoDB decides access; PostgreSQL follows it until it is
+ * retired. So a change that removes access (disabling, or leaving hr) is written to MongoDB first:
+ * - a named refusal wrote nothing anywhere, and is reported;
+ * - an unknown outcome (busy, a timeout) still narrows PostgreSQL, and the operator is told to run
+ *   the command again, never that it succeeded;
+ * - a PostgreSQL failure after MongoDB is reported, never undone.
+ * A change that adds access is written to PostgreSQL first and MongoDB last, so MongoDB never
+ * grants what PostgreSQL does not hold: a named refusal puts PostgreSQL back, and an unknown
+ * outcome leaves it ahead, with a rerun instruction. Returns a note for the operator, or "".
  */
 async function changeMembership(
   { admin, provisioner }: Stores,
@@ -295,7 +299,10 @@ async function changeMembership(
     // An account from before MongoDB (Hunter T6a4 M1). A cut-off is never refused, so the store
     // the session reads is narrowed anyway; a status change keeps the PostgreSQL role, so enable
     // brings the account back as it was (Review C on T6a4). Promoting needs create or invite.
-    const note = " MongoDB has no membership for this account; only PostgreSQL was changed.";
+    // The session reads MongoDB, so a PostgreSQL-only change gives no access (Hunter T6b2c 7).
+    const note =
+      " MongoDB has no membership for this account, so it is refused whatever PostgreSQL says;" +
+      " only PostgreSQL was changed. Run create with --person to give it access.";
     if (change.status && !change.role) {
       if ((await setPostgresStatus(admin, userId, change.status)) === 0) {
         if (change.status === "active") {
@@ -325,7 +332,7 @@ async function changeMembership(
           "MongoDB has none. Run create to add one.",
       );
     }
-    return " MongoDB has no membership for this account; PostgreSQL's role is now employee, its status unchanged.";
+    return `${note} PostgreSQL's role is now employee, its status unchanged.`;
   }
   const after = { role: change.role ?? before.role, status: change.status ?? before.status };
   const reassignTo = change.reassignTo ? await personId(provisioner, change.reassignTo) : undefined;
@@ -338,29 +345,53 @@ async function changeMembership(
   const narrows =
     (before.status === "active" && after.status === "disabled") ||
     (postgresRole(before.role) === "hr" && postgresRole(after.role) !== "hr");
-  if (!narrows) {
-    await mongo();
-    await setMembership(admin, userId, postgresRole(after.role), after.status);
-    return "";
-  }
-  await setMembership(admin, userId, postgresRole(after.role), after.status);
-  try {
-    await mongo();
-  } catch (error) {
-    if (!(error instanceof ProvisioningError && definiteRefusals.has(error.code))) {
+  const postgresAfter = () => setMembership(admin, userId, postgresRole(after.role), after.status);
+  const named = (error: unknown) =>
+    error instanceof ProvisioningError && definiteRefusals.has(error.code);
+
+  if (narrows) {
+    try {
+      await mongo();
+    } catch (error) {
+      if (named(error)) throw error;
+      // Unknown: MongoDB may already be narrowed, so PostgreSQL follows, and nothing claims success.
+      await postgresAfter().catch(() => {});
       throw new Error(
-        "MongoDB did not confirm the change, so PostgreSQL stays narrowed; run the command again.",
+        "MongoDB did not confirm the change; PostgreSQL is narrowed. Run the command again.",
         { cause: error },
       );
     }
-    // A named refusal wrote nothing: undo the narrowing so the stores agree again. If the undo
-    // fails, the account keeps less access, and the refusal is what the operator sees.
+    try {
+      await postgresAfter();
+    } catch (error) {
+      throw new Error(
+        "MongoDB, which decides access, is changed; PostgreSQL could not follow. Run the command again.",
+        { cause: error },
+      );
+    }
+    return "";
+  }
+
+  await postgresAfter();
+  try {
+    await mongo();
+  } catch (error) {
+    if (!named(error)) {
+      throw new Error(
+        "MongoDB did not confirm the change; PostgreSQL is ahead of it. Run the command again.",
+        { cause: error },
+      );
+    }
+    // A named refusal wrote nothing in MongoDB: put PostgreSQL back so the stores agree again.
     try {
       await setMembership(admin, userId, postgresRole(before.role), before.status);
     } catch {
-      throw new Error(`${error.message} PostgreSQL also stays narrowed; check the account.`, {
-        cause: error,
-      });
+      throw new Error(
+        `${(error as Error).message} PostgreSQL could not be put back; check the account.`,
+        {
+          cause: error,
+        },
+      );
     }
     throw error;
   }
@@ -376,17 +407,34 @@ export async function changeRole(
   return changeMembership(stores, await requireAccount(stores.admin, email), { role, reassignTo });
 }
 
-/** Narrows PostgreSQL, then MongoDB, then bans the account in Supabase. */
+/**
+ * Narrows MongoDB, then PostgreSQL, then bans the account in Supabase. The ban is applied even when
+ * a membership step failed, and every failure is reported together (Hunter T6b2c 8).
+ */
 export async function disableAccount(
   stores: Stores,
   email: string,
   reassignTo?: string,
 ): Promise<string> {
   const userId = await requireAccount(stores.admin, email);
-  const note = await changeMembership(stores, userId, { status: "disabled", reassignTo });
+  let note = "";
+  let membershipFailure: unknown;
+  try {
+    note = await changeMembership(stores, userId, { status: "disabled", reassignTo });
+  } catch (error) {
+    // A named refusal (revoke first, reports need a manager) changed nothing: no ban either.
+    if (error instanceof ProvisioningError && definiteRefusals.has(error.code)) throw error;
+    membershipFailure = error;
+  }
   const { error } = await stores.admin.auth.admin.updateUserById(userId, {
     ban_duration: disabledBanDuration,
   });
+  if (membershipFailure) {
+    const ban = error ? ` The ban failed too: ${error.message}` : " The account is banned.";
+    throw new Error(`${(membershipFailure as Error).message ?? membershipFailure}${ban}`, {
+      cause: membershipFailure,
+    });
+  }
   if (error) throw new Error(`Disabled, but the ban failed; run disable again: ${error.message}`);
   // The ban still applies: a cut-off is never refused. But nothing else was changed, so say so.
   if (note === noMembership) {
@@ -395,7 +443,7 @@ export async function disableAccount(
   return note;
 }
 
-/** Lifts the ban, then re-activates MongoDB, then PostgreSQL. */
+/** Lifts the ban, then re-activates PostgreSQL, then MongoDB last. */
 export async function enableAccount(stores: Stores, email: string): Promise<string> {
   const userId = await requireAccount(stores.admin, email);
   const { error } = await stores.admin.auth.admin.updateUserById(userId, { ban_duration: "none" });

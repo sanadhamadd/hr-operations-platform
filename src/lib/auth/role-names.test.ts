@@ -12,15 +12,11 @@ import { describe, expect, it } from "vitest";
 const oldName = ["hr", "admin"].join("_");
 
 const allowed = [
-  // Reads PostgreSQL's membership until the session moves to MongoDB.
-  "src/lib/auth/access.ts",
-  "src/lib/auth/access.test.ts",
   // Writes PostgreSQL's membership alongside MongoDB until PostgreSQL's table is retired.
   "src/lib/auth/provisioning.ts",
   "src/lib/auth/provisioning.test.ts",
   // Integration tests of PostgreSQL's own functions, retired with them.
   "tests/integration/access.test.ts",
-  "tests/integration/session.test.ts",
   // The contract suite, which seeds and compares both stores.
   "tests/integration/membership-contract.test.ts",
   "tests/integration/support.ts",
@@ -58,9 +54,11 @@ describe("PostgreSQL's name for the HR role", () => {
   it("would catch another file naming it (fixture)", () => {
     const fixture = new Map([
       ["src/app/example.ts", `const role = "${oldName}";`],
+      // The session reads MongoDB now, so the access module may no longer translate the old role.
       ["src/lib/auth/access.ts", `role === "${oldName}"`],
+      ["src/lib/auth/provisioning.ts", `new_role: "${oldName}"`],
     ]);
-    expect(unexpectedNamers(fixture)).toEqual(["src/app/example.ts"]);
+    expect(unexpectedNamers(fixture)).toEqual(["src/app/example.ts", "src/lib/auth/access.ts"]);
   });
 });
 

@@ -4,6 +4,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import {
   admin,
+  disableMembershipOnly,
   appUrl,
   Browser,
   createTestUser,
@@ -354,12 +355,7 @@ describe("completing a password reset", () => {
 
   it("keeps an account whose membership is disabled out of the portal after a reset link", async () => {
     const user = await createTestUser("employee", "reset-membership");
-    const { error } = await admin.rpc("provision_membership", {
-      target_user_id: user.userId,
-      new_role: "employee",
-      new_status: "disabled",
-    });
-    expect(error).toBeNull();
+    await disableMembershipOnly(user);
 
     const browser = new Browser();
     expect((await openResetLink(browser, await generatedResetLink(user.email))).location).toBe(

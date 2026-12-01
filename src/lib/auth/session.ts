@@ -1,55 +1,118 @@
 import "server-only";
 
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 import { cache } from "react";
 
+import {
+  AccessDenied,
+  DataUnavailable,
+  resolveCapabilities,
+  type Capabilities,
+} from "@/lib/data/internal/policy";
 import { createClient } from "@/lib/supabase/server";
 
 import {
   accessDeniedPath,
   decideAccess,
   loginPath,
-  parseMembership,
+  unavailablePath,
+  unhandledDecision,
   type AccessArea,
   type Membership,
+  type Refusal,
   type Viewer,
 } from "./access";
+import { verifySession, type AuthClient } from "./verified-session";
 
-export type AuthorizedViewer = Viewer & { membership: Membership };
+export type AuthorizedViewer = Viewer & { membership: Membership; capabilities: Capabilities };
+
+/** The refusal each reason resolveCapabilities gives maps to. */
+const refusalFor: Record<AccessDenied["reason"], Exclude<Refusal, "unavailable">> = {
+  "invalid-identity": "no-membership",
+  "no-membership": "no-membership",
+  "no-person": "no-membership",
+  disabled: "disabled",
+  left: "disabled",
+};
 
 /**
- * Returns the signed-in user and their current membership, or null without a valid session.
+ * Reads the signed-in user and their capabilities on the given client. The Auth server verifies the
+ * session (getUser and getClaims), and the membership, person and grant are read from MongoDB on
+ * every request, so a change applies to the next request even while an older token is valid.
  *
- * The user is fetched from the Auth server, which rejects sessions that have ended, and the
- * membership is read from the database on every request, so role and status changes apply to
- * the next request even while an older session token is still valid.
+ * Each request therefore makes one getClaims call as well as getUser. Without signing keys this
+ * configuration verifies the claims with the Auth server too, one more round trip per request;
+ * asymmetric signing keys in the hosted project make it a local check.
+ *
+ * Any failure to verify or read fails closed as "unavailable", never as a 500 and never as
+ * allowed. Only these calls are inside the try: Next.js control flow (a redirect, a dynamic
+ * rendering signal) is rethrown untouched.
  */
-export const getViewer = cache(async (): Promise<Viewer | null> => {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
-  if (userError || !user) return null;
-
-  const { data, error } = await supabase.rpc("current_membership");
-  if (error) {
-    throw new Error("Could not load the membership for the current user.");
+export async function viewerFor(
+  supabase: AuthClient,
+): Promise<(Viewer & { capabilities?: Capabilities }) | null> {
+  let email = "";
+  let userId = "";
+  try {
+    const session = await verifySession(supabase);
+    if (!session) return null;
+    ({ email, authUserId: userId } = session);
+    const capabilities = await resolveCapabilities(session);
+    return {
+      userId,
+      email,
+      membership: { role: capabilities.role, status: "active" },
+      refusal: null,
+      capabilities,
+    };
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof AccessDenied) {
+      return {
+        userId,
+        email,
+        membership: null,
+        refusal: refusalFor[error.reason] ?? "no-membership",
+        reason: error.reason,
+      };
+    }
+    if (!(error instanceof DataUnavailable)) {
+      // Unexpected: logged by kind only, with no account details or values.
+      console.error(`Session check failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }
+    return { userId, email, membership: null, refusal: "unavailable" };
   }
+}
 
-  return { userId: user.id, email: user.email ?? "", membership: parseMembership(data) };
-});
+/** The signed-in user for this request, read once per render. */
+export const getViewer = cache(async () => viewerFor(await createClient()));
+
+/**
+ * The viewer on the client that has just signed in, whose session is not in the request's cookies
+ * yet. Used by the login route, so it runs no membership query of its own.
+ */
+export function viewerAfterSignIn(supabase: AuthClient) {
+  return viewerFor(supabase);
+}
 
 async function requireAccess(area: AccessArea): Promise<AuthorizedViewer> {
   const viewer = await getViewer();
   const decision = decideAccess(viewer, area);
-
-  if (decision === "unauthenticated") redirect(loginPath);
-  if (decision !== "allow") redirect(accessDeniedPath);
-
-  return viewer as AuthorizedViewer;
+  switch (decision) {
+    case "allow":
+      return viewer as AuthorizedViewer;
+    case "unauthenticated":
+      return redirect(loginPath);
+    case "unavailable":
+      return redirect(unavailablePath);
+    case "no-membership":
+    case "disabled":
+    case "forbidden":
+      return redirect(accessDeniedPath);
+    default:
+      return unhandledDecision(decision);
+  }
 }
 
 /** Ends rendering with a redirect unless the user may use the employee portal. */
@@ -57,12 +120,16 @@ export function requireEmployeeAccess(): Promise<AuthorizedViewer> {
   return requireAccess("employee");
 }
 
-/** Ends rendering with a redirect unless the user is an active HR administrator. */
+/** Ends rendering with a redirect unless the user is an active HR member. */
 export function requireHrAccess(): Promise<AuthorizedViewer> {
   return requireAccess("hr");
 }
 
 const noStore = { "Cache-Control": "private, no-store" };
+
+function refusalResponse(error: string, status: number): { response: NextResponse } {
+  return { response: NextResponse.json({ error }, { status, headers: noStore }) };
+}
 
 /** Authorizes an API request, returning either the viewer or the JSON error response to send. */
 export async function authorizeApiRequest(
@@ -72,11 +139,20 @@ export async function authorizeApiRequest(
 > {
   const viewer = await getViewer();
   const decision = decideAccess(viewer, area);
-
-  if (decision === "allow") return { viewer: viewer as AuthorizedViewer };
-
-  const status = decision === "unauthenticated" ? 401 : 403;
-  return { response: NextResponse.json({ error: decision }, { status, headers: noStore }) };
+  switch (decision) {
+    case "allow":
+      return { viewer: viewer as AuthorizedViewer };
+    case "unauthenticated":
+      return refusalResponse(decision, 401);
+    case "unavailable":
+      return refusalResponse(decision, 503);
+    case "no-membership":
+    case "disabled":
+    case "forbidden":
+      return refusalResponse(decision, 403);
+    default:
+      return unhandledDecision(decision);
+  }
 }
 
 export function jsonNoStore(body: unknown): NextResponse {
