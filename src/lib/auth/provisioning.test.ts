@@ -245,6 +245,36 @@ describe("the store order now MongoDB decides access (Engineer A's T6b2a note 1)
     ]);
   });
 
+  // A create or invite is a widening too (B's review of T6b2c).
+  const created =
+    'mongo {"personId":"64b7f0c2a1b2c3d4e5f60718","role":"employee","status":"active"}';
+
+  it("creates the membership in PostgreSQL first and MongoDB last", async () => {
+    const { stores, log } = fakeStores(null);
+    await runCommand(stores, ["create", "target@example.com", "employee"]);
+    expect(log).toEqual(["postgres employee active", created]);
+  });
+
+  it("disables PostgreSQL's copy when MongoDB refuses a create by a named rule", async () => {
+    const { stores, log, failing, state } = fakeStores(null);
+    failing.add("mongo");
+    state.mongoError = new ProvisioningError("conflict", "This person already has a membership.");
+    await expect(runCommand(stores, ["create", "target@example.com", "employee"])).rejects.toThrow(
+      "This person already has a membership.",
+    );
+    expect(log).toEqual(["postgres employee active", created, "postgres status disabled"]);
+  });
+
+  it("leaves PostgreSQL ahead, with a rerun instruction, when a create's outcome is unknown", async () => {
+    const { stores, log, failing, state } = fakeStores(null);
+    failing.add("mongo");
+    state.mongoError = new ProvisioningError("busy", "busy");
+    await expect(runCommand(stores, ["create", "target@example.com", "employee"])).rejects.toThrow(
+      /PostgreSQL is ahead of it\. Run the command again/,
+    );
+    expect(log).toEqual(["postgres employee active", created]);
+  });
+
   it("leaves the account narrowed when the ban fails after a disable", async () => {
     const { stores, log, failing } = fakeStores();
     failing.add("supabase");

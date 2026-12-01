@@ -26,11 +26,11 @@
  * then `grant <email>`. Everyone else follows: ensure-person under an existing manager, create or
  * invite, and grant for HR members who manage people.
  *
- * Until the session reads MongoDB (T6b), memberships live in PostgreSQL too. The store the session
- * reads is narrowed first and widened last: a disable or demotion changes PostgreSQL, then
- * MongoDB, then bans in Supabase; an invite, create, enable or promotion runs Supabase, MongoDB,
- * then PostgreSQL. A failure part way therefore leaves the account with no more access than
- * before, and rerunning the command finishes it.
+ * MongoDB decides access; PostgreSQL keeps a copy of each membership until T7 retires it. The
+ * store that decides is narrowed first and widened last: a disable or demotion changes MongoDB,
+ * then PostgreSQL, then bans in Supabase; an invite, create, enable or promotion runs Supabase,
+ * PostgreSQL, then MongoDB. A failure part way therefore leaves the account with no more access
+ * than before, and rerunning the command finishes it.
  *
  * Only synthetic example.com addresses are accepted.
  */
@@ -220,9 +220,11 @@ export async function ensurePersonCommand({ provisioner }: Stores, input: Person
 }
 
 /**
- * Creates (or invites) the account for a person, then its membership in MongoDB, then in
- * PostgreSQL, the store the session reads, last. A rerun finds the account by email instead of
- * creating a second one, and the membership steps are idempotent.
+ * Creates (or invites) the account for a person, then its membership in PostgreSQL, then in
+ * MongoDB, the store that decides access, last: a create is a widening. A named refusal from
+ * MongoDB puts PostgreSQL back; an unknown outcome leaves it ahead, with a rerun instruction. A
+ * rerun finds the account by email instead of creating a second one, and the membership steps are
+ * idempotent.
  */
 export async function provisionAccount(
   { admin, provisioner }: Stores,
@@ -253,12 +255,36 @@ export async function provisionAccount(
       ({ userId, password } = await createAccount(admin, email));
     }
   }
-  await provisioner.setMembership(userId, {
-    personId: person.personId,
-    role: input.role,
-    status: "active",
-  });
+  const before = await provisioner.findMembership(userId);
   await setMembership(admin, userId, postgresRole(input.role), "active");
+  try {
+    await provisioner.setMembership(userId, {
+      personId: person.personId,
+      role: input.role,
+      status: "active",
+    });
+  } catch (error) {
+    if (!(error instanceof ProvisioningError && definiteRefusals.has(error.code))) {
+      throw new Error(
+        "MongoDB did not confirm the membership; PostgreSQL is ahead of it. Run the command again.",
+        { cause: error },
+      );
+    }
+    // MongoDB wrote nothing: PostgreSQL goes back to what MongoDB holds, or is disabled if MongoDB
+    // holds nothing, since PostgreSQL may not grant what MongoDB does not.
+    try {
+      if (before) {
+        await setMembership(admin, userId, postgresRole(before.role), before.status);
+      } else {
+        await setPostgresStatus(admin, userId, "disabled");
+      }
+    } catch {
+      throw new Error(`${error.message} PostgreSQL could not be put back; check the account.`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
   return { userId, ...(password ? { password } : {}) };
 }
 
