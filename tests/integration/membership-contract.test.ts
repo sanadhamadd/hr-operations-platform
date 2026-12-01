@@ -23,6 +23,8 @@ import {
   type ContractReport,
   type SeedOptions,
   type SignedInAccount,
+  admin,
+  terminatePerson,
 } from "./support";
 
 vi.mock("server-only", () => ({}));
@@ -309,6 +311,78 @@ describe("the membership contract between PostgreSQL and MongoDB", () => {
       expect(response.location, contract.label).toBe(expected.login);
       expect(browser.hasSession(), contract.label).toBe(expected.api.status === 200);
     }
+  });
+});
+
+/*
+ * Account states the session must refuse or follow over HTTP now that it reads MongoDB (Hunter
+ * T6b1 L1, T6b2c M1). Each account here has its own sign-in, separate from the contract set above.
+ */
+describe("account states over HTTP, with the session on MongoDB", () => {
+  async function expectRefused(account: SignedInAccount, decision: "disabled" | "no-membership") {
+    const browser = sessionBrowserFor(account);
+    for (const path of ["/chat", "/admin/inbox"]) {
+      expect((await browser.get(path)).location, path).toBe("/access-denied");
+    }
+    for (const path of ["/api/session", "/api/admin/access"]) {
+      const response = await browser.get(path);
+      expect(response.status, path).toBe(403);
+      expect(JSON.parse(response.body), path).toEqual({ error: decision });
+    }
+    const login = await signIn(new Browser(), account.user);
+    expect(login.location).toBe(`/login?error=${decision}`);
+  }
+
+  it("refuses a person who has left, while PostgreSQL still holds an active membership", async () => {
+    const user = await seedBoth({
+      label: "departed",
+      postgres: { role: "employee", status: active },
+      mongo: { role: "employee", status: active },
+    });
+    const account = await signInOnce(user);
+    await terminatePerson(user);
+    // PostgreSQL gives the opposite answer: the session no longer reads it.
+    expect(await postgresMembership(account)).toEqual({ role: "employee", status: active });
+    await expectRefused(account, "disabled");
+  });
+
+  it("applies a role change on the very next request, with no new sign-in", async () => {
+    const user = await seedBoth({
+      label: "demoted",
+      postgres: { role: "hr_admin", status: active },
+      mongo: { role: "hr", status: active },
+    });
+    const browser = sessionBrowserFor(await signInOnce(user));
+    expect((await browser.get("/api/admin/access")).status).toBe(200);
+
+    await stores.provisioner.setMembership(user.userId, { role: "employee" });
+
+    const api = await browser.get("/api/admin/access");
+    expect(api.status).toBe(403);
+    expect(JSON.parse(api.body)).toEqual({ error: "forbidden" });
+    expect((await browser.get("/admin/inbox")).location).toBe("/access-denied");
+    expect((await browser.get("/chat")).status).toBe(200);
+  });
+
+  it("refuses a banned account at sign-in and drops its existing session", async () => {
+    const user = await seedBoth({
+      label: "banned",
+      postgres: { role: "employee", status: active },
+      mongo: { role: "employee", status: active },
+    });
+    const browser = sessionBrowserFor(await signInOnce(user));
+    expect((await browser.get("/chat")).status).toBe(200);
+
+    const { error } = await admin.auth.admin.updateUserById(user.userId, {
+      ban_duration: "876000h",
+    });
+    expect(error).toBeNull();
+
+    const login = await signIn(new Browser(), user);
+    expect(login.location).toBe("/login?error=disabled");
+    // The Auth server rejects a banned user's session, so the old cookies count as signed out.
+    expect((await browser.get("/chat")).location).toBe("/login");
+    expect((await browser.get("/api/session")).status).toBe(401);
   });
 });
 

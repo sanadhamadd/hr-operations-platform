@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-import { isProtectedPath, loginPath } from "@/lib/auth/access";
+import { isProtectedPath, loginPath, unavailablePath } from "@/lib/auth/access";
 import { updateSession } from "@/lib/supabase/proxy";
 
 /**
@@ -39,7 +39,7 @@ export async function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const csp = contentSecurityPolicy(nonce, process.env.NODE_ENV === "development");
 
-  const { response, userId } = await updateSession(request, {
+  const { response, userId, outage } = await updateSession(request, {
     "content-security-policy": csp,
     "x-nonce": nonce,
   });
@@ -51,14 +51,20 @@ export async function proxy(request: NextRequest) {
   response.headers.set("Cache-Control", "private, no-store");
   if (userId) return response;
 
-  const denied = pathname.startsWith("/api/")
-    ? NextResponse.json({ error: "unauthenticated" }, { status: 401 })
-    : NextResponse.redirect(
-        new URL(
-          `${loginPath}?${new URLSearchParams({ next: `${pathname}${search}` })}`,
-          request.url,
-        ),
-      );
+  // An Auth outage is not "signed out": it never sends anyone to sign in again (A's T6b2b note 1).
+  const api = pathname.startsWith("/api/");
+  const denied = outage
+    ? api
+      ? NextResponse.json({ error: "unavailable" }, { status: 503 })
+      : NextResponse.redirect(new URL(unavailablePath, request.url))
+    : api
+      ? NextResponse.json({ error: "unauthenticated" }, { status: 401 })
+      : NextResponse.redirect(
+          new URL(
+            `${loginPath}?${new URLSearchParams({ next: `${pathname}${search}` })}`,
+            request.url,
+          ),
+        );
 
   // Keep any cookie changes, such as clearing an invalid session.
   for (const cookie of response.cookies.getAll()) {

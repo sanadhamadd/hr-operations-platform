@@ -168,6 +168,13 @@ function violationsIn(file: string, source: string): string[] {
       if (target === null || inData || inDataTests) return [];
       if (target === "access" || target.startsWith("access/")) return [];
       if (inScripts && target === "internal/setup") return [];
+      // The integration helpers terminate a person through the people service (eslint.config.mjs).
+      if (
+        file === "tests/integration/support.ts" &&
+        target === "internal/privileged/people-service"
+      ) {
+        return [];
+      }
       // The session resolves the verified user's capabilities (eslint.config.mjs).
       if (file === "src/lib/auth/session.ts" && target === "internal/policy") {
         return [];
@@ -440,6 +447,10 @@ describe("the no-restricted-imports rule", () => {
       'import { value } from "@/lib/data/internal/client";',
     ],
     ["src/lib/auth/session.ts", 'import { value } from "@/lib/data/internal/policy";'],
+    [
+      "tests/integration/support.ts",
+      'import { value } from "@/lib/data/internal/privileged/people-service";',
+    ],
   ])("allows %s importing: %s", async (filePath, code) => {
     expect(await restrictedImportErrors(filePath, code)).toBe(0);
   });
@@ -452,6 +463,12 @@ describe("the no-restricted-imports rule", () => {
     ],
     ["src/lib/auth/provisioning.ts", 'import { value } from "../data/internal/setup";'],
     ["src/lib/auth/other.ts", 'import { value } from "../data/internal/provisioner/provisioner";'],
+    // The helpers' exception is exact: one file, one module.
+    [
+      "tests/integration/access.test.ts",
+      'import { value } from "@/lib/data/internal/privileged/people-service";',
+    ],
+    ["tests/integration/support.ts", 'import { value } from "@/lib/data/internal/client";'],
     // The session's exception is exact: one file, one module.
     ["src/lib/auth/access.ts", 'import { value } from "@/lib/data/internal/policy";'],
     ["src/lib/auth/session.test.ts", 'import { value } from "@/lib/data/internal/policy";'],

@@ -20,6 +20,8 @@ export type Viewer = {
   refusal: Refusal | null;
   /** The finer reason behind a refusal, such as "left", for wording messages only. */
   reason?: string;
+  /** The resolved capabilities, opaque here; access is allowed only when they are present. */
+  capabilities?: object;
 };
 
 export type AccessArea = "employee" | "hr";
@@ -49,6 +51,8 @@ export function decideAccess(viewer: Viewer | null, area: AccessArea): AccessDec
   if (!membership || !memberRoles.includes(membership.role)) return "no-membership";
   if (membership.status !== "active") return "disabled";
   if (area === "hr" && membership.role !== "hr") return "forbidden";
+  // A membership without resolved capabilities is inconsistent: refused (Hunter T6b2c item 6).
+  if (!viewer.capabilities) return "no-membership";
   return "allow";
 }
 

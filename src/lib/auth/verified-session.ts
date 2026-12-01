@@ -1,11 +1,8 @@
 import "server-only";
 
-import {
-  isAuthApiError,
-  isAuthSessionMissingError,
-  type JwtPayload,
-  type SupabaseClient,
-} from "@supabase/supabase-js";
+import type { JwtPayload, SupabaseClient } from "@supabase/supabase-js";
+
+import { isNoSession } from "./auth-errors";
 
 /*
  * The identity the Auth server verified for one request, and the only input that resolves a user's
@@ -110,14 +107,8 @@ export async function verifySession(client: AuthClient): Promise<VerifiedSession
     error: userError,
   } = await client.auth.getUser();
   if (userError) {
-    // A missing or rejected session means signed out. Anything else (the Auth server unreachable,
-    // a 5xx) is an outage, which the session turns into "unavailable", not a sign-in prompt.
-    if (
-      isAuthSessionMissingError(userError) ||
-      (isAuthApiError(userError) && userError.status < 500)
-    ) {
-      return null;
-    }
+    // Only a genuine no-session means signed out; an outage becomes "unavailable".
+    if (isNoSession(userError)) return null;
     throw new Error("The Auth server could not verify the session.");
   }
   if (!user) return null;
