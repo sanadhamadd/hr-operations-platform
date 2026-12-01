@@ -135,7 +135,7 @@ describe("role and status changes", () => {
     expect((await browser.get("/admin/inbox")).location).toBe("/access-denied");
     expect((await browser.get("/api/session")).status).toBe(403);
     expect((await browser.get("/api/admin/access")).status).toBe(403);
-    expect((await browser.get("/access-denied")).body).toContain("Your account has been disabled.");
+    expect((await browser.get("/access-denied")).body).toContain("This account has been disabled.");
   });
 
   it("ends the session and blocks sign-in when the provisioning module disables an account", async () => {
