@@ -513,8 +513,9 @@ describe("move-permissions (Hunter T6a2 M3, Engineer C's note, Engineer A's note
       expect(moves).toHaveLength(3);
       expect(moves.every((event) => event.actor.kind === "cli")).toBe(true);
 
+      // Migration 4 now finishes, and every later migration runs after it.
       await expect(applyMigrations(await legacy.as("admin"), migrations)).resolves.toEqual({
-        applied: [4],
+        applied: migrations.filter(({ id }) => id >= 4).map(({ id }) => id),
       });
     } finally {
       await legacy.drop();
