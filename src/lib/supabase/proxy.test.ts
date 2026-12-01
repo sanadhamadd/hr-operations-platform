@@ -1,5 +1,6 @@
 import {
   AuthApiError,
+  AuthInvalidJwtError,
   AuthRetryableFetchError,
   AuthSessionMissingError,
 } from "@supabase/supabase-js";
@@ -29,6 +30,7 @@ describe("updateSession", () => {
     ["no session at all", null],
     ["a missing session", new AuthSessionMissingError()],
     ["a rejected session", new AuthApiError("invalid JWT", 401, "bad_jwt")],
+    ["a forged token", new AuthInvalidJwtError("Invalid JWT signature")],
   ])("reads %s as signed out, not an outage", async (_case, error) => {
     getClaims.mockResolvedValue({ data: null, error });
     expect(await run()).toMatchObject({ userId: null, outage: false });
@@ -38,6 +40,7 @@ describe("updateSession", () => {
     ["a network failure", new AuthRetryableFetchError("fetch failed", 0)],
     ["a rate limit", new AuthApiError("slow down", 429, "over_request_rate_limit")],
     ["a server error", new AuthApiError("trouble", 503, "unexpected_failure")],
+    ["an error from outside the Auth client", new TypeError("fetch is not a function")],
   ])("reads %s as an outage (A's T6b2b note 1)", async (_case, error) => {
     getClaims.mockResolvedValue({ data: null, error });
     expect(await run()).toMatchObject({ userId: null, outage: true });
