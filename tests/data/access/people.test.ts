@@ -4,7 +4,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 // hoisted above the imports.
 vi.mock("server-only", () => ({}));
 
-import { getPerson, listDirectory, listMyTeam, ReadRefused } from "@/lib/data/access/people";
+import {
+  getMembership,
+  getPerson,
+  listDirectory,
+  listMyTeam,
+  ReadRefused,
+} from "@/lib/data/access/people";
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
@@ -217,6 +223,41 @@ describe("listMyTeam", () => {
   });
 });
 
+describe("getMembership (B's T8b2 note 6)", () => {
+  it("reads a grant holder's people.manage from permissions, by account id", async () => {
+    const holder = await addMember(root, org, { role: "hr", permissions: ["people.manage"] });
+    expect(await getMembership(v.hr, String(holder.person._id))).toEqual({
+      accountId: holder.authUserId,
+      role: "hr",
+      status: "active",
+      version: 1,
+      holdsPeopleManage: true,
+    });
+  });
+
+  it("gives a disabled membership's status and version, without a grant", async () => {
+    const member = await addMember(root, org, { role: "manager", status: "disabled", version: 3 });
+    expect(await getMembership(v.peopleHr, String(member.person._id))).toEqual({
+      accountId: member.authUserId,
+      role: "manager",
+      status: "disabled",
+      version: 3,
+      holdsPeopleManage: false,
+    });
+  });
+
+  it("returns null for a malformed id and for a person without a membership", async () => {
+    expect(await getMembership(v.hr, "not-an-id")).toBeNull();
+    expect(await getMembership(v.hr, String(p.onLeave._id))).toBeNull();
+  });
+
+  it("is refused to everyone but HR, before any read", async () => {
+    for (const viewer of [v.employee, v.manager, v.lonelyManager]) {
+      await expect(getMembership(viewer, "not-an-id")).rejects.toBeInstanceOf(ReadRefused);
+    }
+  });
+});
+
 describe("without resolved capabilities", () => {
   it("refuses every read", async () => {
     const forged = Object.freeze({ ...v.peopleHr }) as Capabilities;
@@ -227,6 +268,7 @@ describe("without resolved capabilities", () => {
       /capabilities/,
     );
     await expect(listMyTeam(forged)).rejects.toThrow(/capabilities/);
+    await expect(getMembership(forged, String(p.employee._id))).rejects.toThrow(/capabilities/);
   });
 });
 

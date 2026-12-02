@@ -34,7 +34,12 @@ afterAll(async () => {
   await db?.drop();
 });
 
-const auth = { inviteByEmail: async () => "", ban: async () => {}, unban: async () => {} };
+const auth = {
+  inviteByEmail: async () => "",
+  ban: async () => {},
+  unban: async () => {},
+  endSessions: async () => {},
+};
 const withHooks = async (hooks: ConcurrencyTestHooks) =>
   createPeopleServiceWithTestHooks(
     { client: (await db.connect("peopleAdmin")).client, database: db.name, auth },

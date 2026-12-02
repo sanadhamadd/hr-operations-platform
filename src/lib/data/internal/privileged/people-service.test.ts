@@ -126,6 +126,7 @@ describe("the people admin check (Hunter M4)", () => {
         "enable",
         "invite",
         "setRole",
+        "terminate",
         "transferRoot",
         "updatePerson",
       ].sort(),

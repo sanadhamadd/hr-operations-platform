@@ -39,6 +39,7 @@ const noAuth = {
   },
   ban: async () => {},
   unban: async () => {},
+  endSessions: async () => {},
 };
 
 const serviceWith = async (testHooks: ConcurrencyTestHooks = {}) =>

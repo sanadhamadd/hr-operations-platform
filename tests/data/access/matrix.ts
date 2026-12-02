@@ -64,6 +64,7 @@ const full = [...related, "version"].sort();
 const fullLeaver = [...full, "leftOn"].sort();
 const listing = [...directory, "employmentStatus"].sort();
 const listingLeaver = [...listing, "leftOn"].sort();
+const membershipKeys = ["accountId", "holdsPeopleManage", "role", "status", "version"];
 const history = ["action", "actor", "after", "at", "before", "id", "requestId", "target"];
 
 const forged: Outcome = { deny: "TypeError" };
@@ -236,6 +237,30 @@ export const matrix: Entry[] = [
       ),
       peopleHr: allow(["accountId"]),
     },
+  },
+  {
+    module: "people",
+    fn: "getMembership",
+    case: "the employee's membership",
+    call: (fn, caps, world) => fn(caps as never, world.employeeId as never),
+    expect: {
+      ...everyone(refused),
+      ...unresolved,
+      hr: allow(
+        membershipKeys,
+        (result, world) =>
+          (result as { accountId: string }).accountId === world.employeeAuthUserId &&
+          (result as { holdsPeopleManage: boolean }).holdsPeopleManage === false,
+      ),
+      peopleHr: allow(membershipKeys),
+    },
+  },
+  {
+    module: "people",
+    fn: "getMembership",
+    case: "a person with no record",
+    call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never),
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
   },
   {
     module: "audit",

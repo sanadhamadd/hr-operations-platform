@@ -31,7 +31,12 @@ let provisioner: Provisioner;
 let ObjectIdClass: new () => unknown;
 const objectId = () => new ObjectIdClass() as never;
 
-const auth = { inviteByEmail: async () => "", ban: async () => {}, unban: async () => {} };
+const auth = {
+  inviteByEmail: async () => "",
+  ban: async () => {},
+  unban: async () => {},
+  endSessions: async () => {},
+};
 
 beforeAll(async () => {
   db = await createTestDatabase(import.meta.url);

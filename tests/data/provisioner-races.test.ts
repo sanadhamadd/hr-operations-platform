@@ -50,7 +50,12 @@ beforeEach(async () => {
   }
 });
 
-const auth: AuthAdmin = { inviteByEmail: vi.fn(), ban: vi.fn(), unban: vi.fn() };
+const auth: AuthAdmin = {
+  inviteByEmail: vi.fn(),
+  ban: vi.fn(),
+  unban: vi.fn(),
+  endSessions: vi.fn(),
+};
 let sequence = 0;
 const next = () => (++sequence).toString().padStart(4, "0");
 const tracked = () => ({ createdAt: new Date(), updatedAt: new Date(), version: 1 });
