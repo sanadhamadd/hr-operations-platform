@@ -37,21 +37,25 @@ vi.mock("@/lib/data/internal/policy", () => ({
     typeof value === "object" && value !== null && issued.has(value),
 }));
 
-const { authorizeApiRequest, requireEmployeeAccess, viewerFor } = await import("./session");
+const { authorizeApiRequest, requireEmployeeAccess, secondFactorStatus, viewerFor } =
+  await import("./session");
 
 /** A client whose Auth server verifies `userId`, or answers getUser with `userError`. */
-function authClient(userError?: unknown) {
+function authClient(
+  userError?: unknown,
+  { aal = "aal1", amr = [] as unknown[], factors = [] as unknown[] } = {},
+) {
   return {
     auth: {
       getUser: async () =>
         userError
           ? { data: { user: null }, error: userError }
           : {
-              data: { user: { id: userId, email: "pat.lee@example.com", factors: [] } },
+              data: { user: { id: userId, email: "pat.lee@example.com", factors } },
               error: null,
             },
       getClaims: async () => ({
-        data: { claims: { sub: userId, aal: "aal1", iat: 1_800_000_000, session_id: "s-1" } },
+        data: { claims: { sub: userId, aal, amr, iat: 1_800_000_000, session_id: "s-1" } },
         error: null,
       }),
     },
@@ -63,7 +67,9 @@ issued.add(capabilities);
 const hrCapabilities = { role: "hr", managesPeople: false } as never;
 issued.add(hrCapabilities);
 /** What the policy module returns for an HR member whose second factor is not in order. */
-const pending = (state: string) => Object.freeze({ authUserId: userId, state });
+const pending = (state: string) =>
+  Object.freeze({ authUserId: userId, state, registryEntry: "trusted" });
+const aal1Assurance = { aal: "aal1", freshTotpAt: null, recovery: false, totpFactorIds: [] };
 
 beforeEach(() => {
   client = authClient();
@@ -121,9 +127,38 @@ describe("viewerFor", () => {
         membership: null,
         refusal: "second-factor",
         reason: state,
+        registryEntry: "trusted",
+        assurance: aal1Assurance,
       });
     },
   );
+
+  it("carries how the session was signed in, never a code or secret", async () => {
+    resolveCapabilities.mockResolvedValue(hrCapabilities);
+    const totp = {
+      id: "f0000000-0000-4000-8000-000000000001",
+      factor_type: "totp",
+      status: "verified",
+    };
+    const client = authClient(undefined, {
+      aal: "aal2",
+      amr: [
+        { method: "recovery", timestamp: 1_799_999_000 },
+        { method: "totp", timestamp: 1_799_999_100 },
+        { method: "totp", timestamp: 1_799_999_200 },
+      ],
+      factors: [
+        totp,
+        { ...totp, id: "f0000000-0000-4000-8000-000000000002", status: "unverified" },
+      ],
+    });
+    expect((await viewerFor(client as never))?.assurance).toEqual({
+      aal: "aal2",
+      freshTotpAt: 1_799_999_200,
+      recovery: true,
+      totpFactorIds: [totp.id],
+    });
+  });
 
   it("refuses a resolved value that only looks like capabilities", async () => {
     resolveCapabilities.mockResolvedValue({ role: "hr", managesPeople: true });
@@ -239,11 +274,43 @@ describe("the entry points", () => {
     expect(viewer).toMatchObject({ membership: { role: "hr" }, capabilities: hrCapabilities });
   });
 
-  it("sends a page to /access-denied for a pending second factor", async () => {
-    resolveCapabilities.mockResolvedValue(pending("enrol"));
+  it.each([
+    ["challenge", "/auth/two-factor"],
+    ["enrol", "/access-denied"],
+    ["reset-needed", "/access-denied"],
+  ])("sends a page with a pending second factor (%s) to %s", async (state, path) => {
+    resolveCapabilities.mockResolvedValue(pending(state));
     await expect(requireEmployeeAccess()).rejects.toMatchObject({
-      digest: expect.stringContaining("/access-denied"),
+      digest: expect.stringContaining(`;${path};`),
     });
+  });
+});
+
+describe("secondFactorStatus", () => {
+  it("is the pending state for HR below the rule, with the session's assurance", async () => {
+    resolveCapabilities.mockResolvedValue(pending("challenge"));
+    expect(await secondFactorStatus(await viewerFor(authClient() as never))).toEqual({
+      state: "challenge",
+      isHr: true,
+      registryEntry: "trusted",
+      ...aal1Assurance,
+    });
+  });
+
+  it("is ok for a member with capabilities", async () => {
+    resolveCapabilities.mockResolvedValue(capabilities);
+    expect(await secondFactorStatus(await viewerFor(authClient() as never))).toEqual({
+      state: "ok",
+      isHr: false,
+      ...aal1Assurance,
+    });
+  });
+
+  it.each([
+    ["no session", null],
+    ["a refused account", { userId, email: "", membership: null, refusal: "disabled" }],
+  ])("is null for %s", async (_case, viewer) => {
+    expect(await secondFactorStatus(viewer as never)).toBeNull();
   });
 
   it("sends a page to the unavailable page during an outage", async () => {

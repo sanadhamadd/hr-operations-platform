@@ -234,12 +234,19 @@ describe("an HR member's second factor", () => {
   it.each([
     [
       "challenge",
+      "trusted",
       "an aal1 session with the trusted factor",
       (id: string) => sessionFor(id, { aal: "aal1" }),
     ],
-    ["enrol", "no verified factor", (id: string) => sessionFor(id, { verifiedFactors: [] })],
+    [
+      "enrol",
+      "none",
+      "no verified factor",
+      (id: string) => sessionFor(id, { verifiedFactors: [] }),
+    ],
     [
       "reset-needed",
+      "none",
       "a verified factor the registry does not trust",
       (id: string) =>
         sessionFor(id, {
@@ -248,6 +255,7 @@ describe("an HR member's second factor", () => {
     ],
     [
       "reset-needed",
+      "trusted",
       "a phone factor beside the trusted TOTP factor",
       (id: string) =>
         sessionFor(id, {
@@ -257,25 +265,30 @@ describe("an HR member's second factor", () => {
           ],
         }),
     ],
-  ] as const)("is pending (%s) with %s", async (state, _case, session) => {
-    const { authUserId } = await trustedHr();
-    const pending = await resolveCapabilities(session(authUserId));
-    expect(pending).toEqual({ authUserId, state });
-    expect(Object.isFrozen(pending)).toBe(true);
-    expect(isCapabilities(pending)).toBe(false);
-    expect(() => actingUserFor(pending as never)).toThrow(TypeError);
-    expect(() => audienceOf(pending as never)).toThrow(TypeError);
-  });
+  ] as const)(
+    "is pending (%s, registry %s) with %s",
+    async (state, registryEntry, _case, session) => {
+      const { authUserId } = await trustedHr();
+      const pending = await resolveCapabilities(session(authUserId));
+      expect(pending).toEqual({ authUserId, state, registryEntry });
+      expect(Object.isFrozen(pending)).toBe(true);
+      expect(isCapabilities(pending)).toBe(false);
+      expect(() => actingUserFor(pending as never)).toThrow(TypeError);
+      expect(() => audienceOf(pending as never)).toThrow(TypeError);
+    },
+  );
 
   it("is pending as enrol for an HR member with no registry entry and no factor", async () => {
     const { authUserId } = await addMember(root, org, { role: "hr" }, {}, { trusted: false });
     expect(await resolveCapabilities(sessionFor(authUserId, { verifiedFactors: [] }))).toEqual({
       authUserId,
       state: "enrol",
+      registryEntry: "none",
     });
     expect(await resolveCapabilities(sessionFor(authUserId))).toEqual({
       authUserId,
       state: "reset-needed",
+      registryEntry: "none",
     });
   });
 
@@ -286,9 +299,16 @@ describe("an HR member's second factor", () => {
     const issuedAt = (seconds: number) =>
       sessionFor(authUserId, { issuedAt: resetAt.getTime() / 1000 + seconds });
 
-    expect(await resolveCapabilities(issuedAt(-60))).toEqual({ authUserId, state: "reset-needed" });
-    expect(await resolveCapabilities(issuedAt(5))).toEqual({ authUserId, state: "reset-needed" });
+    const stale = { authUserId, state: "reset-needed", registryEntry: "trusted" };
+    expect(await resolveCapabilities(issuedAt(-60))).toEqual(stale);
+    expect(await resolveCapabilities(issuedAt(5))).toEqual(stale);
     expect(isCapabilities(await resolveCapabilities(issuedAt(6)))).toBe(true);
+    // After the reset, with no trusted factor in the session: the registry shows the reset.
+    expect(
+      await resolveCapabilities(
+        sessionFor(authUserId, { issuedAt: resetAt.getTime() / 1000 + 6, verifiedFactors: [] }),
+      ),
+    ).toEqual({ authUserId, state: "enrol", registryEntry: "reset" });
   });
 
   it("takes a change to the registry on the next resolution", async () => {
@@ -298,6 +318,7 @@ describe("an HR member's second factor", () => {
     expect(await resolveCapabilities(sessionFor(authUserId))).toEqual({
       authUserId,
       state: "reset-needed",
+      registryEntry: "none",
     });
   });
 

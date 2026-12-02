@@ -155,6 +155,16 @@ describe("the authenticator settings", () => {
     expect(section("auth.mfa").max_enrolled_factors).toBe("2");
   });
 
+  // H1: pinned so a change is a reviewed one; the values sit above the suite's own use (B's
+  // T10a2 note 7). MFA verify has no setting here: Auth's built-in limit governs it.
+  it("pin the Auth rate limits the second factor relies on", () => {
+    expect(section("auth.rate_limit")).toMatchObject({
+      token_refresh: "150",
+      sign_in_sign_ups: "150",
+      token_verifications: "60",
+    });
+  });
+
   it("keep every other factor type off (Hunter T10 v2 item 1)", () => {
     for (const other of ["auth.mfa.phone", "auth.mfa.web_authn"]) {
       expect(section(other), other).toMatchObject({

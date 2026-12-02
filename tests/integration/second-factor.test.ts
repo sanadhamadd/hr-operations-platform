@@ -74,9 +74,11 @@ beforeAll(async () => {
   formBrowser = new Browser();
   const login = await signIn(formBrowser, hr);
   expect(login.status).toBe(303);
-  expect(login.location).toBe("/access-denied");
+  expect(login.location).toBe("/auth/two-factor");
   expect(formBrowser.hasSession()).toBe(true);
   expect(aalOf(formBrowser.readSession() as never)).toBe("aal1");
+  // Set here, not in a test, so no test depends on another having run (Hunter T10a1c L3).
+  challengedBrowser = sessionBrowserFor(await signInOnce(hr));
 });
 
 afterAll(async () => {
@@ -85,19 +87,30 @@ afterAll(async () => {
 });
 
 describe("an HR member signed in with a password only (aal1)", () => {
-  it("is told on /access-denied that the authenticator code is needed", async () => {
+  it("is refused, and told on /access-denied that the authenticator code is needed", async () => {
     await expectSecondFactorRefusal(formBrowser, "challenge");
   });
 
   // B's T10a1c note 4: one loop over the routes the kept session can and cannot reach.
   it.each([...portalPages, ...adminPages])(
-    "is sent from %s to /access-denied, with no redirect loop",
+    "is sent from %s to the challenge, with no redirect loop",
     async (path) => {
       const { visited, final } = await redirectChain(formBrowser, path);
-      expect(visited).toEqual([path, "/access-denied"]);
+      expect(visited).toEqual([path, "/auth/two-factor"]);
       expect(final.status).toBe(200);
     },
   );
+
+  it("is sent from the password form to the challenge first", async () => {
+    const { visited, final } = await redirectChain(formBrowser, "/auth/set-password");
+    expect(visited).toEqual([
+      "/auth/set-password",
+      "/auth/two-factor?returnTo=%2Fauth%2Fset-password",
+    ]);
+    expect(final.status).toBe(200);
+    // Not a recovery session: the challenge does not offer to return to the password form.
+    expect(final.body).toContain('name="returnTo" value="/admin/inbox"');
+  });
 
   it.each(apis)("is refused by %s with 403 second-factor", async (path) => {
     const response = await formBrowser.get(path);
@@ -106,7 +119,7 @@ describe("an HR member signed in with a password only (aal1)", () => {
     expect(response.headers.get("cache-control")).toBe("private, no-store");
   });
 
-  it.each([...openPages, "/access-denied", "/auth/set-password"])(
+  it.each([...openPages, "/access-denied", "/auth/two-factor"])(
     "can open %s, which does not send it elsewhere",
     async (path) => {
       const response = await formBrowser.get(path);
@@ -118,10 +131,8 @@ describe("an HR member signed in with a password only (aal1)", () => {
 
 describe("the same HR member after the challenge (aal2)", () => {
   it("is allowed into the HR console, the portal and both APIs", async () => {
-    const account = await signInOnce(hr);
-    expect(aalOf(account.session)).toBe("aal2");
-    const browser = sessionBrowserFor(account);
-    challengedBrowser = browser;
+    const browser = challengedBrowser;
+    expect(aalOf(browser.readSession() as never)).toBe("aal2");
     for (const path of [...portalPages, "/admin/inbox", "/admin/people"]) {
       expect((await browser.get(path)).status, path).toBe(200);
     }

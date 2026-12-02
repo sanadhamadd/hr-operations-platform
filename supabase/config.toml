@@ -203,12 +203,18 @@ email_sent = 30
 sms_sent = 30
 # Number of anonymous sign-ins that can be made per hour per IP address. Requires enable_anonymous_sign_ins = true.
 anonymous_users = 30
+# The three limits below are pinned: a config test (src/lib/data/internal/factor-trust.test.ts)
+# fails if one changes or goes. Local values sit above what the integration suite itself uses in
+# one run (about 70 sign-ins, 15 link verifications, a handful of refreshes) with headroom (B's
+# T10a2 note 7). The hosted project keeps lower values, listed in the README's hosted checklist.
+# None of them limits MFA challenge and verify: that is the Auth server's own built-in limit, which
+# this file cannot set; tests/integration/two-factor-guessing.test.ts is the evidence for it.
 # Number of sessions that can be refreshed in a 5 minute interval per IP address.
 token_refresh = 150
 # Number of sign up and sign-in requests that can be made in a 5 minute interval per IP address (excludes anonymous users).
-sign_in_sign_ups = 30
+sign_in_sign_ups = 150
 # Number of OTP / Magic link verifications that can be made in a 5 minute interval per IP address.
-token_verifications = 30
+token_verifications = 60
 # Number of Web3 logins that can be made in a 5 minute interval per IP address.
 web3 = 30
 

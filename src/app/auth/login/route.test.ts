@@ -17,8 +17,9 @@ vi.mock("next/headers", () => ({
 }));
 
 const { POST } = await import("./route");
+const { evilTargets } = await import("@/lib/auth/redirect.test-cases");
 
-function signInRequest() {
+function signInRequest(next?: string) {
   return new NextRequest("http://127.0.0.1:3100/auth/login", {
     method: "POST",
     headers: {
@@ -27,11 +28,21 @@ function signInRequest() {
       "sec-fetch-site": "same-origin",
       "content-type": "application/x-www-form-urlencoded",
     },
-    body: new URLSearchParams({ email: "pat.lee@example.com", password: "a-long-password" }),
+    body: new URLSearchParams({
+      email: "pat.lee@example.com",
+      password: "a-long-password",
+      ...(next === undefined ? {} : { next }),
+    }),
   });
 }
 
 const refused = { userId: "u", email: "", membership: null };
+const allowedManager = {
+  ...refused,
+  membership: { role: "manager", status: "active" },
+  refusal: null,
+  capabilities: {},
+};
 
 describe("POST /auth/login", () => {
   beforeEach(() => {
@@ -41,6 +52,21 @@ describe("POST /auth/login", () => {
     jar.set("sb-127-auth-token.1", "part-1");
     jar.set("theme", "dark");
     auth.signInWithPassword.mockResolvedValue({ error: null });
+  });
+
+  // B's T10a2 note 2: the login route and the challenge share safeReturnTo.
+  it.each(evilTargets)("sends a member home instead of to %j", async (next) => {
+    viewerAfterSignIn.mockResolvedValue(allowedManager);
+    expect((await POST(signInRequest(next))).headers.get("location")).toBe("/chat");
+  });
+
+  it.each(evilTargets)("gives the challenge no return target for %j", async (next) => {
+    viewerAfterSignIn.mockResolvedValue({
+      ...refused,
+      refusal: "second-factor",
+      reason: "challenge",
+    });
+    expect((await POST(signInRequest(next))).headers.get("location")).toBe("/auth/two-factor");
   });
 
   it("sends an allowed member home", async () => {
@@ -56,13 +82,18 @@ describe("POST /auth/login", () => {
     expect(jar.has("sb-127-auth-token.0")).toBe(true);
   });
 
-  it.each(["challenge", "enrol", "reset-needed"])(
-    "keeps the session of an HR member whose second factor is %s and sends them to /access-denied",
-    async (reason) => {
+  it.each([
+    ["challenge", undefined, "/auth/two-factor"],
+    ["challenge", "/admin/people", "/auth/two-factor?returnTo=%2Fadmin%2Fpeople"],
+    ["enrol", "/admin/people", "/access-denied"],
+    ["reset-needed", undefined, "/access-denied"],
+  ])(
+    "keeps the session of an HR member whose second factor is %s (next %s) and sends them to %s",
+    async (reason, next, location) => {
       viewerAfterSignIn.mockResolvedValue({ ...refused, refusal: "second-factor", reason });
-      const response = await POST(signInRequest());
+      const response = await POST(signInRequest(next));
       expect(response.status).toBe(303);
-      expect(response.headers.get("location")).toBe("/access-denied");
+      expect(response.headers.get("location")).toBe(location);
       expect(auth.signOut).not.toHaveBeenCalled();
       expect(jar.has("sb-127-auth-token.0")).toBe(true);
     },

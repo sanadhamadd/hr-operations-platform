@@ -3,6 +3,8 @@ import type { NextRequest } from "next/server";
 import { loginPath, minimumPasswordLength } from "@/lib/auth/access";
 import { forbiddenRequest, seeOther } from "@/lib/auth/http";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
+import { getViewer } from "@/lib/auth/session";
+import { passwordChangeDetour } from "@/lib/auth/two-factor";
 import { createClient } from "@/lib/supabase/server";
 
 import { signOutEverywhere } from "../sign-out-everywhere/sign-out";
@@ -25,6 +27,10 @@ export async function POST(request: NextRequest) {
     return seeOther(loginPath);
   }
 
+  // The same rule as the form: an HR member at aal1 proves the factor first (B's T10a2 note 1).
+  const detour = passwordChangeDetour(await getViewer());
+  if (detour) return seeOther(detour);
+
   const form = await request.formData();
   const password = String(form.get("password") ?? "");
   const confirmation = String(form.get("confirmPassword") ?? "");
@@ -35,6 +41,8 @@ export async function POST(request: NextRequest) {
   if (password !== confirmation) return retry("mismatch");
 
   const { error } = await supabase.auth.updateUser({ password });
+  // Auth's own aal rule, should the session have changed since the check above.
+  if (error?.code === "insufficient_aal") return retry("second-factor");
   if (error) return retry("rejected");
 
   return signOutEverywhere(supabase);

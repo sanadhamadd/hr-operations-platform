@@ -138,8 +138,8 @@ function expectedFor(decision: Decision): Expected {
   const hr = decision.role === "hr";
   return {
     // A password sign-in never passes the second factor: an HR member keeps the aal1 session and
-    // is sent to /access-denied until T10a2's challenge page exists.
-    login: hr ? "/access-denied" : "/chat",
+    // goes on to the challenge.
+    login: hr ? "/auth/two-factor" : "/chat",
     api: { status: 200, body: { role: decision.role, status: active } },
     adminInbox: hr ? 200 : 307,
     chat: 200,
@@ -338,7 +338,7 @@ describe("an HR member at aal1 calling the HR API", () => {
   it("is refused and leaves no audit event", async () => {
     const user = await seedHrAccount("aal1-actor", true);
     const browser = new Browser();
-    expect((await signIn(browser, user)).location).toBe("/access-denied");
+    expect((await signIn(browser, user)).location).toBe("/auth/two-factor");
 
     const auditEvents = () => getDatabase().collection("auditEvents");
     const newest = () =>
@@ -392,7 +392,11 @@ describe("the second factor of HR fixtures", () => {
     }
     expect(isCapabilities(await capabilitiesOf({ user }))).toBe(true);
     // The same account without its factor in the session gets none: the check has teeth.
-    expect(await capabilitiesOf({ user }, [])).toEqual({ authUserId: user.userId, state: "enrol" });
+    expect(await capabilitiesOf({ user }, [])).toEqual({
+      authUserId: user.userId,
+      state: "enrol",
+      registryEntry: "none",
+    });
   });
 
   it("gives the root HR a trusted factor", async () => {

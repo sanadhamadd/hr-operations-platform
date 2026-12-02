@@ -51,7 +51,24 @@ export type SecondFactorState = "ok" | "challenge" | "enrol" | "reset-needed";
 export type PendingSecondFactor = {
   readonly authUserId: string;
   readonly state: Exclude<SecondFactorState, "ok">;
+  readonly registryEntry: RegistryEntry;
 };
+
+/**
+ * What the trust registry holds for an account, as the session sees it: "trusted" when one of the
+ * session's verified factors is trusted, "reset" when a reset is recorded and none is, "none"
+ * otherwise. Later routing tells an account that never enrolled from one after a reset by it.
+ */
+export type RegistryEntry = "none" | "trusted" | "reset";
+
+export function registryEntryOf(
+  session: Pick<VerifiedSession, "verifiedFactors">,
+  trust: FactorTrust | null,
+): RegistryEntry {
+  const trusted = new Set(trust?.trustedFactorIds ?? []);
+  if (session.verifiedFactors.some((factor) => trusted.has(factor.id))) return "trusted";
+  return trust?.resetAt instanceof Date ? "reset" : "none";
+}
 
 /** The trust registry's record for one account: the factors the app trusts, and the last reset. */
 export type FactorTrust = { trustedFactorIds?: readonly unknown[]; resetAt?: Date };
@@ -251,15 +268,15 @@ export async function resolveCapabilities(
   // The registry is read after the membership and person checks, so a disabled or departed HR
   // member is refused as such, whatever their factors.
   if (role === "hr") {
-    const state = secondFactorState(
-      session,
-      await read(() =>
-        db
-          .collection<{ _id: string } & FactorTrust>(collections.factorTrust)
-          .findOne({ _id: authUserId }, { maxTimeMS: readTimeLimitMs }),
-      ),
+    const trust = await read(() =>
+      db
+        .collection<{ _id: string } & FactorTrust>(collections.factorTrust)
+        .findOne({ _id: authUserId }, { maxTimeMS: readTimeLimitMs }),
     );
-    if (state !== "ok") return Object.freeze({ authUserId, state });
+    const state = secondFactorState(session, trust);
+    if (state !== "ok") {
+      return Object.freeze({ authUserId, state, registryEntry: registryEntryOf(session, trust) });
+    }
   }
   let reports: Promise<readonly string[]> | undefined;
 

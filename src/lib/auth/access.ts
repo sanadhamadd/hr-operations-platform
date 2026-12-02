@@ -21,10 +21,28 @@ export type Viewer = {
   email: string;
   membership: Membership | null;
   refusal: Refusal | null;
-  /** The finer reason behind a refusal, such as "left", for wording messages only. */
+  /** The finer reason behind a refusal, such as "left" or a second-factor state. */
   reason?: string;
+  /** For HR: what the trust registry holds for the session's factors. */
+  registryEntry?: "none" | "trusted" | "reset";
   /** The resolved capabilities, opaque here; access is allowed only when they are present. */
   capabilities?: object;
+  /** How the session was signed in, from the verified session; absent without one. */
+  assurance?: Assurance;
+};
+
+/**
+ * What the verified session says about how the user signed in. Factor ids are not secrets; no
+ * code, token or secret is carried.
+ */
+export type Assurance = {
+  aal: "aal1" | "aal2";
+  /** The newest TOTP proof in the session's amr, in seconds since the epoch; null without one. */
+  freshTotpAt: number | null;
+  /** The session came from a password-reset link (its amr carries the recovery method). */
+  recovery: boolean;
+  /** The account's verified TOTP factors, in the order the Auth server lists them. */
+  totpFactorIds: readonly string[];
 };
 
 export type AccessArea = "employee" | "hr";
@@ -39,6 +57,13 @@ export type AccessDecision =
   | "unavailable";
 
 export const loginPath = "/login";
+export const twoFactorPath = "/auth/two-factor";
+
+/**
+ * The amr method the Auth server records for a session opened from a password-reset link. Pinned
+ * against a real recovery token by tests/integration/password-reset.test.ts.
+ */
+export const recoveryAmrMethod = "recovery";
 export const accessDeniedPath = "/access-denied";
 export const unavailablePath = "/unavailable";
 
@@ -71,6 +96,18 @@ export function decideAccess(viewer: Viewer | null, area: AccessArea): AccessDec
  */
 export function unhandledDecision(decision: never): never {
   throw new Error(`Unhandled access decision: ${String(decision)}`);
+}
+
+export type SecondFactorState = "challenge" | "enrol" | "reset-needed";
+
+/**
+ * Where a member whose second factor is not in order goes: the challenge when they hold a trusted
+ * factor, /access-denied otherwise (no enrol page until T10b2; reset-needed recovers only through
+ * the command-line reset). `returnTo` is checked again by the challenge (safeReturnTo).
+ */
+export function secondFactorPath(state: string | undefined, returnTo?: string | null): string {
+  if (state !== "challenge") return accessDeniedPath;
+  return returnTo ? `${twoFactorPath}?${new URLSearchParams({ returnTo })}` : twoFactorPath;
 }
 
 export function homePathFor(role: MemberRole): string {

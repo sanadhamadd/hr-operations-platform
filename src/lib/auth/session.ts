@@ -18,16 +18,33 @@ import {
   accessDeniedPath,
   decideAccess,
   loginPath,
+  recoveryAmrMethod,
+  secondFactorPath,
   unavailablePath,
   unhandledDecision,
   type AccessArea,
+  type SecondFactorState,
   type Membership,
+  type Assurance,
   type Refusal,
   type Viewer,
 } from "./access";
-import { verifySession, type AuthClient } from "./verified-session";
+import { verifySession, type AuthClient, type VerifiedSession } from "./verified-session";
 
 export type AuthorizedViewer = Viewer & { membership: Membership; capabilities: Capabilities };
+
+/** What the verified session says about how the user signed in (no code or secret). */
+function assuranceOf(session: VerifiedSession): Assurance {
+  const totpTimes = session.amr
+    .filter((entry) => entry.method === "totp" && typeof entry.timestamp === "number")
+    .map((entry) => entry.timestamp as number);
+  return {
+    aal: session.aal,
+    freshTotpAt: totpTimes.length > 0 ? Math.max(...totpTimes) : null,
+    recovery: session.amr.some((entry) => entry.method === recoveryAmrMethod),
+    totpFactorIds: session.verifiedFactorIds,
+  };
+}
 
 /** The refusal each reason resolveCapabilities gives maps to. */
 const refusalFor: Record<AccessDenied["reason"], Exclude<Refusal, "unavailable">> = {
@@ -56,6 +73,7 @@ export async function viewerFor(
 ): Promise<(Viewer & { capabilities?: Capabilities }) | null> {
   let email = "";
   let userId = "";
+  let assurance: Assurance | undefined;
   try {
     // Creating the client reads the request's cookies and the Supabase settings; a failure there
     // fails closed like the rest (Hunter T6b2c L1).
@@ -63,6 +81,7 @@ export async function viewerFor(
     const session = await verifySession(supabase);
     if (!session) return null;
     ({ email, authUserId: userId } = session);
+    assurance = assuranceOf(session);
     const capabilities = await resolveCapabilities(session);
     if (!isCapabilities(capabilities)) {
       // An HR member whose second factor is not in order: signed in, but with no access until it
@@ -73,6 +92,8 @@ export async function viewerFor(
         membership: null,
         refusal: "second-factor",
         reason: capabilities.state,
+        registryEntry: capabilities.registryEntry,
+        assurance,
       };
     }
     return {
@@ -81,6 +102,8 @@ export async function viewerFor(
       membership: { role: capabilities.role, status: "active" },
       refusal: null,
       capabilities,
+      ...(capabilities.isHr ? { registryEntry: "trusted" as const } : {}),
+      assurance,
     };
   } catch (error) {
     unstable_rethrow(error);
@@ -91,6 +114,7 @@ export async function viewerFor(
         membership: null,
         refusal: refusalFor[error.reason] ?? "no-membership",
         reason: error.reason,
+        assurance,
       };
     }
     if (!(error instanceof DataUnavailable)) {
@@ -103,6 +127,43 @@ export async function viewerFor(
 
 /** The signed-in user for this request, read once per render. */
 export const getViewer = cache(async () => viewerFor(createClient));
+
+/** Where the signed-in user stands on the second factor; see secondFactorStatus. */
+export type SecondFactorStatus = {
+  /** "ok" for a member with capabilities; a pending state for HR below the rule. */
+  state: "ok" | SecondFactorState;
+  isHr: boolean;
+  /** Present for HR: what the trust registry holds for the session's factors. */
+  registryEntry?: "none" | "trusted" | "reset";
+} & Assurance;
+
+/**
+ * The one source of second-factor assurance for routes outside requireAccess. It reads nothing of
+ * its own: the verified session and the registry come from getViewer's read, which React caches
+ * per request (B's T10a2 note 8; never a module-level cache). Null without a member's session: no
+ * session, an outage, no membership or a disabled account.
+ */
+export async function secondFactorStatus(
+  viewer?: Viewer | null,
+): Promise<SecondFactorStatus | null> {
+  const current = viewer === undefined ? await getViewer() : viewer;
+  if (!current?.assurance) return null;
+  if (current.refusal === "second-factor") {
+    return {
+      state: current.reason as SecondFactorState,
+      isHr: true,
+      registryEntry: current.registryEntry,
+      ...current.assurance,
+    };
+  }
+  if (current.refusal || !current.membership || !current.capabilities) return null;
+  return {
+    state: "ok",
+    isHr: current.membership.role === "hr",
+    ...(current.registryEntry ? { registryEntry: current.registryEntry } : {}),
+    ...current.assurance,
+  };
+}
 
 /**
  * The viewer on the client that has just signed in, whose session is not in the request's cookies
@@ -124,9 +185,10 @@ async function requireAccess(area: AccessArea): Promise<AuthorizedViewer> {
       return redirect(loginPath);
     case "unavailable":
       return redirect(unavailablePath);
+    case "second-factor":
+      return redirect(secondFactorPath(viewer?.reason));
     case "no-membership":
     case "disabled":
-    case "second-factor":
     case "forbidden":
       return redirect(accessDeniedPath);
     default:
