@@ -29,7 +29,7 @@ function verifiedUser(overrides: Partial<User> = {}): User {
     factors: [
       { id: "factor-verified", status: "verified", factor_type: "totp" },
       { id: "factor-pending", status: "unverified", factor_type: "totp" },
-      // Only TOTP factors count (Engineer A's T6b2c note 2).
+      // Carried with its type, so the HR rule sees it; only TOTP ids go to verifiedFactorIds.
       { id: "factor-phone", status: "verified", factor_type: "phone" },
     ],
     ...overrides,
@@ -70,6 +70,10 @@ describe("a verified session", () => {
       authUserId: userId,
       email: "pat.lee@example.com",
       aal: "aal2",
+      verifiedFactors: [
+        { id: "factor-verified", type: "totp" },
+        { id: "factor-phone", type: "phone" },
+      ],
       verifiedFactorIds: ["factor-verified"],
       issuedAt: 1_800_000_000,
       sessionId: "00000000-0000-4000-8000-0000000000d1",
@@ -80,6 +84,8 @@ describe("a verified session", () => {
     });
     expect(Object.isFrozen(session)).toBe(true);
     expect(Object.isFrozen(session!.verifiedFactorIds)).toBe(true);
+    expect(Object.isFrozen(session!.verifiedFactors)).toBe(true);
+    expect(Object.isFrozen(session!.verifiedFactors[0])).toBe(true);
     expect(Object.isFrozen(session!.amr[0])).toBe(true);
   });
 
@@ -92,6 +98,7 @@ describe("a verified session", () => {
     );
     expect(session).toMatchObject({
       aal: "aal1",
+      verifiedFactors: [],
       verifiedFactorIds: [],
       amr: [{ method: "password" }],
     });
@@ -218,6 +225,17 @@ describe("the test builder", () => {
 
   it("builds a session under the test runner", () => {
     const session = createVerifiedSessionForTests({ authUserId: userId });
+    const withFactors = createVerifiedSessionForTests({
+      authUserId: userId,
+      aal: "aal2",
+      verifiedFactors: [
+        { id: "t1", type: "totp" },
+        { id: "p1", type: "phone" },
+      ],
+    });
+    // The TOTP ids are derived, never given (C's T10a1 note 5).
+    expect(withFactors.verifiedFactorIds).toEqual(["t1"]);
+    expect(withFactors.aal).toBe("aal2");
     expect(() => assertVerifiedSession(session)).not.toThrow();
   });
 
