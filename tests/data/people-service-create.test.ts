@@ -146,8 +146,9 @@ function latch(name: string, timeoutMs = 5_000) {
 }
 
 /** The options the terminate, return and leave actions pass. */
-const terminating = { statusChange: true, fromStatus: ["active", "on_leave"] } as const;
-const returning = { statusChange: true, fromStatus: ["terminated"] } as const;
+const terminating = { statusChange: { from: ["active", "on_leave"], to: ["terminated"] } } as const;
+const settingLeave = { statusChange: { from: ["active"], to: ["on_leave"] } } as const;
+const returning = { statusChange: { from: ["terminated"], to: ["active", "on_leave"] } } as const;
 const leaving = { employmentStatus: "terminated" as const, leftOn: new Date("2026-06-30") };
 
 let top: Awaited<ReturnType<typeof addMember>>;
@@ -432,8 +433,7 @@ describe("status changes (Hunter T8b H1)", () => {
     const person = await addPerson({ managerId: lead.person._id, employmentStatus: "on_leave" });
     await expect(
       service.updatePerson(hr.user, String(person._id), 1, leaving, {
-        statusChange: true,
-        fromStatus: ["active"],
+        statusChange: { from: ["active"], to: ["terminated"] },
       }),
     ).rejects.toMatchObject({ code: "conflict" });
     // A return built for a leaver does not apply to someone on leave either.
@@ -458,9 +458,70 @@ describe("status changes (Hunter T8b H1)", () => {
         String(person._id),
         1,
         { employmentStatus: "on_leave" },
-        { statusChange: true, fromStatus: ["active"] },
+        settingLeave,
       ),
     ).resolves.toEqual({ version: 2 });
+  });
+
+  /*
+   * Hunter T8b1 N1: each status action names the statuses it may end in, so a call made for one
+   * kind never makes another, whatever its changes say. Nothing is written.
+   */
+  it.each([
+    ["leave posting terminated", "active", leaving, () => settingLeave],
+    [
+      "return posting on leave for someone on leave",
+      "on_leave",
+      { employmentStatus: "on_leave" },
+      () => returning,
+    ],
+    [
+      "return posting on leave for someone active",
+      "active",
+      { employmentStatus: "on_leave" },
+      () => returning,
+    ],
+    ["terminate posting active", "active", { employmentStatus: "active" }, () => terminating],
+    ["terminate posting on leave", "active", { employmentStatus: "on_leave" }, () => terminating],
+    [
+      "terminate carrying a leaving date only",
+      "active",
+      { leftOn: new Date("2026-06-30") },
+      () => terminating,
+    ],
+    [
+      "leave posting active for someone active",
+      "active",
+      { employmentStatus: "active" },
+      () => settingLeave,
+    ],
+  ] as const)("refuses %s, writing nothing", async (_case, from, changes, options) => {
+    const person = await addPerson({ managerId: lead.person._id, employmentStatus: from });
+    await expect(
+      service.updatePerson(hr.user, String(person._id), 1, changes as never, options()),
+    ).rejects.toMatchObject({ code: expect.stringMatching(/^(invalid_input|conflict)$/) });
+    expect(await personNow(person)).toMatchObject({ employmentStatus: from, version: 1 });
+    expect(await eventsFor(person._id)).toHaveLength(0);
+  });
+
+  it("refuses a return that posts on leave for someone who is not terminated as a conflict", async () => {
+    const person = await addPerson({ managerId: lead.person._id });
+    await expect(
+      service.updatePerson(
+        hr.user,
+        String(person._id),
+        1,
+        { employmentStatus: "on_leave" },
+        returning,
+      ),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("refuses leave posting terminated by its target, not only by where it starts", async () => {
+    const person = await addPerson({ managerId: lead.person._id });
+    await expect(
+      service.updatePerson(hr.user, String(person._id), 1, leaving, settingLeave),
+    ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
   it("refuses an HR member terminating their own employment (decisions.md, Q2)", async () => {

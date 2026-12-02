@@ -91,9 +91,9 @@ const currentRoots = () =>
     anonymisedAt: { $exists: false },
   });
 const leaving = { employmentStatus: "terminated" as const, leftOn: new Date("2026-06-30") };
-/** The options the terminate and return actions pass (statusChange and fromStatus). */
-const terminating = { statusChange: true, fromStatus: ["active", "on_leave"] } as const;
-const returning = { statusChange: true, fromStatus: ["terminated"] } as const;
+/** The options the terminate and return actions pass (statusChange: where a change starts and ends). */
+const terminating = { statusChange: { from: ["active", "on_leave"], to: ["terminated"] } } as const;
+const returning = { statusChange: { from: ["terminated"], to: ["active", "on_leave"] } } as const;
 
 function latch(name: string, timeoutMs = 5_000) {
   let open!: () => void;

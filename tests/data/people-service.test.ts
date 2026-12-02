@@ -103,9 +103,9 @@ const eventsFor = (id: unknown) =>
 
 let hr: Awaited<ReturnType<typeof addMember>>;
 
-/** The options the terminate and return actions pass (statusChange and fromStatus). */
-const terminating = { statusChange: true, fromStatus: ["active", "on_leave"] } as const;
-const returning = { statusChange: true, fromStatus: ["terminated"] } as const;
+/** The options the terminate and return actions pass (statusChange: where a change starts and ends). */
+const terminating = { statusChange: { from: ["active", "on_leave"], to: ["terminated"] } } as const;
+const returning = { statusChange: { from: ["terminated"], to: ["active", "on_leave"] } } as const;
 
 beforeEach(async () => {
   const departments = root.collection(collections.departments);

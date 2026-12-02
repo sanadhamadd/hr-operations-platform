@@ -189,13 +189,40 @@ describe("status changes (Hunter T8b H1)", () => {
   it.each([
     ["a status without statusChange", terminate, {}],
     ["a leaving date without statusChange", { leftOn: new Date("2026-06-30") }, {}],
-    ["statusChange without the statuses it starts from", terminate, { statusChange: true }],
-    ["an empty fromStatus", terminate, { statusChange: true, fromStatus: [] }],
-    ["an unknown fromStatus", terminate, { statusChange: true, fromStatus: ["retired"] }],
-    ["a statusChange that is not a boolean", terminate, { statusChange: "yes" }],
+    ["statusChange as a bare flag", terminate, { statusChange: true }],
+    ["statusChange without where it ends", terminate, { statusChange: { from: ["active"] } }],
+    ["statusChange without where it starts", terminate, { statusChange: { to: ["terminated"] } }],
+    ["an empty from", terminate, { statusChange: { from: [], to: ["terminated"] } }],
+    ["an unknown to", terminate, { statusChange: { from: ["active"], to: ["retired"] } }],
+    [
+      "an extra field in statusChange",
+      terminate,
+      { statusChange: { from: ["active"], to: ["terminated"], force: true } },
+    ],
+    [
+      "a statusChange with getters",
+      terminate,
+      {
+        statusChange: Object.defineProperty({ from: ["active"] }, "to", {
+          get: () => ["terminated"],
+          enumerable: true,
+        }),
+      },
+    ],
   ])("refuses %s before touching the database", async (_case, changes, options) => {
     await expect(
       service.updatePerson(user, someId, 1, changes, options as never),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
+
+  it.each([
+    ["a request id that is not text", 7],
+    ["an empty request id", ""],
+    ["a request id that is too long", "r".repeat(101)],
+    ["a request id with spaces", "request id"],
+  ])("refuses %s before touching the database (Hunter T8b1 L3)", async (_case, requestId) => {
+    await expect(
+      service.updatePerson(user, someId, 1, { jobTitle: "x" }, { requestId } as never),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 });

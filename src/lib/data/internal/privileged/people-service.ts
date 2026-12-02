@@ -193,15 +193,17 @@ async function loadActor(tx: Tx, user: ActingUser): Promise<Actor> {
 export type LeaveOptions = { reassignTo?: string };
 
 /**
- * How a change may touch employment status (Hunter T8b H1). employmentStatus and leftOn are
- * refused unless `statusChange` is set, so only the status actions (terminate, return, leave)
- * change status; those also name the statuses the person must be in now (`fromStatus`), checked
- * inside the transaction, so a change built for one status never applies to another.
+ * How a change may touch employment status (Hunter T8b H1, T8b1 N1). employmentStatus and leftOn
+ * are refused unless `statusChange` is given, so only the status actions (terminate, return,
+ * leave) change status. Each names the statuses the person may be in now (`from`) and the
+ * statuses the change may leave them in (`to`); both are checked inside the transaction, so a
+ * call made for one kind of change never makes another, whatever the changes it carries say.
  */
-export type StatusOptions = {
-  statusChange?: boolean;
-  fromStatus?: readonly EmploymentStatus[];
+export type StatusChange = {
+  from: readonly EmploymentStatus[];
+  to: readonly EmploymentStatus[];
 };
+export type StatusOptions = { statusChange?: StatusChange };
 
 /** A new person, as HR enters them. The application always names a manager. */
 export type NewPersonInput = {
@@ -295,23 +297,30 @@ function assertAppRole(role: unknown): asserts role is Role {
 
 const statuses: readonly string[] = ["active", "on_leave", "terminated"];
 
-function parseStatusOptions(options: StatusOptions): StatusOptions {
-  const { statusChange, fromStatus } = options;
-  if (statusChange !== undefined && typeof statusChange !== "boolean") {
-    fail("invalid_input", "statusChange must be true or false.");
+const isStatusList = (value: unknown): value is readonly EmploymentStatus[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((status) => statuses.includes(status as string));
+
+/** The status change a call names, as read from its own data properties, or undefined. */
+function parseStatusChange(value: unknown): StatusChange | undefined {
+  if (value === undefined) return undefined;
+  const fields = ownData(value, "statusChange");
+  const from = fields.get("from");
+  const to = fields.get("to");
+  if (fields.size !== 2 || !isStatusList(from) || !isStatusList(to)) {
+    fail("invalid_input", "statusChange names the statuses it starts from and ends in.");
   }
-  if (
-    fromStatus !== undefined &&
-    (!Array.isArray(fromStatus) ||
-      fromStatus.length === 0 ||
-      fromStatus.some((status) => !statuses.includes(status)))
-  ) {
-    fail("invalid_input", "fromStatus must list known statuses.");
+  return { from: [...(from as EmploymentStatus[])], to: [...(to as EmploymentStatus[])] };
+}
+
+/** A request id joins one operation's audit events; it is checked so the validator never sees it. */
+function parseRequestId(value: unknown): string {
+  if (value === undefined) return randomUUID();
+  if (typeof value !== "string" || !/^[A-Za-z0-9._:-]{1,100}$/.test(value)) {
+    return fail("invalid_input", "requestId must be 1 to 100 letters, digits or . _ : -.");
   }
-  if (statusChange && fromStatus === undefined) {
-    fail("invalid_input", "A status change names the statuses it starts from.");
-  }
-  return { statusChange, fromStatus };
+  return value;
 }
 
 /** The field a duplicate-key error names, and never the value that collided. */
@@ -532,7 +541,7 @@ function buildPeopleService(
         allowRoot: false,
         statuses: ["active", "on_leave"],
       });
-      const requestId = options.requestId ?? randomUUID();
+      const requestId = parseRequestId(options.requestId);
       const personId = await transact(async (tx) => {
         testHooks.attempt?.();
         const actor = await loadActor(tx, user);
@@ -548,11 +557,11 @@ function buildPeopleService(
       if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
         fail("invalid_input", "expectedVersion must be a positive integer.");
       }
-      const { statusChange, fromStatus } = parseStatusOptions(options);
+      const statusChange = parseStatusChange(options.statusChange);
       if ((has(changes, "employmentStatus") || has(changes, "leftOn")) && !statusChange) {
         fail("invalid_input", "Employment status changes only through its own actions.");
       }
-      const requestId = options.requestId ?? randomUUID();
+      const requestId = parseRequestId(options.requestId);
 
       return transact(async (tx) => {
         testHooks.attempt?.();
@@ -562,7 +571,10 @@ function buildPeopleService(
         if (person.anonymisedAt) {
           return fail("invalid_input", "An anonymised record cannot be changed.");
         }
-        if (fromStatus && !fromStatus.includes(person.employmentStatus as EmploymentStatus)) {
+        if (
+          statusChange &&
+          !statusChange.from.includes(person.employmentStatus as EmploymentStatus)
+        ) {
           fail("conflict", "The person's employment status has changed; reload and try again.");
         }
 
@@ -576,6 +588,10 @@ function buildPeopleService(
         await checkReferences(tx, personId, changes);
 
         const status = changes.employmentStatus ?? person.employmentStatus;
+        // The status the change leaves the person in must be one its kind owns (Hunter T8b1 N1).
+        if (statusChange && !statusChange.to.includes(status as EmploymentStatus)) {
+          fail("invalid_input", "This change cannot leave the person in that employment status.");
+        }
         const leftOn: Date | null | undefined = has(changes, "leftOn")
           ? changes.leftOn
           : person.leftOn;
