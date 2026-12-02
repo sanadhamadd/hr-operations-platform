@@ -48,27 +48,42 @@ const currentStep = () => Math.floor(Date.now() / 1000 / stepSeconds);
 export type EnrolledFactor = { factorId: string; secret: string; lastStep: number };
 
 /**
- * Proves the factor on a client signed in with a password, raising its session to aal2. Each
- * code is for a step later than the last one used, so no code is presented twice: the current
- * step, else the next one (the Auth server accepts one step of skew), and only past that does it
- * wait for time to catch up.
+ * The next code for the factor, as an authenticator app would show it. Each code is for a step
+ * later than the last one used, so no code is presented twice: the current step, else the next
+ * one (the Auth server accepts one step of skew), and only past that does it wait for time to
+ * catch up.
  */
-export async function challengeToAal2(
-  client: SupabaseClient,
-  factor: EnrolledFactor,
-): Promise<Session> {
+export async function nextCode(factor: EnrolledFactor): Promise<string> {
   const step = Math.max(currentStep(), factor.lastStep + 1);
   const waitMs = (step - 1) * stepSeconds * 1000 - Date.now();
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs + 50));
   factor.lastStep = step;
+  return totpCode(base32Decode(factor.secret), step);
+}
 
+/** A six-digit code that is none of the factor's codes for the steps around now. */
+export function wrongCode(factor: EnrolledFactor): string {
+  const secret = base32Decode(factor.secret);
+  const near = new Set([-1, 0, 1, 2].map((offset) => totpCode(secret, currentStep() + offset)));
+  for (let n = 0; ; n += 1) {
+    const candidate = String(n).padStart(digits, "0");
+    if (!near.has(candidate)) return candidate;
+  }
+}
+
+/** Proves the factor on a client signed in with a password, raising its session to aal2. */
+export async function challengeToAal2(
+  client: SupabaseClient,
+  factor: EnrolledFactor,
+): Promise<Session> {
+  const code = await nextCode(factor);
   const challenge = await client.auth.mfa.challenge({ factorId: factor.factorId });
   if (challenge.error)
     throw new Error(`Could not challenge the factor: ${challenge.error.message}`);
   const verified = await client.auth.mfa.verify({
     factorId: factor.factorId,
     challengeId: challenge.data.id,
-    code: totpCode(base32Decode(factor.secret), step),
+    code,
   });
   if (verified.error) throw new Error(`Could not verify the factor: ${verified.error.message}`);
   const { data } = await client.auth.getSession();
@@ -98,6 +113,15 @@ export async function enrolTotp(
 export function aalOf(session: Session): unknown {
   const payload = session.access_token.split(".")[1] ?? "";
   return (JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { aal?: unknown }).aal;
+}
+
+/** The amr methods of a session's access token, as Auth recorded them. */
+export function amrMethodsOf(session: Session): string[] {
+  const payload = session.access_token.split(".")[1] ?? "";
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+    amr?: { method: string }[];
+  };
+  return (claims.amr ?? []).map((entry) => entry.method);
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

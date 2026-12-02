@@ -179,8 +179,8 @@ describe("an active HR administrator", () => {
 describe("sign-in outcomes", () => {
   it("lands each role in its own portal", async () => {
     expect((await signIn(new Browser(), employee)).location).toBe("/chat");
-    // A password sign-in leaves HR at aal1, which only reaches /access-denied (T10a1c).
-    expect((await signIn(new Browser(), hrAdmin)).location).toBe("/access-denied");
+    // A password sign-in leaves HR at aal1, which goes on to the challenge (T10a2).
+    expect((await signIn(new Browser(), hrAdmin)).location).toBe("/auth/two-factor");
   });
 
   it("gives the same answer for a wrong password and an unknown account", async () => {

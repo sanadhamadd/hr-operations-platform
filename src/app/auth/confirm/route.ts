@@ -1,6 +1,9 @@
 import type { NextRequest } from "next/server";
 
 import { loginPath } from "@/lib/auth/access";
+import { setPasswordPath } from "@/lib/auth/redirect";
+import { viewerAfterSignIn } from "@/lib/auth/session";
+import { passwordChangeDetour } from "@/lib/auth/two-factor";
 import { forbiddenRequest, seeOther } from "@/lib/auth/http";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { createClient } from "@/lib/supabase/server";
@@ -45,7 +48,10 @@ export async function POST(request: NextRequest) {
 
   const supabase = await createClient();
   const { error } = await supabase.auth.verifyOtp({ type: "recovery", token_hash: tokenHash });
-  return seeOther(error ? linkError : "/auth/set-password");
+  if (error) return seeOther(linkError);
+  // An HR member's recovery session is aal1, and Auth refuses their password change until the
+  // factor is proved: the challenge comes first and then returns to the form (the T10a1b finding).
+  return seeOther(passwordChangeDetour(await viewerAfterSignIn(supabase)) ?? setPasswordPath);
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

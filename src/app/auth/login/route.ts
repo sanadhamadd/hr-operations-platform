@@ -2,14 +2,14 @@ import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
 
 import {
-  accessDeniedPath,
   decideAccess,
   homePathFor,
   loginPath,
+  secondFactorPath,
   unhandledDecision,
 } from "@/lib/auth/access";
 import { forbiddenRequest, seeOther } from "@/lib/auth/http";
-import { safeRedirectPath } from "@/lib/auth/redirect";
+import { safeRedirectPath, safeReturnTo } from "@/lib/auth/redirect";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { viewerAfterSignIn } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
@@ -64,11 +64,14 @@ export async function POST(request: NextRequest) {
   const decision = decideAccess(viewer, "employee");
   switch (decision) {
     case "allow":
-      return seeOther(next ?? homePathFor(viewer!.membership!.role));
-    case "second-factor":
-      // An HR member still owes the second factor. The session is kept, so the next step needs no
-      // second sign-in; until that step exists, /access-denied says what is missing.
-      return seeOther(accessDeniedPath);
+      return seeOther(safeReturnTo(next, homePathFor(viewer!.membership!.role)));
+    case "second-factor": {
+      // An HR member still owes the second factor. The session is kept, so the challenge needs no
+      // second sign-in; it checks the return target again (safeReturnTo).
+      const home = homePathFor("hr");
+      const returnTo = next ? safeReturnTo(next, home) : null;
+      return seeOther(secondFactorPath(viewer?.reason, returnTo === home ? null : returnTo));
+    }
     case "unauthenticated":
     case "unavailable":
     case "no-membership":

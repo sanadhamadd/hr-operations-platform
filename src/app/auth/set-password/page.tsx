@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { AuthPage } from "@/components/auth/auth-page";
@@ -7,11 +8,14 @@ import {
   decideAccess,
   loginPath,
   minimumPasswordLength,
+  secondFactorPath,
   unavailablePath,
   unhandledDecision,
   type Viewer,
 } from "@/lib/auth/access";
+import { setPasswordPath } from "@/lib/auth/redirect";
 import { getViewer } from "@/lib/auth/session";
+import { passwordChangeDetour } from "@/lib/auth/two-factor";
 
 export const metadata: Metadata = { title: "Choose a password" };
 
@@ -19,6 +23,7 @@ const errorMessages: Record<string, string> = {
   short: `Use at least ${minimumPasswordLength} characters.`,
   mismatch: "The passwords do not match.",
   rejected: "That password could not be used. Choose a different one.",
+  "second-factor": "Confirm the code from your authenticator app first.",
 };
 
 const signOutFailed =
@@ -29,6 +34,9 @@ const signOutFailed =
  * before using the platform. Only a missing session or an outage sends them elsewhere.
  */
 function signedInViewer(viewer: Viewer | null): Viewer {
+  // An HR member at aal1 with a trusted factor proves it first; untrusted factors are refused.
+  const detour = passwordChangeDetour(viewer);
+  if (detour) return redirect(detour);
   const decision = decideAccess(viewer, "employee");
   switch (decision) {
     case "unauthenticated":
@@ -71,7 +79,10 @@ export default async function SetPasswordPage({ searchParams }: PageProps<"/auth
     <AuthPage title="Choose a password" intro={`Signed in as ${viewer.email}.`}>
       {message ? (
         <p className={styles.error} role="alert">
-          {message}
+          {message}{" "}
+          {error === "second-factor" ? (
+            <Link href={secondFactorPath("challenge", setPasswordPath)}>Enter the code</Link>
+          ) : null}
         </p>
       ) : null}
 
