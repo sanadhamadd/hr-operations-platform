@@ -321,10 +321,14 @@ export async function terminatePerson(
     MONGODB_PEOPLE_ADMIN_URL: inject("peopleAdminUrl"),
     MONGODB_DATABASE: inject("mongoDatabase"),
   });
-  await service.updatePerson(actingUser({ userId: root.authUserId }), person.personId, version, {
-    employmentStatus: "terminated",
-    leftOn,
-  });
+  // As the terminate action does: from a current status to terminated, and nothing else.
+  await service.updatePerson(
+    actingUser({ userId: root.authUserId }),
+    person.personId,
+    version,
+    { employmentStatus: "terminated", leftOn },
+    { statusChange: { from: ["active", "on_leave"], to: ["terminated"] } },
+  );
 }
 
 export async function enableTestUser(user: Pick<TestUser, "email">): Promise<void> {

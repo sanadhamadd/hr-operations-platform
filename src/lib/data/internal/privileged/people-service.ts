@@ -15,10 +15,14 @@ import {
   checkReturn,
   countOtherPeopleManagers,
   currentPeople,
+  countRoots,
   fail,
   holdsPeopleManage,
+  insertNewPerson,
   leaveManagement,
   managesPeople,
+  ownData,
+  parsePersonInput,
   PeopleServiceError,
   reassignReports,
   roles,
@@ -27,12 +31,13 @@ import {
   touchOnce,
   userIdPattern,
   type Actor,
+  type EmploymentStatus,
   type MembershipState,
   type Role,
 } from "./rules";
 import { inTransaction, TransactionTimeLimit, type Tx } from "./transaction";
 
-export { PeopleServiceError, type Role };
+export { PeopleServiceError, type EmploymentStatus, type Role };
 
 /*
  * The privileged writer of people records, and the only module that reads
@@ -58,8 +63,6 @@ function assertUserId(value: unknown): string {
 export function actingUser(viewer: Pick<Viewer, "userId">): ActingUser {
   return Object.freeze({ authUserId: assertUserId(viewer.userId) }) as ActingUser;
 }
-
-export type EmploymentStatus = "active" | "on_leave" | "terminated";
 
 /** The person fields HR may change, as received. Anything else in the input is refused. */
 export type PersonChanges = {
@@ -101,27 +104,6 @@ const auditedValues = new Set([
 
 const isDate = (value: unknown): value is Date =>
   value instanceof Date && !Number.isNaN(value.getTime());
-
-/**
- * Reads a plain object's own data properties only. Inherited fields, getters and objects with a
- * custom prototype are refused, so what is checked is exactly what is written.
- */
-function ownData(input: unknown, what: string): Map<string, unknown> {
-  const prototype = typeof input === "object" && input !== null && Object.getPrototypeOf(input);
-  if (!prototype && prototype !== null) return fail("invalid_input", `${what} must be an object.`);
-  if (prototype !== Object.prototype && prototype !== null) {
-    return fail("invalid_input", `${what} must be a plain object.`);
-  }
-  const fields = new Map<string, unknown>();
-  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
-    if (!("value" in descriptor)) fail("invalid_input", `${what}.${key} must be a plain value.`);
-    fields.set(key, descriptor.value);
-  }
-  if (Object.getOwnPropertySymbols(input as object).length > 0) {
-    fail("invalid_input", `${what} must not have symbol keys.`);
-  }
-  return fields;
-}
 
 function parseName(value: unknown): ParsedChanges["name"] {
   const fields = ownData(value, "name");
@@ -210,7 +192,42 @@ async function loadActor(tx: Tx, user: ActingUser): Promise<Actor> {
  */
 export type LeaveOptions = { reassignTo?: string };
 
+/**
+ * How a change may touch employment status (Hunter T8b H1, T8b1 N1). employmentStatus and leftOn
+ * are refused unless `statusChange` is given, so only the status actions (terminate, return,
+ * leave) change status. Each names the statuses the person may be in now (`from`) and the
+ * statuses the change may leave them in (`to`); both are checked inside the transaction, so a
+ * call made for one kind of change never makes another, whatever the changes it carries say.
+ */
+export type StatusChange = {
+  from: readonly EmploymentStatus[];
+  to: readonly EmploymentStatus[];
+};
+export type StatusOptions = { statusChange?: StatusChange };
+
+/** A new person, as HR enters them. The application always names a manager. */
+export type NewPersonInput = {
+  employeeNumber: string;
+  workEmail: string;
+  name: { given: string; family: string; preferred?: string };
+  jobTitle: string;
+  departmentId: string;
+  locationId: string;
+  startDate: Date;
+  managerId: string;
+  employmentStatus?: "active" | "on_leave";
+};
+
 export type PeopleService = {
+  /**
+   * Adds a person under a current manager, active or on leave. A duplicate employee number or
+   * work email fails with "conflict", naming the field only.
+   */
+  createPerson(
+    user: ActingUser,
+    input: NewPersonInput,
+    options?: { requestId?: string },
+  ): Promise<{ personId: string; version: number; requestId: string }>;
   /**
    * Changes one person, identified by their id as a hexadecimal string. Fails with "conflict"
    * when the person changed since `expectedVersion` was read, so a stale form never overwrites a
@@ -221,9 +238,12 @@ export type PeopleService = {
     personId: string,
     expectedVersion: number,
     changes: PersonChanges,
-    options?: { requestId?: string } & LeaveOptions,
+    options?: { requestId?: string } & LeaveOptions & StatusOptions,
   ): Promise<{ version: number }>;
-  /** Changes a membership's role. A people.manage grant counts only while the role is hr. */
+  /**
+   * Changes a membership's role. A people.manage grant counts only while the role is hr. The
+   * application never promotes to hr: that role, like the grant, comes from the command line.
+   */
   setRole(
     user: ActingUser,
     userId: string,
@@ -231,7 +251,10 @@ export type PeopleService = {
     role: Role,
     options?: LeaveOptions,
   ): Promise<{ version: number }>;
-  /** Invites a person who has no account yet: the Supabase invitation, then the membership. */
+  /**
+   * Invites a person who has no account yet: the Supabase invitation, then the membership. The
+   * role is employee or manager; hr comes from the command line.
+   */
   invite(user: ActingUser, personId: string, role: Role): Promise<{ userId: string }>;
   /** Disables the membership, which ends access on the next request, then bans the account. */
   disable(
@@ -240,11 +263,15 @@ export type PeopleService = {
     expectedVersion: number,
     options?: LeaveOptions,
   ): Promise<{ version: number }>;
-  /** Lifts the ban, then re-activates the membership. */
+  /**
+   * Lifts the ban, then re-activates the membership. A disabled hr membership may be enabled
+   * again: its role was granted by the command line, and enabling does not change it.
+   */
   enable(user: ActingUser, userId: string, expectedVersion: number): Promise<{ version: number }>;
   /**
    * Makes another person the organisation's root in one change: the new root loses their manager
-   * and the current root reports to them, so there is never no root or two.
+   * and the current root reports to them, so there is never no root or two. It is the only way the
+   * root changes hands; terminating the root is refused until it has.
    */
   transferRoot(
     user: ActingUser,
@@ -258,6 +285,49 @@ function accountId(value: unknown): string {
     return fail("invalid_input", "The account id must be a lowercase UUID.");
   }
   return value;
+}
+
+/** Refuses role hr from the application (decisions.md, Q1): it comes from the command line. */
+function assertAppRole(role: unknown): asserts role is Role {
+  if (!roles.includes(role as string)) fail("invalid_input", "Unknown role.");
+  if (role === "hr") {
+    fail("not_authorized", "The hr role is given from the command line only.");
+  }
+}
+
+const statuses: readonly string[] = ["active", "on_leave", "terminated"];
+
+const isStatusList = (value: unknown): value is readonly EmploymentStatus[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((status) => statuses.includes(status as string));
+
+/** The status change a call names, as read from its own data properties, or undefined. */
+function parseStatusChange(value: unknown): StatusChange | undefined {
+  if (value === undefined) return undefined;
+  const fields = ownData(value, "statusChange");
+  const from = fields.get("from");
+  const to = fields.get("to");
+  if (fields.size !== 2 || !isStatusList(from) || !isStatusList(to)) {
+    fail("invalid_input", "statusChange names the statuses it starts from and ends in.");
+  }
+  return { from: [...(from as EmploymentStatus[])], to: [...(to as EmploymentStatus[])] };
+}
+
+/** A request id joins one operation's audit events; it is checked so the validator never sees it. */
+function parseRequestId(value: unknown): string {
+  if (value === undefined) return randomUUID();
+  if (typeof value !== "string" || !/^[A-Za-z0-9._:-]{1,100}$/.test(value)) {
+    return fail("invalid_input", "requestId must be 1 to 100 letters, digits or . _ : -.");
+  }
+  return value;
+}
+
+/** The field a duplicate-key error names, and never the value that collided. */
+function duplicateField(error: unknown): string {
+  const keys = Object.keys((error as { keyPattern?: object }).keyPattern ?? {});
+  const known = ["employeeNumber", "workEmail", "authUserId", "personId"];
+  return keys.find((key) => known.includes(key)) ?? "value";
 }
 
 function checkVersion(expectedVersion: number): void {
@@ -454,6 +524,9 @@ function buildPeopleService(
       if (isServerError(error, errorCodes.documentValidationFailure)) {
         fail("invalid_input", "The change does not match the record's rules.");
       }
+      if (isServerError(error, errorCodes.duplicateKey)) {
+        fail("conflict", `Another record already has this ${duplicateField(error)}.`);
+      }
       // Too much contention to finish in time: nothing was written, and trying again may work.
       if (error instanceof TransactionTimeLimit) {
         fail("busy", "The organisation is busy with other changes; try again shortly.");
@@ -463,13 +536,32 @@ function buildPeopleService(
   }
 
   return {
+    async createPerson(user, input, options = {}) {
+      const person = parsePersonInput(input, {
+        allowRoot: false,
+        statuses: ["active", "on_leave"],
+      });
+      const requestId = parseRequestId(options.requestId);
+      const personId = await transact(async (tx) => {
+        testHooks.attempt?.();
+        const actor = await loadActor(tx, user);
+        await testHooks.beforeGuard?.();
+        return insertNewPerson(tx, actor, person, requestId);
+      });
+      return { personId: String(personId), version: 1, requestId };
+    },
+
     async updatePerson(user, personIdInput, expectedVersion, input, options = {}) {
       const personId = toObjectId(personIdInput, "personId");
       const changes = parseChanges(input);
       if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
         fail("invalid_input", "expectedVersion must be a positive integer.");
       }
-      const requestId = options.requestId ?? randomUUID();
+      const statusChange = parseStatusChange(options.statusChange);
+      if ((has(changes, "employmentStatus") || has(changes, "leftOn")) && !statusChange) {
+        fail("invalid_input", "Employment status changes only through its own actions.");
+      }
+      const requestId = parseRequestId(options.requestId);
 
       return transact(async (tx) => {
         testHooks.attempt?.();
@@ -478,6 +570,12 @@ function buildPeopleService(
         if (!person) return fail("not_found", "No such person.");
         if (person.anonymisedAt) {
           return fail("invalid_input", "An anonymised record cannot be changed.");
+        }
+        if (
+          statusChange &&
+          !statusChange.from.includes(person.employmentStatus as EmploymentStatus)
+        ) {
+          fail("conflict", "The person's employment status has changed; reload and try again.");
         }
 
         if (
@@ -490,6 +588,10 @@ function buildPeopleService(
         await checkReferences(tx, personId, changes);
 
         const status = changes.employmentStatus ?? person.employmentStatus;
+        // The status the change leaves the person in must be one its kind owns (Hunter T8b1 N1).
+        if (statusChange && !statusChange.to.includes(status as EmploymentStatus)) {
+          fail("invalid_input", "This change cannot leave the person in that employment status.");
+        }
         const leftOn: Date | null | undefined = has(changes, "leftOn")
           ? changes.leftOn
           : person.leftOn;
@@ -510,6 +612,22 @@ function buildPeopleService(
           has(changes, "managerId") && !sameId(changes.managerId, person.managerId);
         const leaving = person.employmentStatus !== "terminated" && status === "terminated";
         const returning = person.employmentStatus === "terminated" && status !== "terminated";
+        if (leaving && sameId(person._id, actor.personId)) {
+          fail("self_change", "HR members cannot terminate their own employment.");
+        }
+        // The root hands over first, through transferRoot (behind fresh proof in the
+        // application), then leaves as anyone else does. touchOnce below orders this against a
+        // concurrent transfer.
+        if (leaving && person.managerId == null) {
+          await touchOnce(tx, ["reportingLines"]);
+          if ((await countRoots(tx, person._id)) === 0) {
+            fail(
+              "root_change",
+              "The organisation's root cannot leave; make someone else the root with " +
+                "transferRoot first.",
+            );
+          }
+        }
         if (leaving || returning) await assertHoldsNoGrant(tx, person._id);
         if (returning) {
           const managerId = has(changes, "managerId") ? changes.managerId : person.managerId;
@@ -556,7 +674,7 @@ function buildPeopleService(
     async setRole(user, userIdInput, expectedVersion, role, options = {}) {
       const userId = accountId(userIdInput);
       checkVersion(expectedVersion);
-      if (!roles.includes(role)) fail("invalid_input", "Unknown role.");
+      assertAppRole(role);
       return transact(async (tx) => {
         testHooks.attempt?.();
         const actor = await loadActor(tx, user);
@@ -581,7 +699,7 @@ function buildPeopleService(
 
     async invite(user, personIdInput, role) {
       const personId = toObjectId(personIdInput, "personId");
-      if (!roles.includes(role)) fail("invalid_input", "Unknown role.");
+      assertAppRole(role);
 
       // Checked first, so an unauthorized or invalid request never sends an email.
       const { email, version } = await transact(async (tx) => {
