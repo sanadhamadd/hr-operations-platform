@@ -4,17 +4,13 @@ import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /*
- * PostgreSQL stored the HR role under an older name; memberships now live in MongoDB, where it is
- * "hr". No file may use the old name, except the one test that still calls PostgreSQL's old write
- * function to prove the data API refuses it, until the migration that drops the function.
+ * PostgreSQL stored the HR role under an older name; memberships now live in MongoDB only, where it
+ * is "hr", and PostgreSQL's copy is dropped. No application, script or test file may use the old
+ * name.
  */
 const oldName = ["hr", "admin"].join("_");
 
-const allowed = [
-  // The integration test proving the data API refuses the old write function, until the database
-  // migration that drops it.
-  "tests/integration/access.test.ts",
-];
+const allowed: string[] = [];
 
 const root = process.cwd();
 
@@ -57,6 +53,7 @@ describe("PostgreSQL's name for the HR role", () => {
       "src/app/example.ts",
       "src/lib/auth/access.ts",
       "src/lib/auth/provisioning.ts",
+      "tests/integration/access.test.ts",
     ]);
   });
 });
