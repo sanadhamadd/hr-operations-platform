@@ -4,9 +4,12 @@ import { existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { createClient } from "@supabase/supabase-js";
 import type { TestProject } from "vitest/node";
 
 import { grantPeopleManage, openStores, provisionAccount } from "@/lib/auth/provisioning";
+
+import { enrolTotp } from "./factor-trust";
 
 declare module "vitest" {
   export interface ProvidedContext {
@@ -25,6 +28,10 @@ declare module "vitest" {
     fixtureManager: string;
     fixtureHrEmail: string;
     fixtureHrPassword: string;
+    /** The root HR's trusted TOTP factor (T10a1b). */
+    fixtureHrFactorId: string;
+    /** Its secret, provided only so expectNoCredentialLeaks can look for it. */
+    fixtureHrTotpSecret: string;
   }
 }
 
@@ -105,7 +112,8 @@ function setUpMongo(): Record<string, string> {
 /**
  * The documented first-HR path on a freshly seeded database (Hunter T6a3 L3): an account for the
  * seeded root, given hr and people.manage through the command line's own functions. The root is
- * then a valid manager for every fixture person.
+ * then a valid manager for every fixture person. It enrols a real TOTP factor and the provisioner
+ * trusts it, as for every HR account the tests make (T10a1b).
  */
 async function attachFirstHr(status: SupabaseStatus, provisionerUrl: string) {
   const stores = openStores({
@@ -123,9 +131,20 @@ async function attachFirstHr(status: SupabaseStatus, provisionerUrl: string) {
       invite: false,
     });
     await grantPeopleManage(stores, email);
+
+    const client = createClient(status.API_URL, status.PUBLISHABLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    const signedIn = await client.auth.signInWithPassword({ email, password });
+    if (signedIn.error) throw new Error(`The root HR could not sign in: ${signedIn.error.message}`);
+    const { factor } = await enrolTotp(client);
+    await stores.provisioner.trustFactors(userId, [factor.factorId]);
+
     return {
       email,
       password,
+      factorId: factor.factorId,
+      totpSecret: factor.secret,
       remove: async () => void (await stores.admin.auth.admin.deleteUser(userId)),
     };
   } finally {
@@ -193,6 +212,8 @@ export default async function setup(project: TestProject) {
   project.provide("fixtureManager", fixtureManager);
   project.provide("fixtureHrEmail", fixtureHr.email);
   project.provide("fixtureHrPassword", fixtureHr.password);
+  project.provide("fixtureHrFactorId", fixtureHr.factorId);
+  project.provide("fixtureHrTotpSecret", fixtureHr.totpSecret);
 
   return async () => {
     server.kill();

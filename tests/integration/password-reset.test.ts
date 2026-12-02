@@ -399,7 +399,11 @@ describe("completing a password reset", () => {
   });
 
   it("ends every session of the account, so an old HR session is refused", async () => {
-    const hr = await createTestUser("hr", "reset-hr");
+    // Without a second factor: a reset link's session is aal1, and the Auth server refuses a
+    // password change at aal1 once the account has a verified factor (the test below). T10a2
+    // sends the recovery session through /auth/two-factor first and gives this account its
+    // factor back.
+    const hr = await createTestUser("hr", "reset-hr", { secondFactor: false });
     const elsewhere = await signedInBrowser(hr);
     expect((await elsewhere.get("/api/admin/access")).status).toBe(200);
 
@@ -412,6 +416,27 @@ describe("completing a password reset", () => {
     expect((await elsewhere.get("/admin/inbox")).location).toMatch(/^\/login/);
 
     expect((await signIn(new Browser(), { ...hr, password })).location).toBe("/admin/inbox");
+  });
+
+  it("cannot yet change an HR password from a reset link once the account has a factor", async () => {
+    // Pins today's behaviour until T10a2: the reset link's session is aal1, and the Auth server
+    // requires aal2 to change the password of an account with a verified factor.
+    const hr = await createTestUser("hr", "reset-factor");
+    const resetting = new Browser();
+    await openResetLink(resetting, await generatedResetLink(hr.email));
+    const password = `Reset-${randomUUID()}`;
+    trackUser(hr.userId, password);
+    const saved = await resetting.postForm("/auth/update-password", {
+      password,
+      confirmPassword: password,
+    });
+    expect(saved.status).toBe(303);
+    expect(saved.location).toBe("/auth/set-password?error=rejected");
+    // The password is unchanged: the old one still signs in, the new one does not.
+    expect((await signIn(new Browser(), hr)).location).toBe("/admin/inbox");
+    expect((await signIn(new Browser(), { ...hr, password })).location).toBe(
+      "/login?error=invalid",
+    );
   });
 
   it("ends every session however much later the password is saved", async () => {
