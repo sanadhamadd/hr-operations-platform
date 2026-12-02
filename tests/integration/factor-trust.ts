@@ -85,7 +85,12 @@ export async function enrolTotp(
 ): Promise<{ factor: EnrolledFactor; session: Session }> {
   const enrolled = await client.auth.mfa.enroll({ factorType: "totp" });
   if (enrolled.error) throw new Error(`Could not enrol a factor: ${enrolled.error.message}`);
-  const factor = { factorId: enrolled.data.id, secret: enrolled.data.totp.secret, lastStep: 0 };
+  // The secret is not enumerable, so a failed assertion or a logged factor does not print it
+  // (Hunter T10a1b L3); the leak check still looks for it everywhere.
+  const factor = Object.defineProperty({ factorId: enrolled.data.id, lastStep: 0 }, "secret", {
+    value: enrolled.data.totp.secret,
+    enumerable: false,
+  }) as EnrolledFactor;
   return { factor, session: await challengeToAal2(client, factor) };
 }
 

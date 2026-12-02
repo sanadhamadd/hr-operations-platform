@@ -113,14 +113,16 @@ export type Provisioner = {
   ): Promise<void>;
   /**
    * Sets the authenticators the app trusts for an hr account, in one audited transaction: the
-   * entry becomes exactly these factor ids, with resetAt set when given and cleared when left
-   * out, and its version moves on every write. The ids must be Supabase factor ids the caller has
-   * seen verified; this records trust, it does not check the factors.
+   * trusted ids become exactly these, and the version moves on every write. resetAt is kept when
+   * left out, set when given a date, and cleared only by an explicit null, since clearing it
+   * re-admits tokens issued before the last reset. The ids must be Supabase factor ids the caller
+   * has seen verified; this records trust, it does not check the factors (a foreign id trusts
+   * nothing, as the rule compares the account's own verified factors).
    */
   trustFactors(
     userId: string,
     factorIds: readonly string[],
-    options?: { resetAt?: Date },
+    options?: { resetAt?: Date | null },
   ): Promise<{ version: number }>;
 };
 
@@ -728,8 +730,12 @@ function buildProvisioner(
           ? [...factorInput]
           : fail("invalid_input", `factorIds must be at most ${maxTrustedFactors} distinct ids.`);
       const { resetAt } = options;
-      if (resetAt !== undefined && !(resetAt instanceof Date && !Number.isNaN(resetAt.getTime()))) {
-        fail("invalid_input", "resetAt must be a date.");
+      if (
+        resetAt !== undefined &&
+        resetAt !== null &&
+        !(resetAt instanceof Date && !Number.isNaN(resetAt.getTime()))
+      ) {
+        fail("invalid_input", "resetAt must be a date, or null to clear it.");
       }
       const requestId = randomUUID();
       return transact("migrated", async (tx) => {
@@ -739,31 +745,57 @@ function buildProvisioner(
         }
         const now = new Date();
         const entry = await tx.factorTrust.findOne({ _id: userId });
-        const fields = { trustedFactorIds: factorIds, ...(resetAt ? { resetAt } : {}) };
+        // resetAt left out keeps the entry's own; only an explicit null clears it, so a call that
+        // only changes the trusted ids can never reopen tokens issued before a reset (Hunter
+        // T10a1b M1).
+        const kept = resetAt === undefined ? (entry?.resetAt as Date | undefined) : undefined;
+        const nextResetAt = resetAt ?? kept;
         let version = 1;
         if (!entry) {
-          await tx.factorTrust.insertOne({ _id: userId, ...fields, updatedAt: now, version });
+          await tx.factorTrust.insertOne({
+            _id: userId,
+            trustedFactorIds: factorIds,
+            ...(nextResetAt ? { resetAt: nextResetAt } : {}),
+            updatedAt: now,
+            version,
+          });
         } else {
           const before = Number(entry.version);
           const updated = await tx.factorTrust.updateOne(
             { _id: userId, version: before },
             {
-              $set: { ...fields, updatedAt: now },
-              ...(resetAt ? {} : { $unset: { resetAt: "" } }),
+              $set: {
+                trustedFactorIds: factorIds,
+                ...(resetAt ? { resetAt } : {}),
+                updatedAt: now,
+              },
+              ...(resetAt === null ? { $unset: { resetAt: "" } } : {}),
               $inc: { version: 1 },
             },
           );
-          if (updated.matchedCount === 0)
+          if (updated.matchedCount === 0) {
             fail("conflict", "The trust changed meanwhile; try again.");
+          }
           version = before + 1;
         }
+        // Both sides carry the trusted ids and resetAt, so the record shows what changed
+        // (Hunter T10a1b L4). Factor ids are not secrets.
+        const stateOf = (ids: unknown, at: unknown) => ({
+          trustedFactorIds: ids,
+          ...(at instanceof Date ? { resetAt: at } : {}),
+        });
         await tx.auditEvents.insertOne(
           cliEvent(
             requestId,
             "membership.factor_trust",
             { type: "membership", id: userId },
-            entry ? { version: Number(entry.version) } : null,
-            { version, trustedFactorIds: factorIds, ...(resetAt ? { resetAt } : {}) },
+            entry
+              ? {
+                  version: Number(entry.version),
+                  ...stateOf(entry.trustedFactorIds, entry.resetAt),
+                }
+              : null,
+            { version, ...stateOf(factorIds, nextResetAt) },
           ),
         );
         return { version };

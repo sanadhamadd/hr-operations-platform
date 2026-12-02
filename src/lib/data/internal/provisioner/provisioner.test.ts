@@ -107,6 +107,29 @@ describe("the provisioner module", () => {
   });
 });
 
+/*
+ * trustFactors decides which authenticators count for HR access. Today only the test fixtures call
+ * it; a command-line or application caller must be a reviewed change that adds itself here
+ * (Hunter T10a1b L6).
+ */
+describe("the trust writer", () => {
+  const callers: string[] = [];
+
+  it("is called by no application or script file", () => {
+    expect(unexpectedNamers(".trustFactors(", callers, applicationFiles)).toEqual([]);
+  });
+
+  it("would catch a new caller", () => {
+    const fixture = new Map([
+      ["src/lib/auth/provisioning.ts", "await stores.provisioner.trustFactors(userId, ids);"],
+      [provisionerFile, "async trustFactors(userInput, factorInput, options = {}) {"],
+    ]);
+    expect(unexpectedNamers(".trustFactors(", callers, fixture)).toEqual([
+      "src/lib/auth/provisioning.ts",
+    ]);
+  });
+});
+
 describe("the provisioner's writable transaction", () => {
   const allowed = ["src/lib/data/internal/privileged/transaction.ts", provisionerFile];
 

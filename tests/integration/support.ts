@@ -409,7 +409,7 @@ const enrolmentSessions = new Map<string, SignedInAccount>();
 export function trustFactors(
   user: TestUser,
   factorIds: readonly string[],
-  options?: { resetAt?: Date },
+  options?: { resetAt?: Date | null },
 ): Promise<{ version: number }> {
   assertNotSharedFixture(user);
   return stores.provisioner.trustFactors(user.userId, factorIds, options);

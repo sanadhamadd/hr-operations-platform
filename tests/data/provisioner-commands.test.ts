@@ -194,7 +194,14 @@ describe("trusting an hr account's authenticators (T10a1b)", () => {
   const trust = (userId: string) =>
     root.collection<Document>(collections.factorTrust).findOne({ _id: userId as never });
 
-  it("writes exactly the given entry, moving the version and clearing an omitted resetAt", async () => {
+  const events = (userId: string) =>
+    root
+      .collection(collections.auditEvents)
+      .find({ action: "membership.factor_trust", "target.id": userId })
+      .sort({ _id: 1 })
+      .toArray();
+
+  it("sets resetAt when given a date, and keeps it when a later call leaves it out", async () => {
     const userId = await member("hr");
     const [first, second] = [uuid(), uuid()];
     const resetAt = new Date("2026-11-30T10:00:00Z");
@@ -202,25 +209,61 @@ describe("trusting an hr account's authenticators (T10a1b)", () => {
     expect(await provisioner.trustFactors(userId, [first], { resetAt })).toEqual({ version: 1 });
     expect(await trust(userId)).toMatchObject({ trustedFactorIds: [first], resetAt, version: 1 });
 
+    // Adding a second authenticator must not reopen tokens issued before the reset (Hunter
+    // T10a1b M1).
     expect(await provisioner.trustFactors(userId, [first, second])).toEqual({ version: 2 });
-    const entry = await trust(userId);
-    expect(entry).toMatchObject({ trustedFactorIds: [first, second], version: 2 });
-    expect(entry).not.toHaveProperty("resetAt");
+    expect(await trust(userId)).toMatchObject({
+      trustedFactorIds: [first, second],
+      resetAt,
+      version: 2,
+    });
 
-    const events = await root
-      .collection(collections.auditEvents)
-      .find({ action: "membership.factor_trust", "target.id": userId })
-      .sort({ _id: 1 })
-      .toArray();
-    expect(events).toMatchObject([
+    // Both sides of the record carry the ids and resetAt (Hunter T10a1b L4).
+    expect(await events(userId)).toMatchObject([
       {
         actor: { kind: "cli" },
         before: null,
         after: { version: 1, trustedFactorIds: [first], resetAt },
       },
-      { before: { version: 1 }, after: { version: 2, trustedFactorIds: [first, second] } },
+      {
+        before: { version: 1, trustedFactorIds: [first], resetAt },
+        after: { version: 2, trustedFactorIds: [first, second], resetAt },
+      },
     ]);
-    expect(events[1].after).not.toHaveProperty("resetAt");
+  });
+
+  it("replaces resetAt with a later date", async () => {
+    const userId = await member("hr");
+    const factor = uuid();
+    const earlier = new Date("2026-11-30T10:00:00Z");
+    const later = new Date("2026-12-01T10:00:00Z");
+    await provisioner.trustFactors(userId, [factor], { resetAt: earlier });
+    expect(await provisioner.trustFactors(userId, [factor], { resetAt: later })).toEqual({
+      version: 2,
+    });
+    expect(await trust(userId)).toMatchObject({ resetAt: later, version: 2 });
+  });
+
+  it("clears resetAt only when asked with null", async () => {
+    const userId = await member("hr");
+    const factor = uuid();
+    const resetAt = new Date("2026-11-30T10:00:00Z");
+    await provisioner.trustFactors(userId, [factor], { resetAt });
+
+    expect(await provisioner.trustFactors(userId, [factor], { resetAt: null })).toEqual({
+      version: 2,
+    });
+    const entry = await trust(userId);
+    expect(entry).toMatchObject({ trustedFactorIds: [factor], version: 2 });
+    expect(entry).not.toHaveProperty("resetAt");
+    const [, cleared] = await events(userId);
+    expect(cleared).toMatchObject({ before: { resetAt }, after: { version: 2 } });
+    expect(cleared.after).not.toHaveProperty("resetAt");
+
+    // On a new entry, null simply writes none.
+    const fresh = await member("hr");
+    await provisioner.trustFactors(fresh, [uuid()], { resetAt: null });
+    expect(await trust(fresh)).not.toHaveProperty("resetAt");
   });
 
   it("refuses an account that is not hr, and writes nothing", async () => {
@@ -243,6 +286,16 @@ describe("trusting an hr account's authenticators (T10a1b)", () => {
     await expect(provisioner.trustFactors(userId, ids())).rejects.toMatchObject({
       code: "invalid_input",
     });
+    expect(await trust(userId)).toBeNull();
+  });
+
+  it("refuses a resetAt that is not a date", async () => {
+    const userId = await member("hr");
+    for (const resetAt of [new Date("not a date"), "2026-11-30" as unknown as Date]) {
+      await expect(provisioner.trustFactors(userId, [uuid()], { resetAt })).rejects.toMatchObject({
+        code: "invalid_input",
+      });
+    }
     expect(await trust(userId)).toBeNull();
   });
 });
