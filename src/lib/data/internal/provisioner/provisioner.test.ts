@@ -113,20 +113,33 @@ describe("the provisioner module", () => {
  * (Hunter T10a1b L6).
  */
 describe("the trust writer", () => {
-  const callers: string[] = [];
+  /**
+   * The identifier itself, however it is reached: a method call, a destructured or renamed
+   * binding, or a bracketed name (C's T10a1b nit). The provisioner, which defines it, is the one
+   * file allowed to name it.
+   */
+  const trustWriter = /\btrustFactors\b/;
+  const namers = (files: ReadonlyMap<string, string>) =>
+    [...files]
+      .filter(([path, text]) => trustWriter.test(text) && path !== provisionerFile)
+      .map(([path]) => path);
 
-  it("is called by no application or script file", () => {
-    expect(unexpectedNamers(".trustFactors(", callers, applicationFiles)).toEqual([]);
+  it("is named by no application or script file but the provisioner", () => {
+    expect(trustWriter.test(applicationFiles.get(provisionerFile) ?? "")).toBe(true);
+    expect(namers(applicationFiles)).toEqual([]);
   });
 
-  it("would catch a new caller", () => {
+  it.each([
+    ["a method call", "await stores.provisioner.trustFactors(userId, ids);"],
+    ["a destructured binding", "const { trustFactors: trust } = stores.provisioner;"],
+    ["a bracketed name", 'await provisioner["trustFactors"](userId, ids);'],
+    ["a template-quoted name", "await provisioner[`trustFactors`](userId, ids);"],
+  ])("would catch a new caller through %s", (_case, source) => {
     const fixture = new Map([
-      ["src/lib/auth/provisioning.ts", "await stores.provisioner.trustFactors(userId, ids);"],
+      ["src/lib/auth/provisioning.ts", source],
       [provisionerFile, "async trustFactors(userInput, factorInput, options = {}) {"],
     ]);
-    expect(unexpectedNamers(".trustFactors(", callers, fixture)).toEqual([
-      "src/lib/auth/provisioning.ts",
-    ]);
+    expect(namers(fixture)).toEqual(["src/lib/auth/provisioning.ts"]);
   });
 });
 

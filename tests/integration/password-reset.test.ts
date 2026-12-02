@@ -403,9 +403,13 @@ describe("completing a password reset", () => {
     // password change at aal1 once the account has a verified factor (the test below). T10a2
     // sends the recovery session through /auth/two-factor first and gives this account its
     // factor back.
+    // With no factor the account is refused as second-factor, but its session is a real one: the
+    // same pre-reset session answers 403 before the reset and 401 after (B's T10a1c note 3).
     const hr = await createTestUser("hr", "reset-hr", { secondFactor: false });
     const elsewhere = await signedInBrowser(hr);
-    expect((await elsewhere.get("/api/admin/access")).status).toBe(200);
+    const before = await elsewhere.get("/api/admin/access");
+    expect(before.status).toBe(403);
+    expect(JSON.parse(before.body)).toEqual({ error: "second-factor" });
 
     const resetting = new Browser();
     await openResetLink(resetting, await generatedResetLink(hr.email));
@@ -415,7 +419,10 @@ describe("completing a password reset", () => {
     expect((await elsewhere.get("/api/admin/access")).status).toBe(401);
     expect((await elsewhere.get("/admin/inbox")).location).toMatch(/^\/login/);
 
-    expect((await signIn(new Browser(), { ...hr, password })).location).toBe("/admin/inbox");
+    // The new password signs in, to /access-denied until the account has its factor; the old one
+    // is refused.
+    expect((await signIn(new Browser(), { ...hr, password })).location).toBe("/access-denied");
+    expect((await signIn(new Browser(), hr)).location).toBe("/login?error=invalid");
   });
 
   it("cannot yet change an HR password from a reset link once the account has a factor", async () => {
@@ -432,8 +439,9 @@ describe("completing a password reset", () => {
     });
     expect(saved.status).toBe(303);
     expect(saved.location).toBe("/auth/set-password?error=rejected");
-    // The password is unchanged: the old one still signs in, the new one does not.
-    expect((await signIn(new Browser(), hr)).location).toBe("/admin/inbox");
+    // The password is unchanged: the old one still signs in (to /access-denied, as every HR
+    // password sign-in does until T10a2), the new one does not.
+    expect((await signIn(new Browser(), hr)).location).toBe("/access-denied");
     expect((await signIn(new Browser(), { ...hr, password })).location).toBe(
       "/login?error=invalid",
     );

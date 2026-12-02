@@ -56,6 +56,18 @@ describe("POST /auth/login", () => {
     expect(jar.has("sb-127-auth-token.0")).toBe(true);
   });
 
+  it.each(["challenge", "enrol", "reset-needed"])(
+    "keeps the session of an HR member whose second factor is %s and sends them to /access-denied",
+    async (reason) => {
+      viewerAfterSignIn.mockResolvedValue({ ...refused, refusal: "second-factor", reason });
+      const response = await POST(signInRequest());
+      expect(response.status).toBe(303);
+      expect(response.headers.get("location")).toBe("/access-denied");
+      expect(auth.signOut).not.toHaveBeenCalled();
+      expect(jar.has("sb-127-auth-token.0")).toBe(true);
+    },
+  );
+
   it.each(["no-membership", "disabled", "unavailable"] as const)(
     "refuses %s, signing out locally and clearing the session cookies",
     async (refusal) => {

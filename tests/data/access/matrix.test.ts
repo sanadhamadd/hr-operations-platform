@@ -11,11 +11,27 @@ import * as peopleModule from "@/lib/data/access/people";
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
-import { AccessDenied, resolveCapabilities } from "@/lib/data/internal/policy";
+import { AccessDenied, isCapabilities, resolveCapabilities } from "@/lib/data/internal/policy";
 
-import type { TestDatabase } from "../support";
-import { addMember, addOrg, addPerson, useAppDatabase, type Org, sessionFor } from "./fixtures";
-import { matrix, viewerKinds, type Outcome, type ViewerKind, type World } from "./matrix";
+import { trustFactorsFor, type TestDatabase } from "../support";
+import {
+  addMember,
+  addOrg,
+  addPerson,
+  capsFor,
+  factorIdFor,
+  useAppDatabase,
+  type Org,
+  sessionFor,
+} from "./fixtures";
+import {
+  matrix,
+  pendingKinds,
+  viewerKinds,
+  type Outcome,
+  type ViewerKind,
+  type World,
+} from "./matrix";
 
 const modules: Record<string, Record<string, unknown>> = {
   org: orgModule,
@@ -68,8 +84,31 @@ beforeAll(async () => {
   };
   const members = { employee, colleague, teamManager, otherManager, lonelyManager, hr, peopleHr };
   for (const [kind, member] of Object.entries(members)) {
-    viewers[kind as ViewerKind] = await resolveCapabilities(sessionFor(member.authUserId));
+    viewers[kind as ViewerKind] = await capsFor(sessionFor(member.authUserId));
   }
+
+  // HR members with people.manage whose second factor is not in order, each as the policy module
+  // resolves them: the pending object, never capabilities (the state is checked below).
+  const pendingHr = async () =>
+    (await addMember(root, org, { role: "hr", permissions: ["people.manage"] })).authUserId;
+  const untrusted = { id: "f0000000-0000-4000-8000-00000000beef", type: "totp" };
+  const phone = { id: "f0000000-0000-4000-8000-00000000cafe", type: "phone" };
+  const aal1 = await pendingHr();
+  viewers.hrAal1 = await resolveCapabilities(sessionFor(aal1, { aal: "aal1" }));
+  const other = await pendingHr();
+  viewers.hrUntrustedFactor = await resolveCapabilities(
+    sessionFor(other, { verifiedFactors: [untrusted] }),
+  );
+  const mixed = await pendingHr();
+  viewers.hrOtherFactorType = await resolveCapabilities(
+    sessionFor(mixed, { verifiedFactors: [{ id: factorIdFor(mixed), type: "totp" }, phone] }),
+  );
+  const reset = await pendingHr();
+  const session = sessionFor(reset);
+  await trustFactorsFor(root, reset, [factorIdFor(reset)], {
+    resetAt: new Date((session.issuedAt + 60) * 1000),
+  });
+  viewers.hrBeforeReset = await resolveCapabilities(session);
   // Frozen and shaped like real capabilities, but not issued by the policy module.
   viewers.forged = Object.freeze({ ...(viewers.peopleHr as object) });
 });
@@ -107,6 +146,27 @@ function expectOutcome(actual: { error?: Error; result?: unknown }, expected: Ou
   }
   if (expected.allow.check) expect(expected.allow.check(actual.result, world)).toBe(true);
 }
+
+describe("the pending viewers", () => {
+  it.each([
+    ["hrAal1", "challenge"],
+    ["hrUntrustedFactor", "reset-needed"],
+    ["hrOtherFactorType", "reset-needed"],
+    ["hrBeforeReset", "reset-needed"],
+  ] as const)("%s is a real pending object (%s), not capabilities", (kind, state) => {
+    expect(viewers[kind]).toMatchObject({ state });
+    expect(isCapabilities(viewers[kind])).toBe(false);
+  });
+
+  // B's T10a1c note 6: T8a2's reads refuse them too.
+  it.each(["getPersonAccount", "listReports"])("are refused by every %s entry", (fn) => {
+    const entries = matrix.filter((entry) => entry.fn === fn);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      for (const kind of pendingKinds) expect(entry.expect[kind]).toEqual({ deny: "TypeError" });
+    }
+  });
+});
 
 describe.each(matrix)("$module.$fn: $case", (entry) => {
   it.each(viewerKinds)("for %s", async (kind) => {

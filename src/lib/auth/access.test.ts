@@ -29,6 +29,8 @@ describe("decideAccess", () => {
     ["no membership", viewer(null, "no-membership"), "hr", "no-membership"],
     ["a disabled member", viewer(null, "disabled"), "employee", "disabled"],
     ["a disabled member", viewer(null, "disabled"), "hr", "disabled"],
+    ["a pending second factor", viewer(null, "second-factor"), "employee", "second-factor"],
+    ["a pending second factor", viewer(null, "second-factor"), "hr", "second-factor"],
     ["an outage", viewer(null, "unavailable"), "employee", "unavailable"],
     ["an outage", viewer(null, "unavailable"), "hr", "unavailable"],
     ["an active employee", viewer({ role: "employee", status: "active" }), "employee", "allow"],
@@ -47,6 +49,11 @@ describe("decideAccess", () => {
       "a refusal next to a membership",
       viewer({ role: "hr", status: "active" }, "disabled"),
       "disabled",
+    ],
+    [
+      "a pending second factor next to a membership",
+      viewer({ role: "hr", status: "active" }, "second-factor"),
+      "second-factor",
     ],
     [
       "an outage next to a membership",
@@ -69,7 +76,7 @@ describe("decideAccess", () => {
 
 describe("unhandledDecision", () => {
   it("refuses a decision no switch knows", () => {
-    expect(() => unhandledDecision("second-factor" as never)).toThrow(/Unhandled access decision/);
+    expect(() => unhandledDecision("step-up" as never)).toThrow(/Unhandled access decision/);
   });
 });
 
