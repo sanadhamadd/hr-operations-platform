@@ -281,10 +281,11 @@ the application and runs the integration tests against `next start`.
 - The application runs only locally. There is no hosted deployment.
 - Before HR members use a hosted project, review its Auth rate limits: sign-in, link verification
   and token refresh (pinned locally in `supabase/config.toml` well above the test suite's needs,
-  so the hosted values must be lower). Nothing yet bounds guessing authenticator codes sent
-  straight to Auth: the local Auth server applies no limit to two-factor verify, and the bound is
-  still to come. The challenge page's own failure counter is per server instance and only words the
-  message.
+  so the hosted values must be lower). Enable the MFA verification attempt hook with the same
+  function (`auth_hooks.mfa_verification_attempt`): Auth applies no limit of its own to two-factor
+  verify, and the hook is the only bound on guessing authenticator codes. Until it is enabled there,
+  nothing bounds guessing on the hosted project. The challenge page's own failure counter is per
+  server instance and only words the message.
 
 ## Telemetry
 
