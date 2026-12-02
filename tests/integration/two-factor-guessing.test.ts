@@ -20,6 +20,10 @@ import {
  * directly and never touch this application. The Auth server applies no limit of its own there
  * (T10a2 N1); the MFA verification attempt hook (auth_hooks.mfa_verification_attempt) is the bound.
  * A refusal ends every session of the member, so each later attempt signs in again.
+ *
+ * Auth calls the hook as supabase_auth_admin, the only role granted it; the database tests run the
+ * rule as postgres, which may not take that role. So the recorded count of five before the sixth
+ * guess, and the refusal after it, are the proof that the rule runs as Auth's role (decisions.md).
  */
 
 const maxGuesses = 60;

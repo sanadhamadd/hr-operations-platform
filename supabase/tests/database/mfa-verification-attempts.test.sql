@@ -1,12 +1,14 @@
--- Checks for the MFA verification attempt hook (T10a2c): who holds which privilege on auth_hooks,
--- and the rule, run as supabase_auth_admin, the role Auth calls it as. Everything is rolled back.
+-- Checks for the MFA verification attempt hook (T10a2c): exactly which privileges each role holds
+-- on auth_hooks, and the rule. supabase test db connects as postgres, which may not set role to
+-- supabase_auth_admin, so the rule runs as postgres here; that Auth runs it as supabase_auth_admin
+-- is proven by tests/integration/two-factor-guessing.test.ts (decisions.md). Rolled back.
 
 begin;
 
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 
-select plan(30);
+select plan(28);
 
 -- The definition.
 select has_schema('auth_hooks', 'the hook schema exists');
@@ -78,10 +80,6 @@ language sql security invoker as $$
     'valid', valid
   )) ->> 'decision'
 $$;
-grant execute on function public.t10a2c_attempt(text, boolean) to supabase_auth_admin;
-
-set local role supabase_auth_admin;
-
 select is(
   array(select public.t10a2c_attempt('00000000-0000-4000-8000-00000000f001', false)
         from generate_series(1, 5)),
@@ -117,14 +115,6 @@ select is(
 );
 
 select throws_ok(
-  $$ update auth_hooks.mfa_failed_verifications set attempted_at = now() $$,
-  '42501', null, 'supabase_auth_admin cannot update the rows'
-);
-select throws_ok(
-  $$ create table auth_hooks.extra (id integer) $$,
-  '42501', null, 'supabase_auth_admin cannot create in the schema'
-);
-select throws_ok(
   $$ select auth_hooks.mfa_verification_attempt('{"user_id": "00000000-0000-4000-8000-0000000007a1", "valid": false}') $$,
   '22023', null, 'an attempt without a factor fails closed'
 );
@@ -137,8 +127,6 @@ select throws_ok(
   '22023', null, 'a valid flag that is not a boolean fails closed'
 );
 
-reset role;
-
 -- The window: failures older than 15 minutes do not count, and are pruned.
 insert into auth_hooks.mfa_failed_verifications (factor_id, user_id, attempted_at)
 select '00000000-0000-4000-8000-00000000f005', '00000000-0000-4000-8000-0000000007a1',
@@ -149,13 +137,11 @@ select '00000000-0000-4000-8000-00000000f006', '00000000-0000-4000-8000-00000000
        now() - interval '20 minutes'
 from generate_series(1, 3);
 
-set local role supabase_auth_admin;
 select is(
   public.t10a2c_attempt('00000000-0000-4000-8000-00000000f005', true),
   'continue',
   'failures older than the window do not count'
 );
-reset role;
 select is(
   (select count(*)::integer from auth_hooks.mfa_failed_verifications
    where attempted_at <= now() - interval '15 minutes'),
