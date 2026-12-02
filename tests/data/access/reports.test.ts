@@ -15,10 +15,18 @@ import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { directoryCollation } from "@/lib/data/internal/migrations/0006-paging-indexes";
-import { resolveCapabilities, type Capabilities } from "@/lib/data/internal/policy";
+import type { Capabilities } from "@/lib/data/internal/policy";
 
 import type { TestDatabase } from "../support";
-import { addMember, addOrg, addPerson, useAppDatabase, type Org, sessionFor } from "./fixtures";
+import {
+  addMember,
+  addOrg,
+  addPerson,
+  capsFor,
+  useAppDatabase,
+  type Org,
+  sessionFor,
+} from "./fixtures";
 
 /*
  * A person's team (T8a2): paged in the directory's order, HR for anyone, a manager for their own
@@ -55,7 +63,7 @@ beforeAll(async () => {
     hr,
     employee,
   })) {
-    v[kind as keyof typeof v] = await resolveCapabilities(sessionFor(member.authUserId));
+    v[kind as keyof typeof v] = await capsFor(sessionFor(member.authUserId));
   }
   ids.manager = String(manager.person._id);
   ids.otherManager = String(otherManager.person._id);

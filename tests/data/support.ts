@@ -223,9 +223,39 @@ export async function rawGrant(root: Db, userId: string): Promise<void> {
 }
 
 /**
+ * Trusts an account's authenticators as the application does: through the provisioner's
+ * trustFactors, which checks the membership is hr, bumps the version and writes the audit event in
+ * one transaction (B's T10a1c note 2). Only a database without the provisioner user (one built from
+ * a partial list of migrations) falls back to the root writer below, since there is no provisioner
+ * to call; every other state the tests need is one the provisioner accepts.
+ */
+export async function trustFactorsFor(
+  root: Db,
+  userId: string,
+  factorIds: string[],
+  options?: { resetAt?: Date | null },
+): Promise<void> {
+  const client = provisionerClients.get(root.databaseName);
+  if (client) {
+    await createProvisioner({ client, database: root.databaseName }).trustFactors(
+      userId,
+      factorIds,
+      options,
+    );
+    return;
+  }
+  await writeFactorTrust(root, userId, {
+    trustedFactorIds: factorIds,
+    ...(options?.resetAt ? { resetAt: options.resetAt } : {}),
+  });
+}
+
+/**
  * Writes the trust registry directly, as root: the factor ids the app trusts for an account and,
- * optionally, the time of its last authenticator reset. For tests only; in the application only
- * the people service and the provisioner write this collection (a scan keeps it so).
+ * optionally, the time of its last authenticator reset. For tests only, and only for what the
+ * provisioner refuses on purpose (an entry for an account that is not hr, or ids it would not
+ * take); in the application only the people service and the provisioner write this collection
+ * (a scan keeps it so).
  */
 export async function writeFactorTrust(
   root: Db,

@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createVerifiedSessionForTests } from "@/lib/auth/verified-session";
 
 // The data modules are server-only; outside Next.js the marker package would throw. vi.mock is
 // hoisted above the imports.
@@ -11,18 +10,21 @@ import {
   AccessDenied,
   DataUnavailable,
   audienceOf,
+  isCapabilities,
   resolveCapabilities,
 } from "@/lib/data/internal/policy";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { userNames } from "@/lib/data/internal/setup";
 
-import { writeFactorTrust, type TestDatabase } from "../support";
+import { trustFactorsFor, type TestDatabase } from "../support";
 import {
   accountId,
   addMember,
   addOrg,
   addPerson,
+  capsFor,
+  factorIdFor,
   useAppDatabase,
   type Org,
   sessionFor,
@@ -65,7 +67,7 @@ describe("the application connection", () => {
 describe("resolveCapabilities", () => {
   it("reads an active employee's role and place fresh from the database", async () => {
     const { authUserId, person } = await addMember(root, org);
-    const caps = await resolveCapabilities(sessionFor(authUserId));
+    const caps = await capsFor(sessionFor(authUserId));
 
     expect(caps).toMatchObject({
       authUserId,
@@ -82,31 +84,6 @@ describe("resolveCapabilities", () => {
       departmentId: String(org.departmentId),
       locationId: String(org.locationId),
     });
-  });
-
-  it("carries an HR member's two-factor standing from the trust registry, and ok for others", async () => {
-    const hr = await addMember(root, org, { role: "hr", permissions: [] });
-    const employee = await addMember(root, org);
-    const totp = { id: "00000000-0000-4000-8000-00000000f001", type: "totp" };
-    const at = (aal: "aal1" | "aal2") =>
-      createVerifiedSessionForTests({ authUserId: hr.authUserId, aal, verifiedFactors: [totp] });
-
-    // No registry entry: the factor is untrusted.
-    expect((await resolveCapabilities(at("aal2"))).secondFactor).toBe("reset-needed");
-
-    await writeFactorTrust(root, hr.authUserId, { trustedFactorIds: [totp.id] });
-    expect((await resolveCapabilities(at("aal2"))).secondFactor).toBe("ok");
-    expect((await resolveCapabilities(at("aal1"))).secondFactor).toBe("challenge");
-
-    // A reset after the token was issued puts it back to reset-needed.
-    await writeFactorTrust(root, hr.authUserId, {
-      trustedFactorIds: [totp.id],
-      resetAt: new Date(Date.now() + 60_000),
-    });
-    expect((await resolveCapabilities(at("aal2"))).secondFactor).toBe("reset-needed");
-
-    const plain = createVerifiedSessionForTests({ authUserId: employee.authUserId });
-    expect((await resolveCapabilities(plain)).secondFactor).toBe("ok");
   });
 
   it("gives HR with people.manage the right to manage people, and HR without it not", async () => {
@@ -132,7 +109,7 @@ describe("resolveCapabilities", () => {
     expect(
       await root.collection(collections.memberships).findOne({ _id: authUserId as never }),
     ).not.toHaveProperty("permissions");
-    expect((await resolveCapabilities(sessionFor(authUserId))).managesPeople).toBe(true);
+    expect((await capsFor(sessionFor(authUserId))).managesPeople).toBe(true);
 
     // Revoked as the command line does it: the list is emptied, the document stays.
     await root
@@ -149,7 +126,7 @@ describe("resolveCapabilities", () => {
       role: "hr",
       permissions: ["people.manage"],
     });
-    expect((await resolveCapabilities(sessionFor(authUserId))).managesPeople).toBe(true);
+    expect((await capsFor(sessionFor(authUserId))).managesPeople).toBe(true);
 
     await root
       .collection<{ _id: string } & Document>(collections.memberships)
@@ -170,7 +147,7 @@ describe("resolveCapabilities", () => {
     });
     await addPerson(root, org);
 
-    const caps = await resolveCapabilities(sessionFor(manager.authUserId));
+    const caps = await capsFor(sessionFor(manager.authUserId));
     expect(await caps.directReportIds()).toEqual([String(report._id)]);
   });
 
@@ -236,8 +213,118 @@ describe("resolveCapabilities", () => {
       role: "hr",
       permissions: ["people.manage"],
     });
-    const user = actingUserFor(await resolveCapabilities(sessionFor(authUserId)));
+    const user = actingUserFor(await capsFor(sessionFor(authUserId)));
     expect(user).toEqual({ authUserId });
+  });
+});
+
+describe("an HR member's second factor", () => {
+  /** An HR member whose one TOTP factor (factorIdFor) the provisioner trusts. */
+  const trustedHr = () => addMember(root, org, { role: "hr", permissions: ["people.manage"] });
+  const totp = (authUserId: string) => ({ id: factorIdFor(authUserId), type: "totp" });
+
+  it("gives capabilities at aal2 with every verified factor a trusted TOTP factor", async () => {
+    const { authUserId } = await trustedHr();
+    const caps = await resolveCapabilities(sessionFor(authUserId));
+    expect(isCapabilities(caps)).toBe(true);
+    expect(caps).toMatchObject({ role: "hr", managesPeople: true });
+    expect(caps).not.toHaveProperty("secondFactor");
+  });
+
+  it.each([
+    [
+      "challenge",
+      "an aal1 session with the trusted factor",
+      (id: string) => sessionFor(id, { aal: "aal1" }),
+    ],
+    ["enrol", "no verified factor", (id: string) => sessionFor(id, { verifiedFactors: [] })],
+    [
+      "reset-needed",
+      "a verified factor the registry does not trust",
+      (id: string) =>
+        sessionFor(id, {
+          verifiedFactors: [{ id: "f0000000-0000-4000-8000-0000000000ff", type: "totp" }],
+        }),
+    ],
+    [
+      "reset-needed",
+      "a phone factor beside the trusted TOTP factor",
+      (id: string) =>
+        sessionFor(id, {
+          verifiedFactors: [
+            totp(id),
+            { id: "f0000000-0000-4000-8000-0000000000fe", type: "phone" },
+          ],
+        }),
+    ],
+  ] as const)("is pending (%s) with %s", async (state, _case, session) => {
+    const { authUserId } = await trustedHr();
+    const pending = await resolveCapabilities(session(authUserId));
+    expect(pending).toEqual({ authUserId, state });
+    expect(Object.isFrozen(pending)).toBe(true);
+    expect(isCapabilities(pending)).toBe(false);
+    expect(() => actingUserFor(pending as never)).toThrow(TypeError);
+    expect(() => audienceOf(pending as never)).toThrow(TypeError);
+  });
+
+  it("is pending as enrol for an HR member with no registry entry and no factor", async () => {
+    const { authUserId } = await addMember(root, org, { role: "hr" }, {}, { trusted: false });
+    expect(await resolveCapabilities(sessionFor(authUserId, { verifiedFactors: [] }))).toEqual({
+      authUserId,
+      state: "enrol",
+    });
+    expect(await resolveCapabilities(sessionFor(authUserId))).toEqual({
+      authUserId,
+      state: "reset-needed",
+    });
+  });
+
+  it("needs a token issued more than five seconds after the last reset", async () => {
+    const { authUserId } = await trustedHr();
+    const resetAt = new Date(Math.floor(Date.now() / 1000) * 1000);
+    await trustFactorsFor(root, authUserId, [factorIdFor(authUserId)], { resetAt });
+    const issuedAt = (seconds: number) =>
+      sessionFor(authUserId, { issuedAt: resetAt.getTime() / 1000 + seconds });
+
+    expect(await resolveCapabilities(issuedAt(-60))).toEqual({ authUserId, state: "reset-needed" });
+    expect(await resolveCapabilities(issuedAt(5))).toEqual({ authUserId, state: "reset-needed" });
+    expect(isCapabilities(await resolveCapabilities(issuedAt(6)))).toBe(true);
+  });
+
+  it("takes a change to the registry on the next resolution", async () => {
+    const { authUserId } = await trustedHr();
+    expect(isCapabilities(await resolveCapabilities(sessionFor(authUserId)))).toBe(true);
+    await trustFactorsFor(root, authUserId, ["f0000000-0000-4000-8000-0000000000fd"]);
+    expect(await resolveCapabilities(sessionFor(authUserId))).toEqual({
+      authUserId,
+      state: "reset-needed",
+    });
+  });
+
+  it.each([
+    ["disabled", { status: "disabled" }, {}],
+    ["left", {}, { employmentStatus: "terminated", leftOn: new Date("2026-06-30") }],
+  ] as const)(
+    "never hides a %s HR member's refusal behind the second factor",
+    async (reason, membership, person) => {
+      // No factor and no registry entry: the membership and person checks still come first.
+      const { authUserId } = await addMember(root, org, { role: "hr", ...membership }, person, {
+        trusted: false,
+      });
+      const refusal = resolveCapabilities(
+        sessionFor(authUserId, { aal: "aal1", verifiedFactors: [] }),
+      );
+      await expect(refusal).rejects.toBeInstanceOf(AccessDenied);
+      await expect(refusal).rejects.toMatchObject({ reason });
+    },
+  );
+
+  it("is not asked of employees and managers, whatever their session", async () => {
+    for (const role of ["employee", "manager"]) {
+      const { authUserId } = await addMember(root, org, { role });
+      const plain = sessionFor(authUserId, { aal: "aal1", verifiedFactors: [] });
+      expect(isCapabilities(await resolveCapabilities(plain))).toBe(true);
+    }
   });
 });
 

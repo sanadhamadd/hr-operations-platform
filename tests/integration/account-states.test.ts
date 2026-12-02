@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { createVerifiedSessionForTests } from "@/lib/auth/verified-session";
 import { getPerson } from "@/lib/data/access/people";
 import { getDatabase } from "@/lib/data/internal/client";
-import { AccessDenied, resolveCapabilities } from "@/lib/data/internal/policy";
+import { AccessDenied, isCapabilities, resolveCapabilities } from "@/lib/data/internal/policy";
 
 import { aalOf } from "./factor-trust";
 import {
@@ -86,6 +86,15 @@ function capabilitiesOf(
   );
 }
 
+/** Capabilities, or a failed test naming the second-factor state the reader gave instead. */
+async function resolvedCapabilitiesOf(...args: Parameters<typeof capabilitiesOf>) {
+  const resolved = await capabilitiesOf(...args);
+  if (!isCapabilities(resolved)) {
+    throw new Error(`Expected capabilities, got a pending second factor: ${resolved.state}.`);
+  }
+  return resolved;
+}
+
 /** What a membership decides: no access, disabled, or access with a role. */
 type Decision = "no-membership" | "disabled" | { role: string; managesPeople?: boolean };
 
@@ -97,7 +106,7 @@ function decisionOf(membership: AppMembership): Decision {
 /** The decision the application's own reader makes, which the session uses. */
 async function applicationDecision(account: SignedInAccount): Promise<Decision> {
   try {
-    const capabilities = await capabilitiesOf(account);
+    const capabilities = await resolvedCapabilitiesOf(account);
     return { role: capabilities.role, managesPeople: capabilities.managesPeople };
   } catch (error) {
     if (!(error instanceof AccessDenied)) throw error;
@@ -128,7 +137,9 @@ function expectedFor(decision: Decision): Expected {
   }
   const hr = decision.role === "hr";
   return {
-    login: hr ? "/admin/inbox" : "/chat",
+    // A password sign-in never passes the second factor: an HR member keeps the aal1 session and
+    // is sent to /access-denied until T10a2's challenge page exists.
+    login: hr ? "/access-denied" : "/chat",
     api: { status: 200, body: { role: decision.role, status: active } },
     adminInbox: hr ? 200 : 307,
     chat: 200,
@@ -184,6 +195,11 @@ describe("each membership state, read from MongoDB", () => {
   it("answers the session API, the portals and the HR API as decided", async () => {
     for (const { state, account } of seeded) {
       const expected = expectedFor(await applicationDecision(account));
+      // The real cookie path: the account's own Auth session, verified by the application. HR
+      // rows hold an aal2 token from the challenge (B's T10a1c note 5).
+      if (state.membership?.role === "hr" && state.membership.status === active) {
+        expect(aalOf(account.session), state.label).toBe("aal2");
+      }
       const browser = sessionBrowserFor(account);
 
       const api = await browser.get("/api/session");
@@ -231,9 +247,10 @@ async function personVersion(user: TestUser): Promise<number> {
   const root = await stores.provisioner.findPerson({ employeeNumber: inject("fixtureManager") });
   const person = await stores.provisioner.findPerson({ workEmail: user.email });
   if (!root?.authUserId || !person) throw new Error("personVersion needs a seeded person.");
-  const hr = await capabilitiesOf({ user: { userId: root.authUserId, email: "", password: "" } }, [
-    inject("fixtureHrFactorId"),
-  ]);
+  const hr = await resolvedCapabilitiesOf(
+    { user: { userId: root.authUserId, email: "", password: "" } },
+    [inject("fixtureHrFactorId")],
+  );
   const view = await getPerson(hr, person.personId);
   if (typeof view?.version !== "number") throw new Error("The person's version could not be read.");
   return view.version;
@@ -312,10 +329,44 @@ describe("account states over HTTP", () => {
 });
 
 /*
+ * An HR member who signed in with a password only can reach no HR action: pages and routes get an
+ * acting user only through actingUserFor, which a pending second factor cannot pass (a scan in
+ * policy.test.ts), and the HR API refuses the session first (B's T10a1c note 1). The audit log,
+ * read through the application's own reader, shows nothing done in their name.
+ */
+describe("an HR member at aal1 calling the HR API", () => {
+  it("is refused and leaves no audit event", async () => {
+    const user = await seedHrAccount("aal1-actor", true);
+    const browser = new Browser();
+    expect((await signIn(browser, user)).location).toBe("/access-denied");
+
+    const auditEvents = () => getDatabase().collection("auditEvents");
+    const newest = () =>
+      auditEvents()
+        .find({}, { projection: { _id: 1 } })
+        .sort({ _id: -1 })
+        .limit(1)
+        .toArray();
+    const before = await newest();
+
+    const read = await browser.get("/api/admin/access");
+    expect(read.status).toBe(403);
+    expect(JSON.parse(read.body)).toEqual({ error: "second-factor" });
+    // The HR API has no write handler yet; a write to it is not allowed either.
+    expect((await browser.postForm("/api/admin/access", { managesPeople: "true" })).status).toBe(
+      405,
+    );
+
+    expect(await newest()).toEqual(before);
+    expect(await auditEvents().countDocuments({ "actor.authUserId": user.userId })).toBe(0);
+  });
+});
+
+/*
  * Every HR account the suite makes holds one verified TOTP factor that the registry trusts, and
- * its sessions are aal2 (T10a1b). Nothing enforces this yet; these checks keep the fixtures ready
- * for the rule. The registry is read through the application's own reader: the capabilities'
- * secondFactor is "ok" only for an aal2 session whose factors are all trusted TOTP factors.
+ * its sessions are aal2 (T10a1b), as the rule now requires (T10a1c). The registry is read through
+ * the application's own reader: it gives capabilities only for an aal2 session whose factors are
+ * all trusted TOTP factors.
  */
 describe("the second factor of HR fixtures", () => {
   async function expectOneVerifiedTotp(userId: string, factorId: string) {
@@ -339,9 +390,9 @@ describe("the second factor of HR fixtures", () => {
       const account = await signInOnce(user);
       expect(aalOf(account.session)).toBe("aal2");
     }
-    expect((await capabilitiesOf({ user })).secondFactor).toBe("ok");
-    // The same account without its factor in the session is not "ok": the check has teeth.
-    expect((await capabilitiesOf({ user }, [])).secondFactor).not.toBe("ok");
+    expect(isCapabilities(await capabilitiesOf({ user }))).toBe(true);
+    // The same account without its factor in the session gets none: the check has teeth.
+    expect(await capabilitiesOf({ user }, [])).toEqual({ authUserId: user.userId, state: "enrol" });
   });
 
   it("gives the root HR a trusted factor", async () => {
@@ -349,7 +400,7 @@ describe("the second factor of HR fixtures", () => {
     const factorId = inject("fixtureHrFactorId");
     await expectOneVerifiedTotp(root!.authUserId!, factorId);
     const user = { userId: root!.authUserId!, email: "", password: "" };
-    expect((await capabilitiesOf({ user }, [factorId])).secondFactor).toBe("ok");
+    expect(isCapabilities(await capabilitiesOf({ user }, [factorId]))).toBe(true);
   });
 });
 

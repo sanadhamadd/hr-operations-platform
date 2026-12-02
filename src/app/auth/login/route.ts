@@ -1,7 +1,13 @@
 import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
 
-import { decideAccess, homePathFor, loginPath, unhandledDecision } from "@/lib/auth/access";
+import {
+  accessDeniedPath,
+  decideAccess,
+  homePathFor,
+  loginPath,
+  unhandledDecision,
+} from "@/lib/auth/access";
 import { forbiddenRequest, seeOther } from "@/lib/auth/http";
 import { safeRedirectPath } from "@/lib/auth/redirect";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
@@ -59,6 +65,10 @@ export async function POST(request: NextRequest) {
   switch (decision) {
     case "allow":
       return seeOther(next ?? homePathFor(viewer!.membership!.role));
+    case "second-factor":
+      // An HR member still owes the second factor. The session is kept, so the next step needs no
+      // second sign-in; until that step exists, /access-denied says what is missing.
+      return seeOther(accessDeniedPath);
     case "unauthenticated":
     case "unavailable":
     case "no-membership":

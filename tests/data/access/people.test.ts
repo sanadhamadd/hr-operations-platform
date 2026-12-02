@@ -8,10 +8,18 @@ import { getPerson, listDirectory, listMyTeam, ReadRefused } from "@/lib/data/ac
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
-import { resolveCapabilities, type Capabilities } from "@/lib/data/internal/policy";
+import type { Capabilities } from "@/lib/data/internal/policy";
 
 import type { TestDatabase } from "../support";
-import { addMember, addOrg, addPerson, useAppDatabase, type Org, sessionFor } from "./fixtures";
+import {
+  addMember,
+  addOrg,
+  addPerson,
+  capsFor,
+  useAppDatabase,
+  type Org,
+  sessionFor,
+} from "./fixtures";
 
 const directory = ["departmentId", "id", "jobTitle", "locationId", "managerId", "name"];
 const related = [...directory, "employmentStatus", "startDate", "workEmail"].sort();
@@ -78,7 +86,7 @@ beforeAll(async () => {
     hr,
     peopleHr,
   })) {
-    v[kind as keyof typeof v] = await resolveCapabilities(sessionFor(member.authUserId));
+    v[kind as keyof typeof v] = await capsFor(sessionFor(member.authUserId));
   }
 });
 
