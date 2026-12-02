@@ -25,8 +25,8 @@ vi.mock("server-only", () => ({}));
 
 /*
  * The provisioner's command-line helpers on a freshly seeded database: lookups, the first HR
- * member (Hunter T6a3 L3), the audited authenticator reset, and a grant forced to overlap a
- * termination of the same person (Hunter T6a3 L4).
+ * member (Hunter T6a3 L3), the audited authenticator reset, trusting an hr account's
+ * authenticators, and a grant forced to overlap a termination of the same person (Hunter T6a3 L4).
  */
 
 let db: TestDatabase;
@@ -178,6 +178,72 @@ describe("the authenticator reset record (owner default 1, Engineer A's note 2)"
     ).rejects.toMatchObject({
       code: "self_change",
     });
+  });
+});
+
+describe("trusting an hr account's authenticators (T10a1b)", () => {
+  async function member(role: "hr" | "manager") {
+    const holder = await people().findOne({
+      authUserId: { $exists: false },
+      managerId: { $ne: null },
+    });
+    const userId = uuid();
+    await provisioner.setMembership(userId, { personId: String(holder!._id), role });
+    return userId;
+  }
+  const trust = (userId: string) =>
+    root.collection<Document>(collections.factorTrust).findOne({ _id: userId as never });
+
+  it("writes exactly the given entry, moving the version and clearing an omitted resetAt", async () => {
+    const userId = await member("hr");
+    const [first, second] = [uuid(), uuid()];
+    const resetAt = new Date("2026-11-30T10:00:00Z");
+
+    expect(await provisioner.trustFactors(userId, [first], { resetAt })).toEqual({ version: 1 });
+    expect(await trust(userId)).toMatchObject({ trustedFactorIds: [first], resetAt, version: 1 });
+
+    expect(await provisioner.trustFactors(userId, [first, second])).toEqual({ version: 2 });
+    const entry = await trust(userId);
+    expect(entry).toMatchObject({ trustedFactorIds: [first, second], version: 2 });
+    expect(entry).not.toHaveProperty("resetAt");
+
+    const events = await root
+      .collection(collections.auditEvents)
+      .find({ action: "membership.factor_trust", "target.id": userId })
+      .sort({ _id: 1 })
+      .toArray();
+    expect(events).toMatchObject([
+      {
+        actor: { kind: "cli" },
+        before: null,
+        after: { version: 1, trustedFactorIds: [first], resetAt },
+      },
+      { before: { version: 1 }, after: { version: 2, trustedFactorIds: [first, second] } },
+    ]);
+    expect(events[1].after).not.toHaveProperty("resetAt");
+  });
+
+  it("refuses an account that is not hr, and writes nothing", async () => {
+    const userId = await member("manager");
+    await expect(provisioner.trustFactors(userId, [uuid()])).rejects.toMatchObject({
+      code: "not_authorized",
+    });
+    expect(await trust(userId)).toBeNull();
+  });
+
+  it.each([
+    ["three factors", () => [uuid(), uuid(), uuid()]],
+    [
+      "a repeated factor",
+      () => ["55555555-5555-4555-8555-555555555555", "55555555-5555-4555-8555-555555555555"],
+    ],
+    ["an id that is not a uuid", () => ["not-a-factor"]],
+  ])("refuses %s", async (_case, ids) => {
+    const userId = await member("hr");
+    await expect(provisioner.trustFactors(userId, ids())).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+    expect(await trust(userId)).toBeNull();
   });
 });
 

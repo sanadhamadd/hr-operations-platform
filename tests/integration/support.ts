@@ -20,6 +20,8 @@ import {
 // terminates a person, and tests get no new production surface for it.
 import { actingUser, peopleService } from "@/lib/data/internal/privileged/people-service";
 
+import { challengeToAal2, enrolTotp, type EnrolledFactor } from "./factor-trust";
+
 // The people service is the one internal module these helpers use (terminatePerson); it is
 // server-only, and the marker package refuses to load outside a server bundle.
 vi.mock("server-only", () => ({}));
@@ -74,8 +76,11 @@ export type HttpResult = {
 
 /** Every response body the tests receive, checked for leaked credentials. */
 const observedBodies: string[] = [];
-// The shared root HR fixture's generated password is checked too (Hunter T6a5 L5).
-const testPasswords: string[] = [inject("fixtureHrPassword")].filter(Boolean);
+// The shared root HR fixture's generated password is checked too (Hunter T6a5 L5), and so is its
+// authenticator secret, like every other HR account's (T10a1b).
+const testPasswords: string[] = [inject("fixtureHrPassword"), inject("fixtureHrTotpSecret")].filter(
+  Boolean,
+);
 
 /**
  * A minimal browser: keeps cookies between requests and does not follow redirects, so each
@@ -252,7 +257,9 @@ export async function createTestUser(role: MembershipRole | null, label = role ?
   const { userId, password = "" } = created;
   createdUserIds.push(userId);
   if (password) testPasswords.push(password);
-  return { userId, email, password } satisfies TestUser;
+  const user = { userId, email, password } satisfies TestUser;
+  if (role === "hr") await enrolSecondFactor(user);
+  return user;
 }
 
 /** Invites an account through the command line, as `invite <email> <role>` does. */
@@ -374,10 +381,55 @@ export async function seedAccount({ label, membership }: SeedOptions): Promise<T
 
 /**
  * An active hr member, with or without people.manage: the one place tests make HR accounts in
- * MongoDB directly, so the two-factor fixtures that HR access will need are added here only.
+ * MongoDB directly, so it enrols the trusted second factor that HR access needs.
  */
-export function seedHrAccount(label: string, peopleManage = false): Promise<TestUser> {
-  return seedAccount({ label, membership: { role: "hr", status: "active", peopleManage } });
+export async function seedHrAccount(label: string, peopleManage = false): Promise<TestUser> {
+  const user = await seedAccount({
+    label,
+    membership: { role: "hr", status: "active", peopleManage },
+  });
+  await enrolSecondFactor(user);
+  return user;
+}
+
+/*
+ * Second factors (T10a1b). Every HR account the helpers make enrols a TOTP factor, and the
+ * provisioner records it as trusted. The enrolment's sign-in ends at aal2 and is kept as the
+ * account's first session, so enrolling adds no sign-in for an account that signs in once.
+ */
+const enrolledFactors = new Map<string, EnrolledFactor>();
+const enrolmentSessions = new Map<string, SignedInAccount>();
+
+/** Sets the factors the app trusts for an account, through the provisioner. Never the root HR. */
+export function trustFactors(
+  user: TestUser,
+  factorIds: readonly string[],
+  options?: { resetAt?: Date },
+): Promise<{ version: number }> {
+  assertNotSharedFixture(user);
+  return stores.provisioner.trustFactors(user.userId, factorIds, options);
+}
+
+/** Enrols and verifies a TOTP factor for an hr account and trusts it. Never the root HR. */
+export async function enrolSecondFactor(user: TestUser): Promise<void> {
+  assertNotSharedFixture(user);
+  const client = publicClient();
+  const { data, error } = await client.auth.signInWithPassword({
+    email: user.email,
+    password: user.password,
+  });
+  if (error || !data.session) throw new Error(`Could not sign in to enrol: ${error?.message}`);
+  const { factor, session } = await enrolTotp(client);
+  testPasswords.push(factor.secret);
+  await trustFactors(user, [factor.factorId]);
+  enrolledFactors.set(user.userId, factor);
+  enrolmentSessions.set(user.userId, { user, client, session });
+}
+
+/** The ids of the factors the helpers enrolled for an account; none for a non-HR account. */
+export function factorIdsOf(userId: string): string[] {
+  const factor = enrolledFactors.get(userId);
+  return factor ? [factor.factorId] : [];
 }
 
 /**
@@ -388,13 +440,22 @@ export function seedHrAccount(label: string, peopleManage = false): Promise<Test
 export type SignedInAccount = { user: TestUser; client: SupabaseClient; session: Session };
 
 export async function signInOnce(user: TestUser): Promise<SignedInAccount> {
+  // An HR account's first session is the one its enrolment ended with; later ones pass the
+  // challenge, so every HR session the helpers hand out is aal2.
+  const enrolment = enrolmentSessions.get(user.userId);
+  if (enrolment) {
+    enrolmentSessions.delete(user.userId);
+    return enrolment;
+  }
   const client = publicClient();
   const { data, error } = await client.auth.signInWithPassword({
     email: user.email,
     password: user.password,
   });
   if (error || !data.session) throw new Error(`Could not sign in: ${error?.message}`);
-  return { user, client, session: data.session };
+  const factor = enrolledFactors.get(user.userId);
+  const session = factor ? await challengeToAal2(client, factor) : data.session;
+  return { user, client, session };
 }
 
 /** A browser presenting the account's one session to the application. */
@@ -412,7 +473,17 @@ export async function signIn(browser: Browser, user: TestUser, next?: string) {
   });
 }
 
+/**
+ * A browser with a session for the account. An HR account with a second factor gets its aal2
+ * session from signInOnce, as the challenge page will give it; every other account signs in
+ * through the login form. Tests of the form itself call signIn.
+ */
 export async function signedInBrowser(user: TestUser): Promise<Browser> {
+  if (enrolledFactors.has(user.userId)) {
+    const browser = sessionBrowserFor(await signInOnce(user));
+    expect(browser.hasSession()).toBe(true);
+    return browser;
+  }
   const browser = new Browser();
   const response = await signIn(browser, user);
   expect(response.status).toBe(303);

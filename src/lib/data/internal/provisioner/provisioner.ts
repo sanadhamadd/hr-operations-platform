@@ -111,6 +111,17 @@ export type Provisioner = {
       | { stage: "requested"; requestId: string; factorIds: string[] }
       | { stage: "completed"; requestId: string; factorsRemoved: number },
   ): Promise<void>;
+  /**
+   * Sets the authenticators the app trusts for an hr account, in one audited transaction: the
+   * entry becomes exactly these factor ids, with resetAt set when given and cleared when left
+   * out, and its version moves on every write. The ids must be Supabase factor ids the caller has
+   * seen verified; this records trust, it does not check the factors.
+   */
+  trustFactors(
+    userId: string,
+    factorIds: readonly string[],
+    options?: { resetAt?: Date },
+  ): Promise<{ version: number }>;
 };
 
 /** Pause points for concurrency tests, as in the people service. Production never passes them. */
@@ -130,6 +141,8 @@ type Dependencies = {
   transactionTimeLimitMs?: number;
 };
 
+/** As the registry's validator allows: a new authenticator beside the old one, never more. */
+const maxTrustedFactors = 2;
 const employeeNumberPattern = /^[A-Z0-9-]{3,20}$/;
 const workEmailPattern = /^[a-z0-9._+-]+@example\.com$/;
 
@@ -702,6 +715,58 @@ function buildProvisioner(
             { operator, operatorDeclared: true, ...details },
           ),
         );
+      });
+    },
+
+    async trustFactors(userInput, factorInput, options = {}) {
+      const userId = accountId(userInput);
+      const factorIds =
+        Array.isArray(factorInput) &&
+        factorInput.length <= maxTrustedFactors &&
+        factorInput.every((id) => typeof id === "string" && userIdPattern.test(id)) &&
+        new Set(factorInput).size === factorInput.length
+          ? [...factorInput]
+          : fail("invalid_input", `factorIds must be at most ${maxTrustedFactors} distinct ids.`);
+      const { resetAt } = options;
+      if (resetAt !== undefined && !(resetAt instanceof Date && !Number.isNaN(resetAt.getTime()))) {
+        fail("invalid_input", "resetAt must be a date.");
+      }
+      const requestId = randomUUID();
+      return transact("migrated", async (tx) => {
+        const membership = await tx.memberships.findOne({ _id: userId });
+        if (membership?.role !== "hr") {
+          fail("not_authorized", "Only an hr account's authenticators are trusted.");
+        }
+        const now = new Date();
+        const entry = await tx.factorTrust.findOne({ _id: userId });
+        const fields = { trustedFactorIds: factorIds, ...(resetAt ? { resetAt } : {}) };
+        let version = 1;
+        if (!entry) {
+          await tx.factorTrust.insertOne({ _id: userId, ...fields, updatedAt: now, version });
+        } else {
+          const before = Number(entry.version);
+          const updated = await tx.factorTrust.updateOne(
+            { _id: userId, version: before },
+            {
+              $set: { ...fields, updatedAt: now },
+              ...(resetAt ? {} : { $unset: { resetAt: "" } }),
+              $inc: { version: 1 },
+            },
+          );
+          if (updated.matchedCount === 0)
+            fail("conflict", "The trust changed meanwhile; try again.");
+          version = before + 1;
+        }
+        await tx.auditEvents.insertOne(
+          cliEvent(
+            requestId,
+            "membership.factor_trust",
+            { type: "membership", id: userId },
+            entry ? { version: Number(entry.version) } : null,
+            { version, trustedFactorIds: factorIds, ...(resetAt ? { resetAt } : {}) },
+          ),
+        );
+        return { version };
       });
     },
 

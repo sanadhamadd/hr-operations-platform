@@ -8,11 +8,14 @@ import { getPerson } from "@/lib/data/access/people";
 import { getDatabase } from "@/lib/data/internal/client";
 import { AccessDenied, resolveCapabilities } from "@/lib/data/internal/policy";
 
+import { aalOf } from "./factor-trust";
 import {
   admin,
   Browser,
+  createTestUser,
   deleteTestUsers,
   expectNoCredentialLeaks,
+  factorIdsOf,
   seedAccount,
   seedHrAccount,
   sessionBrowserFor,
@@ -60,10 +63,27 @@ async function storedMembership({ user }: SignedInAccount): Promise<AppMembershi
 /**
  * The account's capabilities as the session resolves them: the application's reader over the
  * hr-app connection, from a verified session for the account. The one place these tests build a
- * session, so what HR access will need besides (a second factor) is added here only.
+ * session: an account with second factors gets an aal2 session that lists them, as Supabase
+ * issues after the challenge (T10a1b).
  */
-function capabilitiesOf(account: Pick<SignedInAccount, "user">) {
-  return resolveCapabilities(createVerifiedSessionForTests({ authUserId: account.user.userId }));
+function capabilitiesOf(
+  account: Pick<SignedInAccount, "user">,
+  factorIds: readonly string[] = factorIdsOf(account.user.userId),
+) {
+  const now = Math.floor(Date.now() / 1000);
+  const secondFactor = factorIds.length
+    ? {
+        aal: "aal2" as const,
+        verifiedFactors: factorIds.map((id) => ({ id, type: "totp" })),
+        amr: [
+          { method: "totp", timestamp: now },
+          { method: "password", timestamp: now },
+        ],
+      }
+    : {};
+  return resolveCapabilities(
+    createVerifiedSessionForTests({ authUserId: account.user.userId, ...secondFactor }),
+  );
 }
 
 /** What a membership decides: no access, disabled, or access with a role. */
@@ -211,7 +231,9 @@ async function personVersion(user: TestUser): Promise<number> {
   const root = await stores.provisioner.findPerson({ employeeNumber: inject("fixtureManager") });
   const person = await stores.provisioner.findPerson({ workEmail: user.email });
   if (!root?.authUserId || !person) throw new Error("personVersion needs a seeded person.");
-  const hr = await capabilitiesOf({ user: { userId: root.authUserId, email: "", password: "" } });
+  const hr = await capabilitiesOf({ user: { userId: root.authUserId, email: "", password: "" } }, [
+    inject("fixtureHrFactorId"),
+  ]);
   const view = await getPerson(hr, person.personId);
   if (typeof view?.version !== "number") throw new Error("The person's version could not be read.");
   return view.version;
@@ -286,6 +308,48 @@ describe("account states over HTTP", () => {
     // The Auth server rejects a banned user's session, so the old cookies count as signed out.
     expect((await browser.get("/chat")).location).toBe("/login");
     expect((await browser.get("/api/session")).status).toBe(401);
+  });
+});
+
+/*
+ * Every HR account the suite makes holds one verified TOTP factor that the registry trusts, and
+ * its sessions are aal2 (T10a1b). Nothing enforces this yet; these checks keep the fixtures ready
+ * for the rule. The registry is read through the application's own reader: the capabilities'
+ * secondFactor is "ok" only for an aal2 session whose factors are all trusted TOTP factors.
+ */
+describe("the second factor of HR fixtures", () => {
+  async function expectOneVerifiedTotp(userId: string, factorId: string) {
+    const { data, error } = await admin.auth.admin.mfa.listFactors({ userId });
+    expect(error).toBeNull();
+    expect(
+      data?.factors.map(({ id, factor_type, status }) => ({ id, factor_type, status })),
+    ).toEqual([{ id: factorId, factor_type: "totp", status: "verified" }]);
+  }
+
+  it.each([
+    ["the command line", () => createTestUser("hr", "factor-cli")],
+    ["the direct seed", () => seedHrAccount("factor-seeded")],
+  ])("gives an HR account from %s a trusted factor and aal2 sessions", async (_source, make) => {
+    const user = await make();
+    const [factorId] = factorIdsOf(user.userId);
+    await expectOneVerifiedTotp(user.userId, factorId);
+
+    // The enrolment's session, then a fresh sign-in that passes the challenge.
+    for (let session = 0; session < 2; session += 1) {
+      const account = await signInOnce(user);
+      expect(aalOf(account.session)).toBe("aal2");
+    }
+    expect((await capabilitiesOf({ user })).secondFactor).toBe("ok");
+    // The same account without its factor in the session is not "ok": the check has teeth.
+    expect((await capabilitiesOf({ user }, [])).secondFactor).not.toBe("ok");
+  });
+
+  it("gives the root HR a trusted factor", async () => {
+    const root = await stores.provisioner.findPerson({ employeeNumber: inject("fixtureManager") });
+    const factorId = inject("fixtureHrFactorId");
+    await expectOneVerifiedTotp(root!.authUserId!, factorId);
+    const user = { userId: root!.authUserId!, email: "", password: "" };
+    expect((await capabilitiesOf({ user }, [factorId])).secondFactor).toBe("ok");
   });
 });
 
