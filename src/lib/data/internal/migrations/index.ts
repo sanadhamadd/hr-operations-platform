@@ -3,6 +3,7 @@ import { peopleAndOrganisationMigration } from "./0002-people-and-organisation";
 import { membershipsAuditAndGuardsMigration } from "./0003-memberships-audit-and-guards";
 import { permissionsCollectionMigration } from "./0004-permissions";
 import { factorTrustMigration } from "./0005-factor-trust";
+import { pagingIndexesMigration } from "./0006-paging-indexes";
 import type { Migration } from "./types";
 
 export {
@@ -22,6 +23,7 @@ export const migrations: readonly Migration[] = [
   membershipsAuditAndGuardsMigration,
   permissionsCollectionMigration,
   factorTrustMigration,
+  pagingIndexesMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

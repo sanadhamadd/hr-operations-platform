@@ -45,6 +45,8 @@ const directory = ["departmentId", "id", "jobTitle", "locationId", "managerId", 
 const related = [...directory, "employmentStatus", "startDate", "workEmail"].sort();
 const full = [...related, "version"].sort();
 const fullLeaver = [...full, "leftOn"].sort();
+const listing = [...directory, "employmentStatus"].sort();
+const listingLeaver = [...listing, "leftOn"].sort();
 const history = ["action", "actor", "after", "at", "before", "id", "requestId", "target"];
 
 const forged: Outcome = { deny: "TypeError" };
@@ -58,6 +60,7 @@ const everyone = (outcome: Outcome) =>
     viewerKinds.map((kind) => [kind, kind === "forged" ? forged : outcome]),
   ) as Record<ViewerKind, Outcome>;
 
+type Page = { people: { id: string }[] };
 const ids = (result: unknown) => (result as { id: string }[]).map((item) => item.id);
 
 export const matrix: Entry[] = [
@@ -111,13 +114,30 @@ export const matrix: Entry[] = [
     module: "people",
     fn: "listDirectory",
     case: "current people",
-    call: (fn, caps) => fn(caps as never, { limit: 200 } as never),
-    expect: everyone(
-      allow(directory, (result, world) => {
-        const listed = ids(result);
-        return listed.includes(world.employeeId) && !listed.includes(world.leaverId);
-      }),
-    ),
+    call: async (fn, caps) => ((await fn(caps as never, { limit: 200 } as never)) as Page).people,
+    expect: (() => {
+      const current = (keys: readonly string[]) =>
+        allow(keys, (result, world) => {
+          const listed = ids(result);
+          return listed.includes(world.employeeId) && !listed.includes(world.leaverId);
+        });
+      return { ...everyone(current(directory)), hr: current(listing), peopleHr: current(listing) };
+    })(),
+  },
+  {
+    module: "people",
+    fn: "listDirectory",
+    case: "everyone, leavers included (the leaver's entry)",
+    call: async (fn, caps, world) =>
+      ((await fn(caps as never, { limit: 200, include: "all" } as never)) as Page).people.filter(
+        (person) => person.id === world.leaverId,
+      ),
+    expect: {
+      ...everyone(refused),
+      forged,
+      hr: allow(listingLeaver),
+      peopleHr: allow(listingLeaver),
+    },
   },
   {
     module: "people",
@@ -142,7 +162,12 @@ export const matrix: Entry[] = [
     module: "audit",
     fn: "listHistory",
     case: "the employee's history",
-    call: (fn, caps, world) => fn(caps as never, { type: "person", id: world.employeeId } as never),
+    call: async (fn, caps, world) =>
+      (
+        (await fn(caps as never, [{ type: "person", id: world.employeeId }] as never)) as {
+          events: unknown[];
+        }
+      ).events,
     expect: {
       forged,
       employee: refused,
@@ -150,6 +175,27 @@ export const matrix: Entry[] = [
       teamManager: refused,
       otherManager: refused,
       lonelyManager: refused,
+      hr: allow(history),
+      peopleHr: allow(history),
+    },
+  },
+  {
+    module: "audit",
+    fn: "listHistory",
+    case: "the employee's person and membership history together",
+    call: async (fn, caps, world) =>
+      (
+        (await fn(
+          caps as never,
+          [
+            { type: "person", id: world.employeeId },
+            { type: "membership", id: world.employeeAuthUserId },
+          ] as never,
+        )) as { events: unknown[] }
+      ).events,
+    expect: {
+      ...everyone(refused),
+      forged,
       hr: allow(history),
       peopleHr: allow(history),
     },

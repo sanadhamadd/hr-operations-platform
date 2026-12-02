@@ -64,7 +64,7 @@ describe("the migration", () => {
   it("creates the three collections with strict validators and named indexes", async () => {
     const expected: Record<string, string[]> = {
       [collections.memberships]: ["_id_", "personId_unique", "role_status"],
-      [collections.auditEvents]: ["_id_", "actor_at", "at", "target_at"],
+      [collections.auditEvents]: ["_id_", "actor_at", "at", "target_at_id"],
       [collections.orgGuards]: ["_id_"],
     };
     for (const [name, indexNames] of Object.entries(expected)) {

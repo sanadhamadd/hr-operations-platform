@@ -125,24 +125,50 @@ describe("getPerson", () => {
 
 describe("listDirectory", () => {
   it.each(Object.keys(v) as (keyof typeof v)[])(
-    "gives %s current people with directory fields only",
+    "gives %s current people, with the listing fields for HR and directory fields otherwise",
     async (viewer) => {
-      const people = await listDirectory(v[viewer], { limit: 200 });
+      const { people, next } = await listDirectory(v[viewer], { limit: 200 });
       const ids = people.map((person) => person.id);
 
+      expect(next).toBeNull();
       expect(people.length).toBeGreaterThan(5);
-      for (const person of people) expect(keys(person)).toEqual(directory);
+      const expected = v[viewer].isHr ? [...directory, "employmentStatus"].sort() : directory;
+      for (const person of people) expect(keys(person)).toEqual(expected);
       expect(ids).toContain(String(p.onLeave._id));
       expect(ids).not.toContain(String(p.leaver._id));
       expect(ids).not.toContain(String(p.anonymised._id));
     },
   );
 
+  it("gives HR leavers and anonymised records under include all, the anonymised ones last", async () => {
+    const { people } = await listDirectory(v.hr, { limit: 200, include: "all" });
+    const leaver = people.find((person) => person.id === String(p.leaver._id));
+    expect(keys(leaver ?? null)).toEqual([...directory, "employmentStatus", "leftOn"].sort());
+    expect(people.at(-1)?.id).toBe(String(p.anonymised._id));
+    expect(keys(people.at(-1) ?? null)).toEqual(
+      [...directory, "anonymisedAt", "employmentStatus", "leftOn"]
+        .filter((key) => key !== "name")
+        .sort(),
+    );
+  });
+
+  it.each(["employee", "manager", "lonelyManager"] as const)(
+    "refuses include all to %s",
+    async (viewer) => {
+      await expect(listDirectory(v[viewer], { include: "all" })).rejects.toBeInstanceOf(
+        ReadRefused,
+      );
+    },
+  );
+
   it("respects the limit and the department filter", async () => {
-    expect(await listDirectory(v.employee, { limit: 2 })).toHaveLength(2);
-    expect(await listDirectory(v.employee, { departmentId: String(org.newId()) })).toEqual([]);
+    expect((await listDirectory(v.employee, { limit: 2 })).people).toHaveLength(2);
+    expect(await listDirectory(v.employee, { departmentId: String(org.newId()) })).toEqual({
+      people: [],
+      next: null,
+    });
     expect(
-      (await listDirectory(v.employee, { departmentId: String(org.departmentId) })).length,
+      (await listDirectory(v.employee, { departmentId: String(org.departmentId) })).people.length,
     ).toBeGreaterThan(0);
   });
 
@@ -186,6 +212,10 @@ describe("without resolved capabilities", () => {
     const forged = Object.freeze({ ...v.peopleHr }) as Capabilities;
     await expect(getPerson(forged, String(p.employee._id))).rejects.toThrow(/capabilities/);
     await expect(listDirectory(forged)).rejects.toThrow(/capabilities/);
+    // Before anything else is looked at: a malformed link is not even read.
+    await expect(listDirectory(forged, { after: "%%%", include: "all" })).rejects.toThrow(
+      /capabilities/,
+    );
     await expect(listMyTeam(forged)).rejects.toThrow(/capabilities/);
   });
 });

@@ -67,33 +67,35 @@ describe("listHistory", () => {
   it.each(["hr", "peopleHr"] as const)(
     "gives %s a person's history, newest first, with string ids",
     async (viewer) => {
-      const history = await listHistory(viewers[viewer], {
-        type: "person",
-        id: String(subject.person._id),
-      });
+      const { events: history, next } = await listHistory(viewers[viewer], [
+        { type: "person", id: String(subject.person._id) },
+      ]);
 
       expect(history.map((entry) => entry.after.version)).toEqual([3, 2]);
       expect(history[1]?.after.departmentId).toBe(String(org.departmentId));
       expect(history[0]?.target).toEqual({ type: "person", id: String(subject.person._id) });
       expect(typeof history[0]?.id).toBe("string");
+      expect(next).toBeNull();
     },
   );
 
   it("gives HR a membership's history", async () => {
-    const history = await listHistory(viewers.hr, { type: "membership", id: subject.authUserId });
+    const { events: history } = await listHistory(viewers.hr, [
+      { type: "membership", id: subject.authUserId },
+    ]);
     expect(history).toHaveLength(1);
     expect(history[0]?.after).toEqual({ role: "manager" });
   });
 
   it.each(["employee", "manager"] as const)("is refused to %s", async (viewer) => {
     await expect(
-      listHistory(viewers[viewer], { type: "person", id: String(subject.person._id) }),
+      listHistory(viewers[viewer], [{ type: "person", id: String(subject.person._id) }]),
     ).rejects.toBeInstanceOf(ReadRefused);
   });
 
   it.each([0, 201])("refuses a limit of %s", async (limit) => {
     await expect(
-      listHistory(viewers.hr, { type: "person", id: String(subject.person._id) }, { limit }),
+      listHistory(viewers.hr, [{ type: "person", id: String(subject.person._id) }], { limit }),
     ).rejects.toBeInstanceOf(ReadRefused);
   });
 
@@ -102,21 +104,28 @@ describe("listHistory", () => {
     { type: "membership", id: { $ne: null } },
     { type: "policy", id: String(subject?.person?._id ?? "") },
   ])("finds nothing for %o", async (target) => {
-    expect(await listHistory(viewers.hr, target as never)).toEqual([]);
+    expect(await listHistory(viewers.hr, [target] as never)).toEqual({ events: [], next: null });
   });
 
   it("never sends an object that only looks like an id to the query (Hunter T5a2 L1)", async () => {
     const lookalike = { $ne: null, toString: () => subject.authUserId };
-    expect(await listHistory(viewers.hr, { type: "membership", id: lookalike } as never)).toEqual(
-      [],
+    expect(await listHistory(viewers.hr, [{ type: "membership", id: lookalike }] as never)).toEqual(
+      { events: [], next: null },
     );
+  });
+
+  it.each([[[]], [[1, 2, 3]], ["not a list"]])("refuses a target list of %o", async (targets) => {
+    await expect(listHistory(viewers.hr, targets as never)).rejects.toBeInstanceOf(ReadRefused);
   });
 
   it("refuses forged capabilities", async () => {
     const forged = Object.freeze({ ...viewers.hr }) as Capabilities;
     await expect(
-      listHistory(forged, { type: "person", id: String(subject.person._id) }),
+      listHistory(forged, [{ type: "person", id: String(subject.person._id) }]),
     ).rejects.toThrow(/capabilities/);
+    await expect(listHistory(forged, [] as never, { before: "%%%" })).rejects.toThrow(
+      /capabilities/,
+    );
   });
 });
 

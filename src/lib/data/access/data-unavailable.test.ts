@@ -39,7 +39,7 @@ const reads: [string, () => Promise<unknown>][] = [
   ["listMyTeam", () => listMyTeam(hr)],
   ["listDepartments", () => listDepartments(hr)],
   ["listLocations", () => listLocations(hr)],
-  ["listHistory", () => listHistory(hr, { type: "person", id: personId })],
+  ["listHistory", () => listHistory(hr, [{ type: "person", id: personId }])],
 ];
 
 afterEach(() => {
