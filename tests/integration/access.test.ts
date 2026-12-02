@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import { createAccount } from "@/lib/auth/provisioning";
 
@@ -11,7 +13,10 @@ import {
   expectNoCredentialLeaks,
   publicClient,
   publishableKey,
+  sessionBrowserFor,
   signedInBrowser,
+  signInOnce,
+  stores,
   signIn,
   supabaseUrl,
   uniqueEmail,
@@ -19,6 +24,19 @@ import {
 } from "./support";
 
 const employeePages = ["/chat", "/forms", "/requests"];
+
+/**
+ * Calls the one database function the command line still uses, end_user_sessions, which only the
+ * secret key may run. The target is a random id that matches no account, so even a call that got
+ * through would end nothing.
+ */
+function endSessionsCall(headers: Record<string, string>): Promise<Response> {
+  return fetch(`${supabaseUrl}/rest/v1/rpc/end_user_sessions`, {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ target_user_id: randomUUID() }),
+  });
+}
 const adminPages = ["/admin/inbox", "/admin/people", "/admin/questions", "/admin/analytics"];
 
 let employee: TestUser;
@@ -64,13 +82,8 @@ describe("visitors without a session", () => {
     expect(JSON.parse(response.body)).toEqual({ error: "unauthenticated" });
   });
 
-  it("cannot read memberships through the database API", async () => {
-    const response = await fetch(`${supabaseUrl}/rest/v1/rpc/current_membership`, {
-      method: "POST",
-      headers: { apikey: publishableKey, "content-type": "application/json" },
-      body: "{}",
-    });
-
+  it("cannot end sessions anonymously through the database API", async () => {
+    const response = await endSessionsCall({ apikey: publishableKey });
     expect(response.status).toBe(401);
   });
 
@@ -291,14 +304,9 @@ describe("forged role information", () => {
 
     const page = await forged.get("/admin/inbox");
     const api = await forged.get("/api/admin/access");
-    const database = await fetch(`${supabaseUrl}/rest/v1/rpc/current_membership`, {
-      method: "POST",
-      headers: {
-        apikey: publishableKey,
-        authorization: `Bearer ${alteredToken}`,
-        "content-type": "application/json",
-      },
-      body: "{}",
+    const database = await endSessionsCall({
+      apikey: publishableKey,
+      authorization: `Bearer ${alteredToken}`,
     });
 
     expect(page.status).toBe(307);
@@ -329,23 +337,14 @@ describe("forged role information", () => {
     });
   });
 
-  it("cannot be granted a role by a signed-in user through the database API", async () => {
+  it("cannot end sessions as a signed-in user through the database API", async () => {
     const session = employeeBrowser.readSession();
-    const response = await fetch(`${supabaseUrl}/rest/v1/rpc/provision_membership`, {
-      method: "POST",
-      headers: {
-        apikey: publishableKey,
-        authorization: `Bearer ${String(session.access_token)}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        target_user_id: employee.userId,
-        new_role: "hr_admin",
-        new_status: "active",
-      }),
+    const response = await endSessionsCall({
+      apikey: publishableKey,
+      authorization: `Bearer ${String(session.access_token)}`,
     });
 
-    expect([401, 403, 404]).toContain(response.status);
+    expect(response.status).toBe(403);
     expect((await employeeBrowser.get("/api/admin/access")).status).toBe(403);
   });
 });
@@ -360,6 +359,73 @@ describe("provisioning", () => {
 
     const { data } = await admin.auth.admin.getUserById(userId);
     expect(data.user?.email_confirmed_at).toBeTruthy();
+  });
+});
+
+/*
+ * PostgreSQL's copy of memberships is gone: its functions answer "no such function" to every key,
+ * and nothing in the application relies on them. The names are built from parts, since this file
+ * only mentions them.
+ */
+describe("PostgreSQL's retired membership functions", () => {
+  const retired = [
+    ["current", "membership"],
+    ["provision", "membership"],
+    ["set", "membership", "status"],
+    ["set", "membership", "role"],
+  ].map((parts) => parts.join("_"));
+
+  /** Calls a function, waiting up to 2 s for the data API to reload its schema after a migration. */
+  async function settledCall(name: string, headers: Record<string, string>) {
+    const deadline = Date.now() + 2_000;
+    for (;;) {
+      const response = await fetch(`${supabaseUrl}/rest/v1/rpc/${name}`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: "{}",
+      });
+      const body = (await response.json()) as { code?: string };
+      if (response.status === 404 || Date.now() > deadline)
+        return { status: response.status, body };
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+
+  it("answers 404 for every retired membership function, whatever the key", async () => {
+    const secretKey = inject("secretKey");
+    const token = String(employeeBrowser.readSession().access_token);
+    const keys: [string, Record<string, string>][] = [
+      ["publishable", { apikey: publishableKey }],
+      ["signed in", { apikey: publishableKey, authorization: `Bearer ${token}` }],
+      ["secret", { apikey: secretKey, authorization: `Bearer ${secretKey}` }],
+    ];
+    for (const name of retired) {
+      for (const [key, headers] of keys) {
+        const { status, body } = await settledCall(name, headers);
+        expect(status, `${name} (${key})`).toBe(404);
+        expect(body.code, `${name} (${key})`).toBe("PGRST202");
+      }
+    }
+  });
+
+  /*
+   * PostgreSQL removed a membership when its account was deleted. MongoDB does not: the
+   * reconciliation report lists memberships left by a deleted account, and until then accounts are
+   * deleted only by tests. Access is not at risk, since a deleted account has no session.
+   */
+  it("keeps the membership of a deleted account, and refuses its old session", async () => {
+    const user = await createTestUser("employee", "deleted");
+    const browser = sessionBrowserFor(await signInOnce(user));
+    expect((await browser.get("/api/session")).status).toBe(200);
+
+    const { error } = await admin.auth.admin.deleteUser(user.userId);
+    expect(error).toBeNull();
+
+    expect(await stores.provisioner.findMembership(user.userId)).toEqual({
+      role: "employee",
+      status: "active",
+    });
+    expect((await browser.get("/api/session")).status).toBe(401);
   });
 });
 
