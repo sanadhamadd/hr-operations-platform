@@ -145,7 +145,7 @@ const eslintConfig = defineConfig([
     // The membership contract suite compares PostgreSQL with what the application itself reads from
     // MongoDB, so it alone among the integration tests uses that reader: the policy and client
     // modules, nothing else internal (Hunter T6b1 M2). import-boundary.test.ts holds the same rule.
-    files: ["tests/integration/membership-contract.test.ts"],
+    files: ["tests/integration/account-states.test.ts"],
     rules: {
       "no-restricted-imports": dataRestriction(
         ["(^|/)lib/data(/(?!access(/|$)|internal/(policy|client)(\\.ts)?$)|$)"],
