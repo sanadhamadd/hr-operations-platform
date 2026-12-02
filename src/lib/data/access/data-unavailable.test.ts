@@ -21,7 +21,8 @@ vi.mock("../internal/policy", async (importOriginal) => ({
 const { DataUnavailable } = await import("../internal/policy");
 const { listHistory } = await import("./audit");
 const { listDepartments, listLocations } = await import("./org");
-const { getPerson, listDirectory, listMyTeam } = await import("./people");
+const { getPerson, getPersonAccount, listDirectory, listMyTeam, listReports } =
+  await import("./people");
 const { readTimeLimitMs } = await import("./read-limits");
 
 const personId = "64b7f0c2a1b2c3d4e5f60718";
@@ -37,6 +38,8 @@ const reads: [string, () => Promise<unknown>][] = [
   ["getPerson", () => getPerson(hr, personId)],
   ["listDirectory", () => listDirectory(hr)],
   ["listMyTeam", () => listMyTeam(hr)],
+  ["listReports", () => listReports(hr, personId)],
+  ["getPersonAccount", () => getPersonAccount(hr, personId)],
   ["listDepartments", () => listDepartments(hr)],
   ["listLocations", () => listLocations(hr)],
   ["listHistory", () => listHistory(hr, [{ type: "person", id: personId }])],

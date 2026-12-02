@@ -19,6 +19,10 @@ export type ViewerKind = (typeof viewerKinds)[number];
 /** The records the calls refer to, created by the runner. */
 export type World = {
   employeeId: string;
+  teamManagerId: string;
+  lonelyManagerId: string;
+  /** A well-formed person id with no record behind it. */
+  missingPersonId: string;
   leaverId: string;
   employeeAuthUserId: string;
 };
@@ -156,6 +160,58 @@ export const matrix: Entry[] = [
       lonelyManager: hidden,
       hr: allow(full),
       peopleHr: hidden,
+    },
+  },
+  {
+    module: "people",
+    fn: "listReports",
+    case: "the team manager's team",
+    call: async (fn, caps, world) =>
+      ((await fn(caps as never, world.teamManagerId as never)) as Page).people,
+    expect: (() => {
+      const team = (keys: readonly string[]) =>
+        allow(keys, (result, world) => {
+          const listed = ids(result);
+          return listed.includes(world.employeeId) && !listed.includes(world.leaverId);
+        });
+      return {
+        ...everyone(refused),
+        forged,
+        teamManager: team(related),
+        hr: team(full),
+        peopleHr: team(full),
+      };
+    })(),
+  },
+  {
+    module: "people",
+    fn: "listReports",
+    case: "a manager without reports",
+    call: async (fn, caps, world) =>
+      ((await fn(caps as never, world.lonelyManagerId as never)) as Page).people,
+    expect: { ...everyone(refused), forged, lonelyManager: hidden, hr: hidden, peopleHr: hidden },
+  },
+  {
+    module: "people",
+    fn: "listReports",
+    case: "a person who does not exist (refused exactly as one who does)",
+    call: async (fn, caps, world) =>
+      ((await fn(caps as never, world.missingPersonId as never)) as Page).people,
+    expect: { ...everyone(refused), forged, hr: hidden, peopleHr: hidden },
+  },
+  {
+    module: "people",
+    fn: "getPersonAccount",
+    case: "the employee's account",
+    call: (fn, caps, world) => fn(caps as never, world.employeeId as never),
+    expect: {
+      ...everyone(refused),
+      forged,
+      hr: allow(
+        ["accountId"],
+        (result, world) => (result as { accountId: string }).accountId === world.employeeAuthUserId,
+      ),
+      peopleHr: allow(["accountId"]),
     },
   },
   {
