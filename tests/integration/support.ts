@@ -333,47 +333,38 @@ export async function deleteTestUsers(): Promise<void> {
   }
 }
 
-/** A membership as one store holds it, in that store's own role names; null for none. */
-export type StoredMembership = { role: string; status: "active" | "disabled" } | null;
+/** A membership as MongoDB holds it; null for none. */
+export type AppMembership = { role: string; status: "active" | "disabled" } | null;
 
 export type SeedOptions = {
   label: string;
-  /** PostgreSQL's membership, in its role names (employee, hr_admin). */
-  postgres: StoredMembership;
-  /** MongoDB's membership; peopleManage adds the people.manage grant. */
-  mongo: (StoredMembership & { peopleManage?: boolean }) | null;
+  /** The MongoDB membership; peopleManage adds the people.manage grant. Null for none. */
+  membership: (NonNullable<AppMembership> & { peopleManage?: boolean }) | null;
 };
 
 /**
- * An account written to PostgreSQL and MongoDB directly, each in its own terms, for the membership
- * contract suite. It does not go through the command line's store order on purpose: the suite
- * must be able to seed any combination, including ones the command line never writes. Disabled
- * memberships are not banned in Supabase, so the membership decision is what gets tested.
+ * An account with exactly the given MongoDB membership, written through the provisioner directly
+ * rather than the command line, so a test can seed any state, including ones the command line
+ * never leaves an account in (an active hr member without a grant, a disabled hr member).
+ * Disabled memberships are not banned in Supabase, so the membership decision is what gets
+ * tested. Grants are revoked by deleteTestUsers like every other fixture's.
  */
-export async function seedBoth({ label, postgres, mongo }: SeedOptions): Promise<TestUser> {
+export async function seedAccount({ label, membership }: SeedOptions): Promise<TestUser> {
   const email = uniqueEmail(label);
   const { userId, password } = await createAccount(admin, email);
   createdUserIds.push(userId);
   testPasswords.push(password);
 
-  if (postgres) {
-    const { error } = await admin.rpc("provision_membership", {
-      target_user_id: userId,
-      new_role: postgres.role,
-      new_status: postgres.status,
-    });
-    if (error) throw new Error(`Could not seed PostgreSQL: ${error.message}`);
-  }
-  if (mongo) {
+  if (membership) {
     await placePerson(email, label);
     const person = await stores.provisioner.findPerson({ workEmail: email });
     if (!person) throw new Error("The seeded person was not found.");
     await stores.provisioner.setMembership(userId, {
       personId: person.personId,
-      role: mongo.role as MembershipRole,
-      status: mongo.status,
+      role: membership.role as MembershipRole,
+      status: membership.status,
     });
-    if (mongo.peopleManage) {
+    if (membership.peopleManage) {
       await stores.provisioner.grant(userId);
       grantedEmails.push(email);
     }
@@ -381,22 +372,18 @@ export async function seedBoth({ label, postgres, mongo }: SeedOptions): Promise
   return { userId, email, password };
 }
 
-/** PostgreSQL's role names in the application's terms; used by the contract suite alone. */
-export const fromPostgres: Record<string, string> = { hr_admin: "hr", employee: "employee" };
-
-/** A membership in the application's terms, whichever store it came from. */
-export type AppMembership = { role: string; status: "active" | "disabled" } | null;
-
-export function postgresInAppTerms(postgres: StoredMembership): AppMembership {
-  return postgres
-    ? { role: fromPostgres[postgres.role] ?? postgres.role, status: postgres.status }
-    : null;
+/**
+ * An active hr member, with or without people.manage: the one place tests make HR accounts in
+ * MongoDB directly, so the two-factor fixtures that HR access will need are added here only.
+ */
+export function seedHrAccount(label: string, peopleManage = false): Promise<TestUser> {
+  return seedAccount({ label, membership: { role: "hr", status: "active", peopleManage } });
 }
 
 /**
- * A contract account with one sign-in, made outside the application with the publishable key and
- * reused for every read and request (Hunter T6b1 L3), so the suite stays well under the Auth
- * server's sign-in limit. Refused accounts get a real session this way too.
+ * An account with one sign-in, made outside the application with the publishable key and reused
+ * for every read and request (Hunter T6b1 L3), so a suite stays well under the Auth server's
+ * sign-in limit. Refused accounts get a real session this way too.
  */
 export type SignedInAccount = { user: TestUser; client: SupabaseClient; session: Session };
 
@@ -408,67 +395,6 @@ export async function signInOnce(user: TestUser): Promise<SignedInAccount> {
   });
   if (error || !data.session) throw new Error(`Could not sign in: ${error?.message}`);
   return { user, client, session: data.session };
-}
-
-/** The account's PostgreSQL membership, read as the account itself, as the session reads it today. */
-export async function postgresMembership({ client }: SignedInAccount): Promise<StoredMembership> {
-  const { data, error } = await client.rpc("current_membership");
-  if (error) throw new Error(`Could not read the membership: ${error.message}`);
-  const rows = data as { role: string; status: "active" | "disabled" }[];
-  return rows.length === 1 ? { role: rows[0].role, status: rows[0].status } : null;
-}
-
-/** How much access a membership gives: none, the employee portal, or the HR console as well. */
-function reach(membership: AppMembership): number {
-  if (!membership || membership.status !== "active") return 0;
-  return membership.role === "hr" ? 2 : 1;
-}
-
-export type Disagreement = {
-  email: string;
-  /** Which store gives more access; "neither" when they differ without either reaching further. */
-  wider: "postgres" | "mongo" | "neither";
-};
-export type ContractReport = { agree: string[]; disagree: Disagreement[]; mongoOnly: string[] };
-
-/**
- * Whether the two stores agree for the given accounts: the rollback check of the cutover's
- * decision 2. A revert to PostgreSQL is safe only while disagree and mongoOnly are both empty.
- * mongoOnly holds only what PostgreSQL cannot express and gives no different access: a MongoDB
- * manager whose PostgreSQL record is employee with the same status (Hunter T6b1 M3). Every other
- * difference is a disagreement, labelled with the store that reaches further. `readMongo` returns
- * MongoDB's membership in the application's terms.
- */
-export async function contractHolds(
-  accounts: SignedInAccount[],
-  readMongo: (account: SignedInAccount) => Promise<AppMembership>,
-): Promise<ContractReport> {
-  const report: ContractReport = { agree: [], disagree: [], mongoOnly: [] };
-  for (const account of accounts) {
-    const postgres = postgresInAppTerms(await postgresMembership(account));
-    const mongo = await readMongo(account);
-    const { email } = account.user;
-    if (
-      (!postgres && !mongo) ||
-      (postgres && mongo && postgres.role === mongo.role && postgres.status === mongo.status)
-    ) {
-      report.agree.push(email);
-    } else if (
-      postgres &&
-      mongo?.role === "manager" &&
-      postgres.role === "employee" &&
-      postgres.status === mongo.status
-    ) {
-      report.mongoOnly.push(email);
-    } else {
-      const difference = reach(postgres) - reach(mongo);
-      report.disagree.push({
-        email,
-        wider: difference > 0 ? "postgres" : difference < 0 ? "mongo" : "neither",
-      });
-    }
-  }
-  return report;
 }
 
 /** A browser presenting the account's one session to the application. */

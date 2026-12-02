@@ -26,11 +26,16 @@
  * then `grant <email>`. Everyone else follows: ensure-person under an existing manager, create or
  * invite, and grant for HR members who manage people.
  *
- * MongoDB decides access; PostgreSQL keeps a copy of each membership until T7 retires it. The
- * store that decides is narrowed first and widened last: a disable or demotion changes MongoDB,
- * then PostgreSQL, then bans in Supabase; an invite, create, enable or promotion runs Supabase,
- * PostgreSQL, then MongoDB. A failure part way therefore leaves the account with no more access
- * than before, and rerunning the command finishes it.
+ * Memberships live in MongoDB only. Each command writes its stores in this order, so a failure part
+ * way leaves the account with no more access than before, and rerunning the command finishes it:
+ * - invite, create: the Supabase account, then the MongoDB membership;
+ * - role, grant, revoke: MongoDB only;
+ * - disable: MongoDB, then the Supabase ban, then every session ended;
+ * - enable: MongoDB is checked first, then the Supabase ban is lifted, then MongoDB re-activated;
+ * - reset-authenticator: MongoDB records the request, Supabase ends the sessions and removes the
+ *   factors, MongoDB records the outcome.
+ * PostgreSQL's old membership rows are no longer written or read; they are stale until the next
+ * database migration drops them.
  *
  * Only synthetic example.com addresses are accepted.
  */
@@ -46,9 +51,6 @@ import {
   ProvisioningError,
   type Provisioner,
 } from "../data/internal/provisioner/provisioner";
-
-/** The PostgreSQL membership roles, written alongside MongoDB until the session moves (T6b). */
-type ProvisionedRole = "employee" | "hr";
 
 // Long enough that a disabled account cannot sign in again until it is re-enabled.
 const disabledBanDuration = "876000h";
@@ -75,21 +77,6 @@ export function assertSyntheticEmail(email: string): string {
   return normalized;
 }
 
-async function setMembership(
-  admin: SupabaseClient,
-  userId: string,
-  role: ProvisionedRole,
-  status: "active" | "disabled",
-): Promise<void> {
-  const { error } = await admin.rpc("provision_membership", {
-    target_user_id: userId,
-    // PostgreSQL stores the HR role as "hr_admin" until its membership table is retired.
-    new_role: role === "hr" ? "hr_admin" : role,
-    new_status: status,
-  });
-  if (error) throw new Error(`Could not update the membership: ${error.message}`);
-}
-
 export async function findUserIdByEmail(admin: SupabaseClient, email: string): Promise<string> {
   const normalized = assertSyntheticEmail(email);
 
@@ -107,8 +94,7 @@ export async function findUserIdByEmail(admin: SupabaseClient, email: string): P
 
 /**
  * Creates a confirmed account with a generated password and no membership: the first step of
- * `create`, and on its own the fixture for an account without one. It writes no store but
- * Supabase, so it cannot leave PostgreSQL and MongoDB disagreeing.
+ * `create`, and on its own the fixture for an account without one. It writes Supabase only.
  */
 export async function createAccount(
   admin: SupabaseClient,
@@ -122,24 +108,6 @@ export async function createAccount(
   });
   if (error) throw new Error(`Could not create the user: ${error.message}`);
   return { userId: data.user.id, password };
-}
-
-/**
- * Changes a PostgreSQL membership's status and keeps its role, through a function only the secret
- * key may run (Review C on T6a4). Returns how many memberships changed: 0 when PostgreSQL has none
- * for the account, which every caller treats as a failure.
- */
-async function setPostgresStatus(
-  admin: SupabaseClient,
-  userId: string,
-  status: "active" | "disabled",
-): Promise<number> {
-  const { data, error } = await admin.rpc("set_membership_status", {
-    target_user_id: userId,
-    new_status: status,
-  });
-  if (error) throw new Error(`Could not update the membership: ${error.message}`);
-  return Number(data);
 }
 
 export { ProvisioningError };
@@ -159,9 +127,6 @@ export function assertMembershipRole(role: string): MembershipRole {
   }
   return role as MembershipRole;
 }
-
-/** PostgreSQL knows employee and hr only; a manager is an employee there. */
-const postgresRole = (role: MembershipRole): ProvisionedRole => (role === "hr" ? "hr" : "employee");
 
 /** The account id for an email, or null when no account has it. */
 async function accountFor(admin: SupabaseClient, email: string): Promise<string | null> {
@@ -220,11 +185,10 @@ export async function ensurePersonCommand({ provisioner }: Stores, input: Person
 }
 
 /**
- * Creates (or invites) the account for a person, then its membership in PostgreSQL, then in
- * MongoDB, the store that decides access, last: a create is a widening. A named refusal from
- * MongoDB puts PostgreSQL back; an unknown outcome leaves it ahead, with a rerun instruction. A
- * rerun finds the account by email instead of creating a second one, and the membership steps are
- * idempotent.
+ * Creates (or invites) the account for a person, then its MongoDB membership. A named refusal
+ * from MongoDB wrote nothing; an unknown outcome is reported with a rerun instruction, never as
+ * success. A rerun finds the account by email instead of creating a second one, and the membership
+ * step is idempotent.
  */
 export async function provisionAccount(
   { admin, provisioner }: Stores,
@@ -255,8 +219,6 @@ export async function provisionAccount(
       ({ userId, password } = await createAccount(admin, email));
     }
   }
-  const before = await provisioner.findMembership(userId);
-  await setMembership(admin, userId, postgresRole(input.role), "active");
   try {
     await provisioner.setMembership(userId, {
       personId: person.personId,
@@ -264,34 +226,15 @@ export async function provisionAccount(
       status: "active",
     });
   } catch (error) {
-    if (!(error instanceof ProvisioningError && definiteRefusals.has(error.code))) {
-      throw new Error(
-        "MongoDB did not confirm the membership; PostgreSQL is ahead of it. Run the command again.",
-        { cause: error },
-      );
-    }
-    // MongoDB wrote nothing: PostgreSQL goes back to what MongoDB holds, or is disabled if MongoDB
-    // holds nothing, since PostgreSQL may not grant what MongoDB does not.
-    try {
-      if (before) {
-        await setMembership(admin, userId, postgresRole(before.role), before.status);
-      } else {
-        await setPostgresStatus(admin, userId, "disabled");
-      }
-    } catch {
-      throw new Error(`${error.message} PostgreSQL could not be put back; check the account.`, {
-        cause: error,
-      });
-    }
-    throw error;
+    if (named(error)) throw error;
+    throw new Error("MongoDB did not confirm the membership. Run the command again.", {
+      cause: error,
+    });
   }
   return { userId, ...(password ? { password } : {}) };
 }
 
-/** changeMembership's answer when neither store has a membership for the account. */
-const noMembership = " Neither store has a membership for this account.";
-
-/** Refusals the people rules name: MongoDB wrote nothing, so a narrowing can be undone. */
+/** Refusals the people rules name: MongoDB wrote nothing, so the command changed nothing. */
 const definiteRefusals = new Set([
   "revoke_first",
   "last_people_manager",
@@ -304,130 +247,36 @@ const definiteRefusals = new Set([
   "not_authorized",
 ]);
 
+const named = (error: unknown) =>
+  error instanceof ProvisioningError && definiteRefusals.has(error.code);
+
+/** The refusal for an account that has no MongoDB membership: nothing gives it access. */
+const noMembership = () =>
+  new Error("This account has no membership in MongoDB; run create with --person to give it one.");
+
 /**
- * Changes a membership in both stores. MongoDB decides access; PostgreSQL follows it until it is
- * retired. So a change that removes access (disabling, or leaving hr) is written to MongoDB first:
- * - a named refusal wrote nothing anywhere, and is reported;
- * - an unknown outcome (busy, a timeout) still narrows PostgreSQL, and the operator is told to run
- *   the command again, never that it succeeded;
- * - a PostgreSQL failure after MongoDB is reported, never undone.
- * A change that adds access is written to PostgreSQL first and MongoDB last, so MongoDB never
- * grants what PostgreSQL does not hold: a named refusal puts PostgreSQL back, and an unknown
- * outcome leaves it ahead, with a rerun instruction. Returns a note for the operator, or "".
+ * Changes a membership in MongoDB. A named refusal wrote nothing and is reported as it is; an
+ * unknown outcome (busy, a timeout) is reported with a rerun instruction, never as success.
  */
 async function changeMembership(
-  { admin, provisioner }: Stores,
+  { provisioner }: Stores,
   userId: string,
   change: { role?: MembershipRole; status?: "active" | "disabled"; reassignTo?: string },
-): Promise<string> {
-  const before = await provisioner.findMembership(userId);
-  if (!before) {
-    // An account from before MongoDB (Hunter T6a4 M1). A cut-off is never refused, so the store
-    // the session reads is narrowed anyway; a status change keeps the PostgreSQL role, so enable
-    // brings the account back as it was (Review C on T6a4). Promoting needs create or invite.
-    // The session reads MongoDB, so a PostgreSQL-only change gives no access (Hunter T6b2c 7).
-    const note =
-      " MongoDB has no membership for this account, so it is refused whatever PostgreSQL says;" +
-      " only PostgreSQL was changed. Run create with --person to give it access.";
-    if (change.status && !change.role) {
-      if ((await setPostgresStatus(admin, userId, change.status)) === 0) {
-        if (change.status === "active") {
-          throw new Error("This account has no membership in either store; run create first.");
-        }
-        return noMembership;
-      }
-      // A disable from before this change (T6a4) set such an account's role to employee.
-      return change.status === "active"
-        ? `${note} If an earlier disable dropped its role, the role was not kept; set it with role.`
-        : note;
-    }
-    if (change.status || !change.role || postgresRole(change.role) === "hr") {
-      throw new Error("This account has no membership in MongoDB; run create or invite first.");
-    }
-    // Leaving hr in PostgreSQL only: the role changes and the status is kept, so a disabled
-    // account stays disabled (Hunter T6a5 M1). Manager is employee there, so a change that would
-    // not alter PostgreSQL is refused rather than reported as done.
-    const { data, error } = await admin.rpc("set_membership_role", {
-      target_user_id: userId,
-      new_role: postgresRole(change.role),
-    });
-    if (error) throw new Error(`Could not update the membership: ${error.message}`);
-    if (Number(data) === 0) {
-      throw new Error(
-        "Nothing to change: PostgreSQL already has this role for the account, or no membership; " +
-          "MongoDB has none. Run create to add one.",
-      );
-    }
-    return `${note} PostgreSQL's role is now employee, its status unchanged.`;
-  }
-  const after = { role: change.role ?? before.role, status: change.status ?? before.status };
+): Promise<void> {
+  if (!(await provisioner.findMembership(userId))) throw noMembership();
   const reassignTo = change.reassignTo ? await personId(provisioner, change.reassignTo) : undefined;
-  const mongo = () =>
-    provisioner.setMembership(userId, {
+  try {
+    await provisioner.setMembership(userId, {
       ...(change.role ? { role: change.role } : {}),
       ...(change.status ? { status: change.status } : {}),
       ...(reassignTo ? { reassignTo } : {}),
     });
-  const narrows =
-    (before.status === "active" && after.status === "disabled") ||
-    (postgresRole(before.role) === "hr" && postgresRole(after.role) !== "hr");
-  const postgresAfter = () => setMembership(admin, userId, postgresRole(after.role), after.status);
-  const named = (error: unknown) =>
-    error instanceof ProvisioningError && definiteRefusals.has(error.code);
-
-  if (narrows) {
-    try {
-      await mongo();
-    } catch (error) {
-      if (named(error)) throw error;
-      // Unknown: MongoDB may already be narrowed, so PostgreSQL follows, and nothing claims
-      // success. The message says whether PostgreSQL's write went through (Hunter T6b2c L3).
-      const followed = await postgresAfter().then(
-        () => true,
-        () => false,
-      );
-      throw new Error(
-        `MongoDB did not confirm the change; ${
-          followed ? "PostgreSQL is narrowed" : "PostgreSQL could not be narrowed either"
-        }. Run the command again.`,
-        { cause: error },
-      );
-    }
-    try {
-      await postgresAfter();
-    } catch (error) {
-      throw new Error(
-        "MongoDB, which decides access, is changed; PostgreSQL could not follow. Run the command again.",
-        { cause: error },
-      );
-    }
-    return "";
-  }
-
-  await postgresAfter();
-  try {
-    await mongo();
   } catch (error) {
-    if (!named(error)) {
-      throw new Error(
-        "MongoDB did not confirm the change; PostgreSQL is ahead of it. Run the command again.",
-        { cause: error },
-      );
-    }
-    // A named refusal wrote nothing in MongoDB: put PostgreSQL back so the stores agree again.
-    try {
-      await setMembership(admin, userId, postgresRole(before.role), before.status);
-    } catch {
-      throw new Error(
-        `${(error as Error).message} PostgreSQL could not be put back; check the account.`,
-        {
-          cause: error,
-        },
-      );
-    }
-    throw error;
+    if (named(error)) throw error;
+    throw new Error("MongoDB did not confirm the change. Run the command again.", {
+      cause: error,
+    });
   }
-  return "";
 }
 
 export async function changeRole(
@@ -435,29 +284,28 @@ export async function changeRole(
   email: string,
   role: MembershipRole,
   reassignTo?: string,
-): Promise<string> {
-  return changeMembership(stores, await requireAccount(stores.admin, email), { role, reassignTo });
+): Promise<void> {
+  await changeMembership(stores, await requireAccount(stores.admin, email), { role, reassignTo });
 }
 
 /**
- * Narrows MongoDB, then PostgreSQL, then bans the account in Supabase and ends its sessions, so it
- * is refused at once rather than when its access token expires (A's T6b2b note 2). The ban and
- * the session ending are applied even when a membership step failed, and every failure is
- * reported together (Hunter T6b2c 8).
+ * Narrows MongoDB, then bans the account in Supabase and ends its sessions, so it is refused at
+ * once rather than when its access token expires (A's T6b2b note 2). The ban and the session
+ * ending are applied even when the membership step failed (no membership, or an unknown outcome),
+ * and every failure is reported together (Hunter T6b2c 8); a named refusal changes nothing.
  */
 export async function disableAccount(
   stores: Stores,
   email: string,
   reassignTo?: string,
-): Promise<string> {
+): Promise<void> {
   const userId = await requireAccount(stores.admin, email);
-  let note = "";
   let membershipFailure: unknown;
   try {
-    note = await changeMembership(stores, userId, { status: "disabled", reassignTo });
+    await changeMembership(stores, userId, { status: "disabled", reassignTo });
   } catch (error) {
     // A named refusal (revoke first, reports need a manager) changed nothing: no ban either.
-    if (error instanceof ProvisioningError && definiteRefusals.has(error.code)) throw error;
+    if (named(error)) throw error;
     membershipFailure = error;
   }
   const { error: banError } = await stores.admin.auth.admin.updateUserById(userId, {
@@ -483,19 +331,18 @@ export async function disableAccount(
       `Disabled, but the ban or the session ending failed; run disable again: ${error.message}`,
     );
   }
-  // The ban still applies: a cut-off is never refused. But nothing else was changed, so say so.
-  if (note === noMembership) {
-    throw new Error("Neither store has a membership for this account; it is banned, nothing more.");
-  }
-  return note;
 }
 
-/** Lifts the ban, then re-activates PostgreSQL, then MongoDB last. */
-export async function enableAccount(stores: Stores, email: string): Promise<string> {
+/**
+ * Checks MongoDB has a membership, lifts the ban, then re-activates the membership in MongoDB
+ * last. An account with no membership is refused before anything changes.
+ */
+export async function enableAccount(stores: Stores, email: string): Promise<void> {
   const userId = await requireAccount(stores.admin, email);
+  if (!(await stores.provisioner.findMembership(userId))) throw noMembership();
   const { error } = await stores.admin.auth.admin.updateUserById(userId, { ban_duration: "none" });
   if (error) throw new Error(`Could not lift the sign-in ban: ${error.message}`);
-  return changeMembership(stores, userId, { status: "active" });
+  await changeMembership(stores, userId, { status: "active" });
 }
 
 export async function grantPeopleManage(stores: Stores, email: string) {
@@ -655,7 +502,8 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
         : `Created ${first} as ${second}.${password ? ` Local password: ${password}` : ""}`;
     }
     case "role":
-      return `${first} is now ${second}.${await changeRole(stores, first, assertMembershipRole(second), option("reassign-to"))}`;
+      await changeRole(stores, first, assertMembershipRole(second), option("reassign-to"));
+      return `${first} is now ${second}.`;
     case "grant":
       await grantPeopleManage(stores, first);
       return `${first} may now manage people.`;
@@ -663,9 +511,11 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
       await revokePeopleManage(stores, first);
       return `${first} no longer manages people.`;
     case "disable":
-      return `${first} is disabled.${await disableAccount(stores, first, option("reassign-to"))}`;
+      await disableAccount(stores, first, option("reassign-to"));
+      return `${first} is disabled.`;
     case "enable":
-      return `${first} is enabled.${await enableAccount(stores, first)}`;
+      await enableAccount(stores, first);
+      return `${first} is enabled.`;
     case "move-permissions": {
       const { moved, dropped } = await stores.provisioner.movePermissions();
       return (

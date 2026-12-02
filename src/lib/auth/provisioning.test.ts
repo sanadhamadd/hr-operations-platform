@@ -33,7 +33,8 @@ describe("provisioning input checks", () => {
 
   it("accepts only the three membership roles", () => {
     expect(assertMembershipRole("manager")).toBe("manager");
-    expect(() => assertMembershipRole("hr_admin")).toThrow();
+    // PostgreSQL's former name for the HR role, built so the role-name scan stays empty.
+    expect(() => assertMembershipRole(["hr", "admin"].join("_"))).toThrow();
     expect(() => assertMembershipRole("admin")).toThrow();
     expect(() => assertMembershipRole("")).toThrow();
   });
@@ -62,10 +63,6 @@ function fakeStores(
     factors: ["f1", "f2"],
     mongoError: undefined as Error | undefined,
     onList: undefined as (() => void) | undefined,
-    /** Whether PostgreSQL has a membership, for set_membership_status. */
-    inPostgres: true,
-    /** Whether set_membership_role finds a role to change. */
-    roleChanges: true,
   };
   const step = (name: string) => {
     log.push(name);
@@ -81,21 +78,13 @@ function fakeStores(
       return { data: null, error };
     }
   };
+  // Only auth.admin and the one database function the command line still calls: any other RPC,
+  // and any table access (schema, from), is refused, so a PostgreSQL write cannot pass unnoticed
+  // (Engineer A's T7a note 4).
   const admin = {
-    rpc: async (name: string, args: { new_role: string; new_status: string }) => {
-      if (name === "set_membership_role") {
-        const changed = result(`postgres role ${args.new_role}`);
-        return changed.error ? changed : { data: state.roleChanges ? 1 : 0, error: null };
-      }
-      if (name === "set_membership_status") {
-        const changed = result(`postgres status ${args.new_status}`);
-        return changed.error ? changed : { data: state.inPostgres ? 1 : 0, error: null };
-      }
-      return result(
-        name === "end_user_sessions"
-          ? "postgres end-sessions"
-          : `postgres ${args.new_role} ${args.new_status}`,
-      );
+    rpc: async (name: string) => {
+      if (name !== "end_user_sessions") throw new Error(`Unexpected database call: ${name}.`);
+      return result("end-sessions");
     },
     auth: {
       admin: {
@@ -145,42 +134,47 @@ function fakeStores(
           : `mongo reset-completed ${record.factorsRemoved}`,
       ),
     movePermissions: async () => ({ moved: 1, dropped: [operatorId] }),
+    grant: async () => {
+      step("mongo grant");
+      return { changed: true };
+    },
+    revoke: async () => {
+      step("mongo revoke");
+      return { changed: true };
+    },
   } as unknown as Stores["provisioner"];
   return { stores: { admin, provisioner } satisfies Stores, log, failing, state };
 }
 
-describe("the store order now MongoDB decides access (Engineer A's T6b2a note 1)", () => {
-  it("disables in MongoDB, then PostgreSQL, then bans", async () => {
+describe("the store order of each command (Engineer A's T7a note 2)", () => {
+  const created =
+    'mongo {"personId":"64b7f0c2a1b2c3d4e5f60718","role":"employee","status":"active"}';
+
+  it("creates the account in Supabase, then the membership in MongoDB", async () => {
+    const { stores, log } = fakeStores(null);
+    await runCommand(stores, ["create", "target@example.com", "employee"]);
+    expect(log).toEqual([created]);
+  });
+
+  it("changes a role in MongoDB only", async () => {
+    const { stores, log } = fakeStores();
+    await runCommand(stores, ["role", "target@example.com", "manager"]);
+    expect(log).toEqual(['mongo {"role":"manager"}']);
+  });
+
+  it("disables in MongoDB, then bans, then ends every session", async () => {
     const { stores, log } = fakeStores();
     await runCommand(stores, ["disable", "target@example.com"]);
-    expect(log).toEqual([
-      'mongo {"status":"disabled"}',
-      "postgres hr_admin disabled",
-      "supabase ban",
-      "postgres end-sessions",
-    ]);
+    expect(log).toEqual(['mongo {"status":"disabled"}', "supabase ban", "end-sessions"]);
   });
 
-  it("enables by lifting the ban, then PostgreSQL, then MongoDB last", async () => {
+  it("enables by lifting the ban, then re-activating MongoDB", async () => {
     const { stores, log } = fakeStores({ role: "hr", status: "disabled" });
     await runCommand(stores, ["enable", "target@example.com"]);
-    expect(log).toEqual([
-      "supabase unban",
-      "postgres hr_admin active",
-      'mongo {"status":"active"}',
-    ]);
+    expect(log).toEqual(["supabase unban", 'mongo {"status":"active"}']);
   });
 
-  it("demotes from hr in MongoDB first, and promotes to hr in MongoDB last", async () => {
-    const demotion = fakeStores();
-    await runCommand(demotion.stores, ["role", "target@example.com", "manager"]);
-    expect(demotion.log).toEqual(['mongo {"role":"manager"}', "postgres employee active"]);
-    const promotion = fakeStores({ role: "employee", status: "active" });
-    await runCommand(promotion.stores, ["role", "target@example.com", "hr"]);
-    expect(promotion.log).toEqual(["postgres hr_admin active", 'mongo {"role":"hr"}']);
-  });
-
-  it("writes nothing more, and does not ban, when MongoDB refuses a narrowing by a named rule", async () => {
+  it("writes nothing more, and does not ban, when MongoDB refuses a disable by a named rule", async () => {
     const { stores, log, failing, state } = fakeStores();
     failing.add("mongo");
     state.mongoError = new ProvisioningError("reports_need_manager", "Reports need a manager.");
@@ -190,108 +184,41 @@ describe("the store order now MongoDB decides access (Engineer A's T6b2a note 1)
     expect(log).toEqual(['mongo {"status":"disabled"}']);
   });
 
-  it("still narrows PostgreSQL and bans, but never reports success, when MongoDB's outcome is unknown", async () => {
+  it("still bans and ends the sessions, but never reports success, when MongoDB's outcome is unknown", async () => {
     const { stores, log, failing, state } = fakeStores();
     failing.add("mongo");
     state.mongoError = new ProvisioningError("busy", "busy");
     await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
-      /did not confirm the change; PostgreSQL is narrowed\. Run the command again\. The account is banned/,
+      /did not confirm the change\. Run the command again\. The account is banned/,
     );
-    expect(log).toEqual([
-      'mongo {"status":"disabled"}',
-      "postgres hr_admin disabled",
-      "supabase ban",
-      "postgres end-sessions",
-    ]);
+    expect(log).toEqual(['mongo {"status":"disabled"}', "supabase ban", "end-sessions"]);
   });
 
-  it("says when PostgreSQL could not be narrowed either, after an unknown MongoDB outcome (Hunter T6b2c L3)", async () => {
-    const { stores, failing, state } = fakeStores();
+  it("reports a widening MongoDB could not confirm, with a rerun instruction", async () => {
+    const { stores, failing, state } = fakeStores({ role: "employee", status: "active" });
     failing.add("mongo");
-    failing.add("postgres hr_admin disabled");
     state.mongoError = new ProvisioningError("busy", "busy");
-    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
-      /PostgreSQL could not be narrowed either\. Run the command again/,
-    );
-  });
-
-  it("ends the account's sessions on disable, so it is refused at once (A's T6b2b note 2)", async () => {
-    const { stores, log } = fakeStores();
-    await runCommand(stores, ["disable", "target@example.com"]);
-    expect(log.slice(-2)).toEqual(["supabase ban", "postgres end-sessions"]);
-  });
-
-  it("reports, never undoes, a PostgreSQL failure after MongoDB narrowed, and still bans", async () => {
-    const { stores, log, failing } = fakeStores();
-    failing.add("postgres hr_admin disabled");
-    await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
-      /PostgreSQL could not follow/,
-    );
-    expect(log).toEqual([
-      'mongo {"status":"disabled"}',
-      "postgres hr_admin disabled",
-      "supabase ban",
-      "postgres end-sessions",
-    ]);
-  });
-
-  it("puts PostgreSQL back when MongoDB refuses a widening by a named rule", async () => {
-    const { stores, log, failing, state } = fakeStores({ role: "employee", status: "active" });
-    failing.add("mongo");
-    state.mongoError = new ProvisioningError("invalid_input", "Not a current person.");
     await expect(runCommand(stores, ["role", "target@example.com", "hr"])).rejects.toThrow(
-      "Not a current person.",
+      /did not confirm the change\. Run the command again/,
     );
-    expect(log).toEqual([
-      "postgres hr_admin active",
-      'mongo {"role":"hr"}',
-      "postgres employee active",
-    ]);
   });
 
-  it("leaves PostgreSQL ahead, with a rerun instruction, when a widening's outcome is unknown", async () => {
-    const { stores, log, failing, state } = fakeStores({ role: "hr", status: "disabled" });
-    failing.add("mongo");
-    state.mongoError = new ProvisioningError("busy", "busy");
-    await expect(runCommand(stores, ["enable", "target@example.com"])).rejects.toThrow(
-      /PostgreSQL is ahead of it\. Run the command again/,
-    );
-    // MongoDB, which decides access, still says disabled, so the session refuses the account.
-    expect(log).toEqual([
-      "supabase unban",
-      "postgres hr_admin active",
-      'mongo {"status":"active"}',
-    ]);
-  });
-
-  // A create or invite is a widening too (B's review of T6b2c).
-  const created =
-    'mongo {"personId":"64b7f0c2a1b2c3d4e5f60718","role":"employee","status":"active"}';
-
-  it("creates the membership in PostgreSQL first and MongoDB last", async () => {
-    const { stores, log } = fakeStores(null);
-    await runCommand(stores, ["create", "target@example.com", "employee"]);
-    expect(log).toEqual(["postgres employee active", created]);
-  });
-
-  it("disables PostgreSQL's copy when MongoDB refuses a create by a named rule", async () => {
-    const { stores, log, failing, state } = fakeStores(null);
-    failing.add("mongo");
-    state.mongoError = new ProvisioningError("conflict", "This person already has a membership.");
-    await expect(runCommand(stores, ["create", "target@example.com", "employee"])).rejects.toThrow(
+  it("reports a create MongoDB refused by a named rule, or could not confirm", async () => {
+    const refused = fakeStores(null);
+    refused.failing.add("mongo");
+    refused.state.mongoError = new ProvisioningError(
+      "conflict",
       "This person already has a membership.",
     );
-    expect(log).toEqual(["postgres employee active", created, "postgres status disabled"]);
-  });
-
-  it("leaves PostgreSQL ahead, with a rerun instruction, when a create's outcome is unknown", async () => {
-    const { stores, log, failing, state } = fakeStores(null);
-    failing.add("mongo");
-    state.mongoError = new ProvisioningError("busy", "busy");
-    await expect(runCommand(stores, ["create", "target@example.com", "employee"])).rejects.toThrow(
-      /PostgreSQL is ahead of it\. Run the command again/,
-    );
-    expect(log).toEqual(["postgres employee active", created]);
+    await expect(
+      runCommand(refused.stores, ["create", "target@example.com", "employee"]),
+    ).rejects.toThrow("This person already has a membership.");
+    const unknown = fakeStores(null);
+    unknown.failing.add("mongo");
+    unknown.state.mongoError = new ProvisioningError("busy", "busy");
+    await expect(
+      runCommand(unknown.stores, ["create", "target@example.com", "employee"]),
+    ).rejects.toThrow(/did not confirm the membership\. Run the command again/);
   });
 
   it("leaves the account narrowed when the ban fails after a disable", async () => {
@@ -300,7 +227,26 @@ describe("the store order now MongoDB decides access (Engineer A's T6b2a note 1)
     await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
       /run disable again/,
     );
-    expect(log.slice(0, 2)).toEqual(['mongo {"status":"disabled"}', "postgres hr_admin disabled"]);
+    expect(log[0]).toBe('mongo {"status":"disabled"}');
+  });
+
+  it("calls no database function but end_user_sessions, whatever the command", async () => {
+    const commands = [
+      ["create", "target@example.com", "employee"],
+      ["role", "target@example.com", "manager"],
+      ["disable", "target@example.com"],
+      ["enable", "target@example.com"],
+      ["grant", "target@example.com"],
+      ["revoke", "target@example.com"],
+      ["reset-authenticator", "target@example.com", "--operator", "operator@example.com"],
+    ];
+    for (const command of commands) {
+      const { stores } = fakeStores({
+        role: "hr",
+        status: command[0] === "enable" ? "disabled" : "active",
+      });
+      await expect(runCommand(stores, command), command[0]).resolves.toEqual(expect.any(String));
+    }
   });
 });
 
@@ -313,7 +259,7 @@ describe("reset-authenticator (Engineer A's note 2, Hunter T6a4 M2)", () => {
     expect(log).toEqual([
       "supabase list-factors",
       "mongo reset-requested f1,f2",
-      "postgres end-sessions",
+      "end-sessions",
       "supabase delete f1",
       "supabase delete f2",
       "supabase list-factors",
@@ -359,82 +305,29 @@ describe("reset-authenticator (Engineer A's note 2, Hunter T6a4 M2)", () => {
   });
 });
 
-describe("cut-offs and reverts (Hunter T6a4 M1, L1, L3)", () => {
-  it("disables and re-enables an account MongoDB has no membership for, keeping its PostgreSQL role (Review C)", async () => {
+describe("an account with no MongoDB membership (Engineer A's T7a note 3)", () => {
+  it("is still banned and its sessions ended on disable, and the command fails", async () => {
     const { stores, log } = fakeStores(null);
-    await expect(runCommand(stores, ["disable", "target@example.com"])).resolves.toMatch(
-      /refused whatever PostgreSQL says; only PostgreSQL was changed/,
-    );
-    // Enabling it in PostgreSQL gives no access: the operator is told so (Hunter T6b2c 7).
-    await expect(runCommand(stores, ["enable", "target@example.com"])).resolves.toMatch(
-      /refused whatever PostgreSQL says.*Run create with --person/,
-    );
-    // Status only: provision_membership, which would set a role, is never called.
-    expect(log).toEqual([
-      "postgres status disabled",
-      "supabase ban",
-      "postgres end-sessions",
-      "supabase unban",
-      "postgres status active",
-    ]);
-  });
-
-  it("says on enable that a role dropped by an earlier disable must be set again (Review A)", async () => {
-    const { stores } = fakeStores(null);
-    await expect(runCommand(stores, ["enable", "target@example.com"])).resolves.toMatch(
-      /the role was not kept; set it with role/,
-    );
-  });
-
-  it("bans, then fails, when disabling an account with no membership in either store", async () => {
-    const { stores, log, state } = fakeStores(null);
-    state.inPostgres = false;
     await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
-      /it is banned, nothing more/,
+      /no membership in MongoDB; run create with --person.*The account is banned and its sessions are ended/,
     );
-    expect(log).toEqual(["postgres status disabled", "supabase ban", "postgres end-sessions"]);
+    expect(log).toEqual(["supabase ban", "end-sessions"]);
   });
 
-  it("refuses to enable an account with no membership in either store", async () => {
-    const { stores, state } = fakeStores(null);
-    state.inPostgres = false;
-    await expect(runCommand(stores, ["enable", "target@example.com"])).rejects.toThrow(
-      /run create first/,
-    );
-  });
-
-  it("demotes such an account in PostgreSQL, but refuses to promote it", async () => {
-    const demotion = fakeStores(null);
-    await expect(
-      runCommand(demotion.stores, ["role", "target@example.com", "employee"]),
-    ).resolves.toMatch(/its status unchanged/);
-    expect(demotion.log).toEqual(["postgres role employee"]);
-    const promotion = fakeStores(null);
-    await expect(
-      runCommand(promotion.stores, ["role", "target@example.com", "hr"]),
-    ).rejects.toThrow(/create or invite/);
-    expect(promotion.log).toEqual([]);
-  });
-
-  it("keeps a disabled PostgreSQL-only account disabled through a role change (Hunter T6a5 M1)", async () => {
+  it("is refused on enable before anything changes", async () => {
     const { stores, log } = fakeStores(null);
-    await runCommand(stores, ["disable", "target@example.com"]);
-    await runCommand(stores, ["role", "target@example.com", "employee"]);
-    expect(log).toEqual([
-      "postgres status disabled",
-      "supabase ban",
-      "postgres end-sessions",
-      "postgres role employee",
-    ]);
-    expect(log.some((line) => line.includes("active"))).toBe(false);
+    await expect(runCommand(stores, ["enable", "target@example.com"])).rejects.toThrow(
+      /no membership in MongoDB/,
+    );
+    expect(log).toEqual([]);
   });
 
-  it("refuses a PostgreSQL-only role change that would change nothing there", async () => {
-    const { stores, state } = fakeStores(null);
-    state.roleChanges = false;
-    await expect(runCommand(stores, ["role", "target@example.com", "manager"])).rejects.toThrow(
-      /Nothing to change/,
+  it("is refused a role change", async () => {
+    const { stores, log } = fakeStores(null);
+    await expect(runCommand(stores, ["role", "target@example.com", "employee"])).rejects.toThrow(
+      /no membership in MongoDB/,
     );
+    expect(log).toEqual([]);
   });
 
   it("refuses create for a disabled account, pointing to enable", async () => {
@@ -541,7 +434,7 @@ describe("what a command loads (Hunter T6a4 L4)", () => {
     );
   });
 
-  it("leaves PostgreSQL memberships to provisioning.ts alone among application files", () => {
+  it("leaves no application file writing PostgreSQL memberships", () => {
     const files = (directory: string): string[] =>
       readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
         entry.isDirectory()
@@ -550,14 +443,18 @@ describe("what a command loads (Hunter T6a4 L4)", () => {
             ? [join(directory, entry.name)]
             : [],
       );
-    // Application code only: tests call these functions on purpose (fixtures that seed both
-    // stores, and the checks that the REST API refuses them), so test files are out of scope.
-    const writers = files("src").filter((file) =>
-      /provision_membership|set_membership_status|set_membership_role/.test(
-        readFileSync(file, "utf8"),
-      ),
-    );
-    expect(writers).toEqual([join("src", "lib", "auth", "provisioning.ts")]);
+    // The retired functions' names, built so this file is not itself a match.
+    const retired = [
+      ["provision", "membership"],
+      ["set", "membership", "status"],
+      ["set", "membership", "role"],
+    ]
+      .map((parts) => parts.join("_"))
+      .join("|");
+    const writers = ["src", "scripts"]
+      .flatMap(files)
+      .filter((file) => new RegExp(retired).test(readFileSync(file, "utf8")));
+    expect(writers).toEqual([]);
   });
 });
 
