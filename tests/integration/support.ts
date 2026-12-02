@@ -241,7 +241,11 @@ async function placePerson(email: string, label: string): Promise<void> {
  * An account through the command line: ensure-person, create, and for hr people.manage. With no
  * role, an account without any membership.
  */
-export async function createTestUser(role: MembershipRole | null, label = role ?? "none") {
+export async function createTestUser(
+  role: MembershipRole | null,
+  label = role ?? "none",
+  { secondFactor = true }: { secondFactor?: boolean } = {},
+) {
   const email = uniqueEmail(label.replace("_", "-"));
   let created: { userId: string; password?: string };
   if (role === null) {
@@ -258,7 +262,8 @@ export async function createTestUser(role: MembershipRole | null, label = role ?
   createdUserIds.push(userId);
   if (password) testPasswords.push(password);
   const user = { userId, email, password } satisfies TestUser;
-  if (role === "hr") await enrolSecondFactor(user);
+  // secondFactor: false only where a flow cannot pass the challenge until T10a2 adds it.
+  if (role === "hr" && secondFactor) await enrolSecondFactor(user);
   return user;
 }
 
