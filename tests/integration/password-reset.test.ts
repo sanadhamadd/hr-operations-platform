@@ -57,6 +57,15 @@ const visible = (response: HttpResult) => ({
 
 const sentResponse = { status: 303, location: "/auth/forgot-password?sent=1", body: "" };
 
+const unknownAddress = () => `it.reset-unknown.${randomUUID().slice(0, 8)}@example.com`;
+
+/** The middle value: for an odd count the middle sample, else the mean of the two middle ones. */
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
 const uniqueClient = () => `198.51.100.${Math.floor(Math.random() * 250) + 1}-${randomUUID()}`;
 
 async function emailCount(address: string): Promise<number> {
@@ -167,22 +176,46 @@ describe("requesting a password reset", () => {
     const known = await createTestUser("employee", "reset-known");
     const disabled = await createTestUser("employee", "reset-disabled");
     await disableTestUser(disabled);
-    const unknown = `it.reset-unknown.${randomUUID().slice(0, 8)}@example.com`;
+    const unknown = unknownAddress();
 
-    const results = [];
     for (const email of [known.email, disabled.email, unknown, "not an email address"]) {
-      results.push(await requestReset(email, uniqueClient()));
-    }
-
-    for (const { response, elapsedMs } of results) {
+      const { response, elapsedMs } = await requestReset(email, uniqueClient());
       expect(visible(response)).toEqual(sentResponse);
       expect(elapsedMs).toBeGreaterThanOrEqual(minimumResponseMs);
     }
-    // The email is sent in the background, so a known address answers no later than the others.
-    const times = results.map(({ elapsedMs }) => elapsedMs);
-    expect(Math.max(...times) - Math.min(...times)).toBeLessThan(250);
     expect(await emailCount(unknown)).toBe(0);
     await resetLinkFor(known.email);
+  });
+
+  // Timing is compared between groups, not single requests: one request slowed by a loaded
+  // machine moved a single-sample spread past its bound, while a route that waited for the email
+  // would slow every known sample. Each known account is asked once, since after three sends an
+  // address stops sending, which would hide the very difference this looks for (T11a).
+  it("takes no longer for known addresses than for unknown ones", { timeout: 60_000 }, async () => {
+    const samples = 5;
+    const knownUsers = [];
+    for (let index = 0; index < samples; index += 1) {
+      knownUsers.push(await createTestUser("employee", `reset-timing-${index}`));
+    }
+    const unknownEmails = Array.from({ length: samples }, unknownAddress);
+
+    const knownTimes: number[] = [];
+    const unknownTimes: number[] = [];
+    // Interleaved, so a change in load during the test falls on both groups alike.
+    for (let index = 0; index < samples; index += 1) {
+      for (const [email, times] of [
+        [knownUsers[index].email, knownTimes],
+        [unknownEmails[index], unknownTimes],
+      ] as const) {
+        const { response, elapsedMs } = await requestReset(email, uniqueClient());
+        expect(visible(response)).toEqual(sentResponse);
+        expect(elapsedMs).toBeGreaterThanOrEqual(minimumResponseMs);
+        times.push(elapsedMs);
+      }
+    }
+
+    expect(Math.abs(median(knownTimes) - median(unknownTimes))).toBeLessThan(100);
+    for (const email of unknownEmails) expect(await emailCount(email)).toBe(0);
   });
 
   it("asks for an address when the field is empty", async () => {
