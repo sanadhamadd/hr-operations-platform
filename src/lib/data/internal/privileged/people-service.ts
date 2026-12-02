@@ -607,7 +607,8 @@ function buildPeopleService(
     await checkReferences(tx, personId, changes);
 
     const status = changes.employmentStatus ?? person.employmentStatus;
-    // The status the change leaves the person in must be one its kind owns (Hunter T8b1 N1).
+    // The status the change leaves the person in must be one its kind owns, so a call made for
+    // one kind of change never makes another.
     if (statusChange && !statusChange.to.includes(status as EmploymentStatus)) {
       fail("invalid_input", "This change cannot leave the person in that employment status.");
     }
@@ -786,7 +787,7 @@ function buildPeopleService(
     async invite(user, personIdInput, role, options = {}) {
       const personId = toObjectId(personIdInput, "personId");
       assertAppRole(role);
-      // Every event of this invitation, the request first, shares one request id (M3).
+      // Every event of this invitation, the request first, shares one request id.
       const requestId = parseRequestId(options.requestId);
 
       return withRequestId(requestId, async () => {
@@ -978,8 +979,8 @@ function buildPeopleService(
         const { version, account } = await transact(async (tx) => {
           testHooks.attempt?.();
           const actor = await loadActor(tx, user);
-          // The leaving branch hands the reports over, once, with one event per report (B's
-          // T8b2 note 1); the membership change below therefore skips leaveManagement.
+          // The leaving branch hands the reports over, once, with one event per report; the
+          // membership change below therefore skips leaveManagement.
           const changed = await changePerson(tx, actor, personId, expectedVersion, changes, {
             statusChange: terminateChange,
             reassignTo: options?.reassignTo,
@@ -988,7 +989,7 @@ function buildPeopleService(
           const membership = await tx.memberships.findOne({ personId });
           if (!membership) return { version: changed.version, account: null };
           // The version is the one read here, in this transaction, so a concurrent membership
-          // change makes this transaction retry rather than fail on a stale version (note 3).
+          // change makes this transaction retry rather than fail on a stale version.
           if (membership.status === "active") {
             await changeMembership(
               tx,

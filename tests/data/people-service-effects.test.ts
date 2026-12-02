@@ -22,7 +22,7 @@ import { insertMembership, type TestDatabase } from "./support";
 import { sessionFor, useAppDatabase } from "./access/fixtures";
 
 /*
- * The external effects of invite, disable, enable and terminate (T8b2): the request recorded
+ * The external effects of invite, disable, enable and terminate: the request recorded
  * before any Supabase call, one request id across an operation's events and errors, and access
  * refused before the ban, whatever Supabase does.
  */
@@ -195,7 +195,7 @@ describe("invite", () => {
   });
 });
 
-describe("disable ends access whatever Supabase does (B's T8b2 note 2)", () => {
+describe("disable ends access whatever Supabase does", () => {
   it("commits the membership, then bans and ends the sessions, under one request id", async () => {
     const member = await addMember();
     fake.onCall = async () => {
@@ -226,7 +226,7 @@ describe("disable ends access whatever Supabase does (B's T8b2 note 2)", () => {
     },
   );
 
-  it("finishes on a second disable after a failed ban: it bans and ends sessions (note 4)", async () => {
+  it("finishes on a second disable after a failed ban: it bans and ends sessions", async () => {
     const member = await addMember();
     fake.failing.add("ban");
     await expect(service.disable(hr.user, member.userId, 1)).rejects.toMatchObject({
@@ -258,7 +258,7 @@ describe("enable", () => {
     ]);
   });
 
-  // B's T8b2 note 5: the unban succeeds, the database then fails, and the account stays refused.
+  // The unban succeeds, the database then fails, and the account must stay refused.
   it("fails closed: unbanned, but the membership still disabled and every request refused", async () => {
     const member = await addMember({ status: "disabled" });
     fake.onCall = async () => {
@@ -295,7 +295,7 @@ describe("terminate", () => {
     expect(await refused(member.userId)).toBe(true);
   });
 
-  // B's T8b2 note 1: the leaving branch hands the reports over; the membership change does not.
+  // The leaving branch hands the reports over; the membership change must not do it again.
   it("hands each report over once, with one event each, under the request id", async () => {
     const lead = await addMember({ role: "manager" });
     const successor = await addMember({ role: "manager" });
@@ -360,7 +360,7 @@ describe("terminate", () => {
     expect(fake.calls).toEqual([]);
   });
 
-  // B's T8b2 note 3: the membership version is the one read in the same transaction.
+  // The membership version is the one read in the same transaction, never a caller's.
   it("retries over a concurrent membership change instead of failing on a stale version", async () => {
     const member = await addMember();
     let attempts = 0;

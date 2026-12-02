@@ -19,7 +19,7 @@ function clientAnswering(answer: { error: { code?: string; message: string } | n
   return { client: client as never, calls };
 }
 
-describe("endUserSessions (B's T8b2 note 7)", () => {
+describe("endUserSessions", () => {
   it("calls end_user_sessions for the account and nothing else", async () => {
     const { client, calls } = clientAnswering({ error: null });
     await expect(endUserSessions(client, userId)).resolves.toBeUndefined();

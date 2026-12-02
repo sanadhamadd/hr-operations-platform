@@ -223,7 +223,7 @@ describe("listMyTeam", () => {
   });
 });
 
-describe("getMembership (B's T8b2 note 6)", () => {
+describe("getMembership", () => {
   it("reads a grant holder's people.manage from permissions, by account id", async () => {
     const holder = await addMember(root, org, { role: "hr", permissions: ["people.manage"] });
     expect(await getMembership(v.hr, String(holder.person._id))).toEqual({
