@@ -1,9 +1,11 @@
--- The bound on guessing authenticator codes (T10a2c). The Auth server applies no limit of its own
+-- The bound on guessing authenticator codes. The Auth server applies no limit of its own
 -- to MFA verify, so its MFA verification attempt hook calls auth_hooks.mfa_verification_attempt
 -- after every TOTP verify, with whether the code was valid. Per factor, five failures in a sliding
 -- 15-minute window lock it: every later attempt is rejected, a correct code included, and Auth
--- then signs the member out everywhere (decisions.md). A wrong code sent while locked is recorded
--- too, so a sustained attack stays locked; the member recovers through the command line's
+-- then signs the member out everywhere. That lets someone who holds the password end the member's
+-- other sessions by guessing, which is accepted: they could sign in with the password anyway, and
+-- the member keeps their factor. A wrong code sent while locked is recorded too, so a sustained
+-- attack stays locked; the member recovers through the command line's
 -- reset-authenticator, which gives them a new factor.
 --
 -- The schema is not exposed by the API. Only supabase_auth_admin, the role Auth connects as, may
@@ -54,13 +56,15 @@ begin
   end if;
 
   -- One factor's attempts are decided one at a time, so a burst cannot pass the limit on a stale
-  -- count. Taken before the prune and the count (B's T10a2c note 4).
+  -- count. It is taken before the prune and the count; a burst that waits past Auth's two-second
+  -- timeout fails closed.
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtext('auth_hooks.mfa_verification_attempt'),
     pg_catalog.hashtext(factor::text)
   );
 
-  -- Expired rows: this factor's all, and a bounded batch of anyone's (note 5).
+  -- Expired rows: all of this factor's, and a bounded batch of anyone's, so the table stays small
+  -- without one call paying for a large backlog.
   delete from auth_hooks.mfa_failed_verifications
   where factor_id = factor and attempted_at <= pg_catalog.now() - failure_window;
   delete from auth_hooks.mfa_failed_verifications
@@ -74,7 +78,7 @@ begin
   from auth_hooks.mfa_failed_verifications
   where factor_id = factor and attempted_at > pg_catalog.now() - failure_window;
 
-  -- Every wrong code is recorded, rejected or not (the Manager's decision, note 6).
+  -- Every wrong code is recorded, even while locked, so a sustained attack stays locked.
   if not (event ->> 'valid')::boolean then
     insert into auth_hooks.mfa_failed_verifications (factor_id, user_id) values (factor, account);
   end if;

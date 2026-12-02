@@ -1,7 +1,7 @@
--- Checks for the MFA verification attempt hook (T10a2c): exactly which privileges each role holds
+-- Checks for the MFA verification attempt hook: exactly which privileges each role holds
 -- on auth_hooks, and the rule. supabase test db connects as postgres, which may not set role to
 -- supabase_auth_admin, so the rule runs as postgres here; that Auth runs it as supabase_auth_admin
--- is proven by tests/integration/two-factor-guessing.test.ts (decisions.md). Rolled back.
+-- is proven by tests/integration/two-factor-guessing.test.ts. Everything is rolled back.
 
 begin;
 

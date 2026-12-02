@@ -15,15 +15,15 @@ import {
 } from "./support";
 
 /*
- * What bounds guessing an authenticator code (H1, T10a2c). Someone with the password holds an aal1
+ * What bounds guessing an authenticator code. Someone with the password holds an aal1
  * session and the publishable key, so they can call MFA challenge and verify on the Auth server
  * directly and never touch this application. The Auth server applies no limit of its own there
- * (T10a2 N1); the MFA verification attempt hook (auth_hooks.mfa_verification_attempt) is the bound.
+ * (measured: no 429 in 60 wrong guesses); the MFA verification attempt hook (auth_hooks.mfa_verification_attempt) is the bound.
  * A refusal ends every session of the member, so each later attempt signs in again.
  *
  * Auth calls the hook as supabase_auth_admin, the only role granted it; the database tests run the
  * rule as postgres, which may not take that role. So the recorded count of five before the sixth
- * guess, and the refusal after it, are the proof that the rule runs as Auth's role (decisions.md).
+ * guess, and the refusal after it, are the proof that the rule runs as Auth's role.
  */
 
 const maxGuesses = 60;
@@ -93,7 +93,7 @@ it(
     let lockedAt: number | null = null;
     while (guesses < maxGuesses) {
       if (guesses === 5) {
-        // B's T10a2c note 1: the hook has recorded exactly the five failures before the sixth.
+        // The hook has recorded exactly the five failures before the sixth, read as the owner.
         expect(recordedFailures(factorId)).toBe(5);
       }
       guesses += 1;

@@ -208,7 +208,7 @@ anonymous_users = 30
 # one run (about 70 sign-ins, 15 link verifications, a handful of refreshes) with headroom (B's
 # T10a2 note 7). The hosted project keeps lower values, listed in the README's hosted checklist.
 # None of them limits MFA challenge and verify, and the Auth server applies no limit of its own
-# there: [auth.hook.mfa_verification_attempt] below is the bound (T10a2c, decisions.md).
+# there: [auth.hook.mfa_verification_attempt] below is the bound.
 # Number of sessions that can be refreshed in a 5 minute interval per IP address.
 token_refresh = 150
 # Number of sign up and sign-in requests that can be made in a 5 minute interval per IP address (excludes anonymous users).
@@ -297,9 +297,9 @@ max_frequency = "5s"
 # enabled = true
 # uri = "pg-functions://postgres/auth/before-user-created-hook"
 
-# The bound on guessing authenticator codes (T10a2c, decisions.md): after every TOTP verify, Auth
-# asks this function, which locks a factor after five failures in 15 minutes. Its migration grants
-# it to supabase_auth_admin only. A config test (src/lib/data/internal/factor-trust.test.ts) pins
+# The bound on guessing authenticator codes, which Auth does not limit itself: after every TOTP
+# verify, Auth asks this function, which locks a factor after five failures in 15 minutes. Its
+# migration grants it to supabase_auth_admin only. A config test (src/lib/data/internal/factor-trust.test.ts) pins
 # this section; the hosted project needs the same hook.
 [auth.hook.mfa_verification_attempt]
 enabled = true

@@ -155,8 +155,8 @@ describe("the authenticator settings", () => {
     expect(section("auth.mfa").max_enrolled_factors).toBe("2");
   });
 
-  // H1: pinned so a change is a reviewed one; the values sit above the suite's own use (B's
-  // T10a2 note 7). MFA verify is bounded by the hook pinned below (T10a2c).
+  // Pinned so a change is a reviewed one; the values sit above the suite's own use. MFA verify has
+  // no rate limit here: the hook pinned below bounds it.
   it("pin the Auth rate limits the second factor relies on", () => {
     expect(section("auth.rate_limit")).toMatchObject({
       token_refresh: "150",
@@ -165,8 +165,8 @@ describe("the authenticator settings", () => {
     });
   });
 
-  // T10a2c: the bound on guessing codes. Disabling the hook, removing it or pointing it elsewhere
-  // is a reviewed change.
+  // The only bound on guessing authenticator codes. Disabling the hook, removing it or pointing it
+  // elsewhere is a reviewed change.
   it("enable the MFA verification attempt hook on its own function", () => {
     expect(section("auth.hook.mfa_verification_attempt")).toEqual({
       enabled: "true",
@@ -174,7 +174,7 @@ describe("the authenticator settings", () => {
     });
   });
 
-  // B's T10a2c note 7: the hook's schema is never reachable through the Data API.
+  // The hook's schema and its attempts are never reachable through the Data API.
   it("keep auth_hooks out of the API's schemas and search path", () => {
     const api = section("api");
     expect(api.schemas).toBe('["public", "graphql_public"]');
