@@ -39,7 +39,7 @@ export type Assurance = {
   aal: "aal1" | "aal2";
   /** The newest TOTP proof in the session's amr, in seconds since the epoch; null without one. */
   freshTotpAt: number | null;
-  /** The session came from a password-reset link (its amr carries the recovery method). */
+  /** The session came from an email link, such as a password reset (its amr carries recoveryAmrMethod). */
   recovery: boolean;
   /** The account's verified TOTP factors, in the order the Auth server lists them. */
   totpFactorIds: readonly string[];
@@ -60,10 +60,14 @@ export const loginPath = "/login";
 export const twoFactorPath = "/auth/two-factor";
 
 /**
- * The amr method the Auth server records for a session opened from a password-reset link. Pinned
- * against a real recovery token by tests/integration/password-reset.test.ts.
+ * The amr method the Auth server records for a session opened from a password-reset link. Auth's
+ * server-side token verify records "otp" for every email link (recovery, invite, email change), so
+ * it marks a recovery session only together with the state challenge of an HR member, and only
+ * lets that member return to the password form after the TOTP challenge (decisions.md; N2's
+ * registry flag in T10a2b narrows it). Pinned against a real recovery link and a password sign-in
+ * by tests/integration/password-reset.test.ts and two-factor.test.ts.
  */
-export const recoveryAmrMethod = "recovery";
+export const recoveryAmrMethod = "otp";
 export const accessDeniedPath = "/access-denied";
 export const unavailablePath = "/unavailable";
 

@@ -143,7 +143,7 @@ describe("viewerFor", () => {
     const client = authClient(undefined, {
       aal: "aal2",
       amr: [
-        { method: "recovery", timestamp: 1_799_999_000 },
+        { method: "otp", timestamp: 1_799_999_000 },
         { method: "totp", timestamp: 1_799_999_100 },
         { method: "totp", timestamp: 1_799_999_200 },
       ],

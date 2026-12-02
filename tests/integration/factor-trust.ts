@@ -115,4 +115,13 @@ export function aalOf(session: Session): unknown {
   return (JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { aal?: unknown }).aal;
 }
 
+/** The amr methods of a session's access token, as Auth recorded them. */
+export function amrMethodsOf(session: Session): string[] {
+  const payload = session.access_token.split(".")[1] ?? "";
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+    amr?: { method: string }[];
+  };
+  return (claims.amr ?? []).map((entry) => entry.method);
+}
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

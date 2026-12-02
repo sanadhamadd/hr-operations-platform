@@ -156,7 +156,7 @@ describe("the authenticator settings", () => {
   });
 
   // H1: pinned so a change is a reviewed one; the values sit above the suite's own use (B's
-  // T10a2 note 7). MFA verify has no setting here: Auth's built-in limit governs it.
+  // T10a2 note 7). MFA verify has no setting here; T10a2c bounds it with a hook.
   it("pin the Auth rate limits the second factor relies on", () => {
     expect(section("auth.rate_limit")).toMatchObject({
       token_refresh: "150",

@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { aalOf, nextCode, wrongCode } from "./factor-trust";
+import { recoveryAmrMethod } from "@/lib/auth/access";
+
+import { aalOf, amrMethodsOf, nextCode, wrongCode } from "./factor-trust";
 import {
   Browser,
   createTestUser,
@@ -41,6 +43,9 @@ async function signedInAtAal1(user: TestUser, next?: string): Promise<Browser> {
     next ? `/auth/two-factor?${new URLSearchParams({ returnTo: next })}` : "/auth/two-factor",
   );
   expect(aalOf(browser.readSession() as never)).toBe("aal1");
+  // A form sign-in records "password", never the recovery method (decisions.md, T10a2).
+  expect(amrMethodsOf(browser.readSession() as never)).toEqual(["password"]);
+  expect(recoveryAmrMethod).not.toBe("password");
   return browser;
 }
 
@@ -77,31 +82,48 @@ describe("the challenge", () => {
     });
     expect(verified.location).toBe("/admin/inbox");
   });
+});
 
-  it("keeps a refreshed token while the factor is trusted, and refuses it after a reset", async () => {
-    const browser = await signedInAtAal1(hr);
-    await browser.postForm("/auth/two-factor/verify", {
-      code: await nextCode(enrolledFactorOf(hr)),
-      returnTo: "/admin/inbox",
-    });
-    const session = browser.readSession();
-    const client = publicClient();
-    await client.auth.setSession({
-      access_token: String(session.access_token),
-      refresh_token: String(session.refresh_token),
-    });
-    const { data, error } = await client.auth.refreshSession();
-    expect(error).toBeNull();
-    const refreshed = sessionBrowserFor({ user: hr, client, session: data.session! });
-    expect(aalOf(data.session!)).toBe("aal2");
-    expect((await refreshed.get("/api/admin/access")).status).toBe(200);
+describe("a refreshed token", () => {
+  // A member of its own: codes already used for `hr` above would leave nextCode waiting on the
+  // clock past the test's timeout. The next code may still wait up to one 30-second step.
+  let member: TestUser;
 
-    // A reset later than the refreshed token's issue time: the token no longer counts.
-    await trustFactors(hr, factorIdsOf(hr.userId), { resetAt: new Date(Date.now() + 60_000) });
-    const refused = await refreshed.get("/api/admin/access");
-    expect(refused.status).toBe(403);
-    expect(JSON.parse(refused.body)).toEqual({ error: "second-factor" });
+  beforeAll(async () => {
+    member = await createTestUser("hr", "challenge-refresh");
   });
+
+  it(
+    "is kept while the factor is trusted, and refused after a reset",
+    { timeout: 60_000 },
+    async () => {
+      const browser = await signedInAtAal1(member);
+      const verified = await browser.postForm("/auth/two-factor/verify", {
+        code: await nextCode(enrolledFactorOf(member)),
+        returnTo: "/admin/inbox",
+      });
+      expect(verified.location).toBe("/admin/inbox");
+      const session = browser.readSession();
+      const client = publicClient();
+      await client.auth.setSession({
+        access_token: String(session.access_token),
+        refresh_token: String(session.refresh_token),
+      });
+      const { data, error } = await client.auth.refreshSession();
+      expect(error).toBeNull();
+      const refreshed = sessionBrowserFor({ user: member, client, session: data.session! });
+      expect(aalOf(data.session!)).toBe("aal2");
+      expect((await refreshed.get("/api/admin/access")).status).toBe(200);
+
+      // A reset later than the refreshed token's issue time: the token no longer counts.
+      await trustFactors(member, factorIdsOf(member.userId), {
+        resetAt: new Date(Date.now() + 60_000),
+      });
+      const refused = await refreshed.get("/api/admin/access");
+      expect(refused.status).toBe(403);
+      expect(JSON.parse(refused.body)).toEqual({ error: "second-factor" });
+    },
+  );
 });
 
 describe("a wrong code", () => {

@@ -419,8 +419,9 @@ describe("completing a password reset", () => {
     const opened = await openResetLink(resetting, await generatedResetLink(hr.email));
     expect(opened.location).toBe("/auth/two-factor?returnTo=%2Fauth%2Fset-password");
     // B's T10a2 note 1: the exception rests on the verified session's own amr, pinned here
-    // against the method this Auth server records for a recovery link.
-    expect(claimsOf(resetting).amr.map((entry) => entry.method)).toContain(recoveryAmrMethod);
+    // against the method this Auth server records for a recovery link ("otp").
+    expect(recoveryAmrMethod).toBe("otp");
+    expect(claimsOf(resetting).amr.map((entry) => entry.method)).toEqual([recoveryAmrMethod]);
     const page = await resetting.get(opened.location!);
     expect(page.body).toContain('name="returnTo" value="/auth/set-password"');
 

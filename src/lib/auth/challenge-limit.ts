@@ -1,10 +1,11 @@
 /*
  * The challenge page's failure counter: a convenience that gives a member on the page a clear
- * message, not a security control. The control is the Auth server's own limit on MFA challenge and
- * verify, which also covers anyone calling Auth directly with the publishable key (H1).
+ * message, not a security control. Auth itself applies no limit to MFA verify, so the control,
+ * which must also cover anyone calling Auth directly with the publishable key (H1), is the MFA
+ * verification attempt hook that T10a2c adds (decisions.md).
  *
  * Kept in this process's memory: a restart or a second instance starts afresh, which is accepted
- * because Auth's limit applies regardless (recorded in decisions.md). It is bounded (B's T10a2
+ * because the counter is not the control (recorded in decisions.md). It is bounded (B's T10a2
  * note 4): expired failures are dropped, and past maxKeys accounts the oldest is evicted.
  */
 
