@@ -54,6 +54,10 @@ function fakeAuth() {
       if (failing.has("unban")) throw new Error("unban failed");
       await onUnban?.(userId);
     },
+    async endSessions(userId) {
+      calls.push(`end sessions ${userId}`);
+      if (failing.has("endSessions")) throw new Error("end sessions failed");
+    },
   };
   return { auth, calls, failing };
 }
@@ -316,7 +320,7 @@ describe("a grant holder leaving the organisation (Hunter T6a3 M1)", () => {
 });
 
 describe("invitations", () => {
-  it("invite first, then write the membership, the account link and two audit events", async () => {
+  it("record the request, invite, then write the membership, the account link and their events", async () => {
     const person = await addPerson();
     const { userId } = await service.invite(hr.user, String(person._id), "employee");
 
@@ -333,18 +337,23 @@ describe("invitations", () => {
       await root
         .collection(collections.auditEvents)
         .countDocuments({ "actor.authUserId": hr.userId }),
-    ).toBe(2);
+    ).toBe(3);
   });
 
-  it("give both audit events of one invitation the same request id", async () => {
+  it("give every audit event of one invitation, the request first, the returned request id", async () => {
     const person = await addPerson();
-    const { userId } = await service.invite(hr.user, String(person._id), "employee");
+    const { userId, requestId } = await service.invite(hr.user, String(person._id), "employee");
     const events = await root
       .collection(collections.auditEvents)
       .find({ $or: [{ "target.id": userId }, { "target.id": person._id }] })
+      .sort({ _id: 1 })
       .toArray();
-    expect(events).toHaveLength(2);
-    expect(events[0].requestId).toBe(events[1].requestId);
+    expect(events.map((event) => event.action)).toEqual([
+      "membership.invite_requested",
+      "membership.create",
+      "person.update",
+    ]);
+    expect(events.map((event) => event.requestId)).toEqual([requestId, requestId, requestId]);
   });
 
   it("send no email for a refused request", async () => {
@@ -390,27 +399,38 @@ describe("invitations", () => {
 describe("disabling and enabling", () => {
   it("disables the membership, then bans the account", async () => {
     const other = await addMember({ role: "employee", permissions: [] });
-    await expect(service.disable(hr.user, other.userId, 1)).resolves.toEqual({ version: 2 });
+    await expect(service.disable(hr.user, other.userId, 1)).resolves.toMatchObject({
+      version: 2,
+    });
     expect(await membershipOf(other.userId)).toMatchObject({ status: "disabled" });
-    expect(fake.calls).toEqual([`ban ${other.userId}`]);
+    expect(fake.calls).toEqual([`ban ${other.userId}`, `end sessions ${other.userId}`]);
   });
 
   it("keeps the membership disabled when the ban fails, and finishes on a second try", async () => {
     const other = await addMember({ role: "employee", permissions: [] });
     fake.failing.add("ban");
     await expect(service.disable(hr.user, other.userId, 1)).rejects.toMatchObject({
-      code: "account_pending",
+      code: "ban_pending",
     });
     expect(await membershipOf(other.userId)).toMatchObject({ status: "disabled", version: 2 });
 
     fake.failing.delete("ban");
-    await expect(service.disable(hr.user, other.userId, 2)).resolves.toEqual({ version: 2 });
-    expect(fake.calls).toEqual([`ban ${other.userId}`, `ban ${other.userId}`]);
+    await expect(service.disable(hr.user, other.userId, 2)).resolves.toMatchObject({
+      version: 2,
+    });
+    expect(fake.calls).toEqual([
+      `ban ${other.userId}`,
+      `end sessions ${other.userId}`,
+      `ban ${other.userId}`,
+      `end sessions ${other.userId}`,
+    ]);
   });
 
   it("lifts the ban, then re-activates the membership", async () => {
     const other = await addMember({ role: "employee", permissions: [], status: "disabled" });
-    await expect(service.enable(hr.user, other.userId, 1)).resolves.toEqual({ version: 2 });
+    await expect(service.enable(hr.user, other.userId, 1)).resolves.toMatchObject({
+      version: 2,
+    });
     expect(fake.calls).toEqual([`unban ${other.userId}`]);
     expect(await membershipOf(other.userId)).toMatchObject({ status: "active" });
   });
@@ -419,7 +439,7 @@ describe("disabling and enabling", () => {
     const other = await addMember({ role: "employee", permissions: [], status: "disabled" });
     fake.failing.add("unban");
     await expect(service.enable(hr.user, other.userId, 1)).rejects.toMatchObject({
-      code: "account_pending",
+      code: "auth_failed",
     });
     expect(await membershipOf(other.userId)).toMatchObject({ status: "disabled", version: 1 });
   });

@@ -22,8 +22,12 @@ export class PeopleServiceError extends Error {
       | "busy"
       | "revoke_first"
       | "root_change"
-      | "account_pending",
+      | "account_pending"
+      | "ban_pending"
+      | "auth_failed",
     message: string,
+    /** The operation's request id, as its audit events record it, when it has one. */
+    readonly requestId?: string,
   ) {
     super(message);
     this.name = "PeopleServiceError";

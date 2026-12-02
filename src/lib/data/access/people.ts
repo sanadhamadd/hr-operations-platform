@@ -497,4 +497,56 @@ export async function getPersonAccount(
   return membership ? { accountId: String(membership._id) } : null;
 }
 
+export type MembershipView = {
+  accountId: string;
+  role: "employee" | "manager" | "hr";
+  status: "active" | "disabled";
+  version: number;
+  /** Whether the account holds people.manage, which only the command line grants or revokes. */
+  holdsPeopleManage: boolean;
+};
+
+/**
+ * A person's membership as HR's people panel needs it, or null when the id is malformed or the
+ * person has no membership: its version is the expectedVersion of the next change, and
+ * holdsPeopleManage lets the panel say "revoke from the command line first" instead of offering a
+ * change that would be refused. HR only (and so only at aal2, since an HR member without a second
+ * factor gets no capabilities), refused before any read; no lower tier sees it without a review.
+ * The grant is read from permissions by the membership's account id, as the policy module reads it.
+ */
+export async function getMembership(
+  caps: Capabilities,
+  personId: string,
+): Promise<MembershipView | null> {
+  assertCapabilities(caps);
+  if (!caps.isHr) throw new ReadRefused("Only HR may read a person's membership.");
+  const id = toObjectId(personId);
+  if (!id) return null;
+  const membership = await readAccessData(() =>
+    getDatabase()
+      .collection(collections.memberships)
+      .findOne(
+        { personId: id },
+        { projection: { _id: 1, role: 1, status: 1, version: 1 }, maxTimeMS: readTimeLimitMs },
+      ),
+  );
+  if (!membership) return null;
+  const permission = await readAccessData(() =>
+    getDatabase()
+      .collection<{ _id: string; grants?: unknown }>(collections.permissions)
+      .findOne(
+        { _id: String(membership._id) },
+        { projection: { grants: 1 }, maxTimeMS: readTimeLimitMs },
+      ),
+  );
+  return {
+    accountId: String(membership._id),
+    role: membership.role,
+    status: membership.status,
+    version: Number(membership.version),
+    holdsPeopleManage:
+      Array.isArray(permission?.grants) && permission.grants.includes("people.manage"),
+  };
+}
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
