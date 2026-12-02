@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { safeRedirectPath } from "./redirect";
+import { safeRedirectPath, safeReturnTo } from "./redirect";
+import { evilTargets } from "./redirect.test-cases";
 
 describe("safeRedirectPath", () => {
   it.each(["/chat", "/admin/people", "/requests?status=open", "/forms#section"])(
@@ -41,6 +42,38 @@ describe("safeRedirectPath", () => {
 
   it("keeps encoded slashes inside the path", () => {
     expect(safeRedirectPath("/%2F%2Fevil.example", "/fallback")).toBe("/%2F%2Fevil.example");
+  });
+});
+
+describe("safeReturnTo", () => {
+  it.each([
+    "/chat",
+    "/forms",
+    "/requests?status=open",
+    "/admin",
+    "/admin/people",
+    "/admin/inbox#x",
+  ])("returns to the application page %s", (target) => {
+    expect(safeReturnTo(target, "/home")).toBe(target);
+  });
+
+  it.each(evilTargets)("falls back to home for %j", (target) => {
+    expect(safeReturnTo(target, "/home")).toBe("/home");
+  });
+
+  it.each([undefined, null, 42, ["/chat"]])("falls back to home for %j", (target) => {
+    expect(safeReturnTo(target, "/home")).toBe("/home");
+  });
+
+  it("returns to the password form only when the caller allows it", () => {
+    expect(safeReturnTo("/auth/set-password", "/home")).toBe("/home");
+    expect(safeReturnTo("/auth/set-password", "/home", { allowSetPassword: true })).toBe(
+      "/auth/set-password",
+    );
+    expect(safeReturnTo("/auth/set-password?x=1", "/home", { allowSetPassword: true })).toBe(
+      "/auth/set-password",
+    );
+    expect(safeReturnTo("//evil.example", "/home", { allowSetPassword: true })).toBe("/home");
   });
 });
 

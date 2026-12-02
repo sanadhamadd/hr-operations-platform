@@ -431,6 +431,13 @@ export async function enrolSecondFactor(user: TestUser): Promise<void> {
   enrolmentSessions.set(user.userId, { user, client, session });
 }
 
+/** The factor the helpers enrolled for an account, to compute its codes; never the root HR's. */
+export function enrolledFactorOf(user: TestUser): EnrolledFactor {
+  const factor = enrolledFactors.get(user.userId);
+  if (!factor) throw new Error("The account has no enrolled factor.");
+  return factor;
+}
+
 /** The ids of the factors the helpers enrolled for an account; none for a non-HR account. */
 export function factorIdsOf(userId: string): string[] {
   const factor = enrolledFactors.get(userId);

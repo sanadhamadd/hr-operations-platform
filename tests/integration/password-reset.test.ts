@@ -9,6 +9,7 @@ import {
   Browser,
   createTestUser,
   deleteTestUsers,
+  enrolledFactorOf,
   disableTestUser,
   expectNoCredentialLeaks,
   latestEmailHtml,
@@ -20,6 +21,15 @@ import {
   type HttpResult,
   type TestUser,
 } from "./support";
+import { nextCode } from "./factor-trust";
+import { recoveryAmrMethod } from "@/lib/auth/access";
+
+/** The access token's claims in the browser's session cookie. */
+function claimsOf(browser: Browser): { aal?: string; amr: { method: string }[] } {
+  const token = String(browser.readSession().access_token);
+  const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
+  return { aal: payload.aal, amr: payload.amr ?? [] };
+}
 
 afterAll(async () => {
   expectNoCredentialLeaks();
@@ -398,36 +408,42 @@ describe("completing a password reset", () => {
     expect((await browser.get("/api/session")).status).toBe(403);
   });
 
-  it("ends every session of the account, so an old HR session is refused", async () => {
-    // Without a second factor: a reset link's session is aal1, and the Auth server refuses a
-    // password change at aal1 once the account has a verified factor (the test below). T10a2
-    // sends the recovery session through /auth/two-factor first and gives this account its
-    // factor back.
-    // With no factor the account is refused as second-factor, but its session is a real one: the
-    // same pre-reset session answers 403 before the reset and 401 after (B's T10a1c note 3).
-    const hr = await createTestUser("hr", "reset-hr", { secondFactor: false });
+  it("takes an HR member from the reset link through the challenge to a new password", async () => {
+    // A reset link's session is aal1, and the Auth server refuses a password change at aal1 once
+    // the account has a verified factor (the T10a1b finding), so the challenge comes first.
+    const hr = await createTestUser("hr", "reset-hr");
     const elsewhere = await signedInBrowser(hr);
-    const before = await elsewhere.get("/api/admin/access");
-    expect(before.status).toBe(403);
-    expect(JSON.parse(before.body)).toEqual({ error: "second-factor" });
+    expect((await elsewhere.get("/api/admin/access")).status).toBe(200);
 
     const resetting = new Browser();
-    await openResetLink(resetting, await generatedResetLink(hr.email));
+    const opened = await openResetLink(resetting, await generatedResetLink(hr.email));
+    expect(opened.location).toBe("/auth/two-factor?returnTo=%2Fauth%2Fset-password");
+    // B's T10a2 note 1: the exception rests on the verified session's own amr, pinned here
+    // against the method this Auth server records for a recovery link ("otp").
+    expect(recoveryAmrMethod).toBe("otp");
+    expect(claimsOf(resetting).amr.map((entry) => entry.method)).toEqual([recoveryAmrMethod]);
+    const page = await resetting.get(opened.location!);
+    expect(page.body).toContain('name="returnTo" value="/auth/set-password"');
+
+    const verified = await resetting.postForm("/auth/two-factor/verify", {
+      code: await nextCode(enrolledFactorOf(hr)),
+      returnTo: "/auth/set-password",
+    });
+    expect(verified.status).toBe(303);
+    expect(verified.location).toBe("/auth/set-password");
+    expect(claimsOf(resetting).aal).toBe("aal2");
     const password = await choosePassword(resetting, hr);
 
     // The other browser still holds its old access token, which is no longer accepted.
     expect((await elsewhere.get("/api/admin/access")).status).toBe(401);
     expect((await elsewhere.get("/admin/inbox")).location).toMatch(/^\/login/);
 
-    // The new password signs in, to /access-denied until the account has its factor; the old one
-    // is refused.
-    expect((await signIn(new Browser(), { ...hr, password })).location).toBe("/access-denied");
+    // The new password signs in, on to the challenge; the old one is refused.
+    expect((await signIn(new Browser(), { ...hr, password })).location).toBe("/auth/two-factor");
     expect((await signIn(new Browser(), hr)).location).toBe("/login?error=invalid");
   });
 
-  it("cannot yet change an HR password from a reset link once the account has a factor", async () => {
-    // Pins today's behaviour until T10a2: the reset link's session is aal1, and the Auth server
-    // requires aal2 to change the password of an account with a verified factor.
+  it("does not change an HR password from a reset link before the factor is proved", async () => {
     const hr = await createTestUser("hr", "reset-factor");
     const resetting = new Browser();
     await openResetLink(resetting, await generatedResetLink(hr.email));
@@ -438,10 +454,9 @@ describe("completing a password reset", () => {
       confirmPassword: password,
     });
     expect(saved.status).toBe(303);
-    expect(saved.location).toBe("/auth/set-password?error=rejected");
-    // The password is unchanged: the old one still signs in (to /access-denied, as every HR
-    // password sign-in does until T10a2), the new one does not.
-    expect((await signIn(new Browser(), hr)).location).toBe("/access-denied");
+    expect(saved.location).toBe("/auth/two-factor?returnTo=%2Fauth%2Fset-password");
+    // The password is unchanged: the old one still signs in, the new one does not.
+    expect((await signIn(new Browser(), hr)).location).toBe("/auth/two-factor");
     expect((await signIn(new Browser(), { ...hr, password })).location).toBe(
       "/login?error=invalid",
     );

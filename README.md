@@ -279,6 +279,12 @@ the application and runs the integration tests against `next start`.
 - Accounts are managed with a command-line tool, not through the interface.
 - No AI model, retrieval system or external automation is integrated.
 - The application runs only locally. There is no hosted deployment.
+- Before HR members use a hosted project, review its Auth rate limits: sign-in, link verification
+  and token refresh (pinned locally in `supabase/config.toml` well above the test suite's needs,
+  so the hosted values must be lower). Nothing yet bounds guessing authenticator codes sent
+  straight to Auth: the local Auth server applies no limit to two-factor verify, and the bound is
+  still to come. The challenge page's own failure counter is per server instance and only words the
+  message.
 
 ## Telemetry
 
