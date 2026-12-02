@@ -21,6 +21,7 @@ export class PeopleServiceError extends Error {
       | "reports_need_manager"
       | "busy"
       | "revoke_first"
+      | "root_change"
       | "account_pending",
     message: string,
   ) {
@@ -326,6 +327,182 @@ export async function reassignReports(
       requestId,
     });
   }
+}
+
+export type EmploymentStatus = "active" | "on_leave" | "terminated";
+
+/**
+ * Reads a plain object's own data properties only. Inherited fields, getters and objects with a
+ * custom prototype are refused, so what is checked is exactly what is written.
+ */
+export function ownData(input: unknown, what: string): Map<string, unknown> {
+  const prototype = typeof input === "object" && input !== null && Object.getPrototypeOf(input);
+  if (!prototype && prototype !== null) return fail("invalid_input", `${what} must be an object.`);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return fail("invalid_input", `${what} must be a plain object.`);
+  }
+  const fields = new Map<string, unknown>();
+  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
+    if (!("value" in descriptor)) fail("invalid_input", `${what}.${key} must be a plain value.`);
+    fields.set(key, descriptor.value);
+  }
+  if (Object.getOwnPropertySymbols(input as object).length > 0) {
+    fail("invalid_input", `${what} must not have symbol keys.`);
+  }
+  return fields;
+}
+
+// JavaScript's $ without the m flag matches only at the very end, so a trailing newline is
+// refused here as the database's validator refuses it.
+const employeeNumberPattern = /^[A-Z0-9-]{3,20}$/;
+/** Until the owner names the real domain (decisions.md, Q3), work email is example.com only. */
+const workEmailPattern = /^[a-z0-9._+-]+@example\.com$/;
+
+const isText = (value: unknown, max: number): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= max;
+
+/** A new person's fields, checked. */
+export type NewPerson = {
+  employeeNumber: string;
+  workEmail: string;
+  name: { given: string; family: string; preferred?: string };
+  jobTitle: string;
+  departmentId: ObjectId;
+  locationId: ObjectId;
+  startDate: Date;
+  managerId: ObjectId | null;
+  employmentStatus: EmploymentStatus;
+};
+
+const personFields = [
+  "employeeNumber",
+  "workEmail",
+  "name",
+  "jobTitle",
+  "departmentId",
+  "locationId",
+  "startDate",
+  "managerId",
+  "employmentStatus",
+];
+
+/**
+ * Checks a new person's fields for either writer, refusing any field it does not know. The command
+ * line may place the organisation's first person as its root (`allowRoot`); the application always
+ * names a manager. `statuses` are the employment statuses the caller may create a person in; the
+ * first is the default.
+ */
+export function parsePersonInput(
+  input: unknown,
+  { allowRoot, statuses }: { allowRoot: boolean; statuses: readonly EmploymentStatus[] },
+): NewPerson {
+  const fields = ownData(input, "The person");
+  const unknown = [...fields.keys()].filter((key) => !personFields.includes(key));
+  if (unknown.length > 0) fail("invalid_input", `Unknown person fields: ${unknown.join(", ")}.`);
+  const field = (key: string) => fields.get(key);
+
+  const employeeNumber = field("employeeNumber");
+  if (typeof employeeNumber !== "string" || !employeeNumberPattern.test(employeeNumber)) {
+    fail("invalid_input", "The employee number must be 3 to 20 capital letters, digits or -.");
+  }
+  const workEmail = field("workEmail");
+  if (typeof workEmail !== "string" || !workEmailPattern.test(workEmail)) {
+    fail("invalid_input", "The work email must be a lowercase example.com address.");
+  }
+  const name = ownData(field("name"), "The name");
+  const [given, family, preferred] = ["given", "family", "preferred"].map((key) => name.get(key));
+  if (
+    !isText(given, 100) ||
+    !isText(family, 100) ||
+    (preferred !== undefined && !isText(preferred, 100)) ||
+    [...name.keys()].some((key) => !["given", "family", "preferred"].includes(key))
+  ) {
+    fail("invalid_input", "The name needs a given and a family name of at most 100 characters.");
+  }
+  const jobTitle = field("jobTitle");
+  if (!isText(jobTitle, 120)) fail("invalid_input", "The job title must be 1 to 120 characters.");
+  const startDate = field("startDate");
+  if (!(startDate instanceof Date) || Number.isNaN(startDate.getTime())) {
+    fail("invalid_input", "The start date must be a date.");
+  }
+  const managerId = field("managerId");
+  if (managerId === null && !allowRoot) {
+    fail("invalid_input", "A new person needs a manager.");
+  }
+  const status = fields.has("employmentStatus") ? field("employmentStatus") : statuses[0];
+  if (!statuses.includes(status as EmploymentStatus)) {
+    fail("invalid_input", `A new person's status must be ${statuses.join(" or ")}.`);
+  }
+  return {
+    employeeNumber: employeeNumber as string,
+    workEmail: workEmail as string,
+    name: {
+      given: given as string,
+      family: family as string,
+      ...(preferred === undefined ? {} : { preferred: preferred as string }),
+    },
+    jobTitle: jobTitle as string,
+    departmentId: toObjectId(field("departmentId"), "departmentId"),
+    locationId: toObjectId(field("locationId"), "locationId"),
+    startDate: startDate as Date,
+    managerId: managerId === null ? null : toObjectId(managerId, "managerId"),
+    employmentStatus: status as EmploymentStatus,
+  };
+}
+
+/**
+ * Places and writes a new person for either writer, in the caller's transaction. Both guards are
+ * touched before the manager is checked (Hunter T8b M1), so a concurrent termination, disabling,
+ * demotion or reassignment of that manager conflicts with this change and one of the two is
+ * retried on a fresh snapshot: a person is never created under a manager who has just stopped
+ * being one. Returns the new id.
+ */
+export async function insertNewPerson(
+  tx: Tx,
+  actor: Actor | CliActor,
+  person: NewPerson,
+  requestId: string,
+): Promise<ObjectId> {
+  await touchOnce(tx, ["reportingLines", "activePeopleManagers"]);
+  // The organisation is single-tenant, so existing in this database is the same-organisation check.
+  if (!(await tx.departments.findOne({ _id: person.departmentId }))) {
+    fail("invalid_reference", "No such department.");
+  }
+  if (!(await tx.locations.findOne({ _id: person.locationId }))) {
+    fail("invalid_reference", "No such location.");
+  }
+  // A new person has no reports, so no cycle can pass through them: a valid manager, or the
+  // single root.
+  if (person.managerId === null) {
+    if ((await countRoots(tx, null)) > 0) {
+      fail("invalid_reference", "The organisation has a root; a new person needs a manager.");
+    }
+  } else {
+    await assertValidManager(tx, person.managerId);
+  }
+
+  const now = new Date();
+  const _id = new ObjectId();
+  await tx.people.insertOne({ _id, ...person, createdAt: now, updatedAt: now, version: 1 });
+  // Names, emails and titles are personal or free text, so the event records only ids, dates and
+  // the status: one shape for both writers.
+  await tx.auditEvents.insertOne({
+    at: now,
+    actor: auditActor(actor),
+    action: "person.create",
+    target: { type: "person", id: _id },
+    before: null,
+    after: {
+      version: 1,
+      departmentId: person.departmentId,
+      locationId: person.locationId,
+      startDate: person.startDate,
+      employmentStatus: person.employmentStatus,
+      managerId: person.managerId,
+    },
+    requestId,
+  });
+  return _id;
 }
 
 /** A manager is a current person whose membership is active with role manager or hr. */

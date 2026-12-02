@@ -125,6 +125,9 @@ const activeManagers = async () => {
   });
 };
 const leaving = { employmentStatus: "terminated" as const, leftOn: new Date("2026-06-30") };
+/** The options the terminate and return actions pass (statusChange and fromStatus). */
+const terminating = { statusChange: true, fromStatus: ["active", "on_leave"] } as const;
+const returning = { statusChange: true, fromStatus: ["terminated"] } as const;
 
 let hr: Awaited<ReturnType<typeof addMember>>;
 
@@ -157,15 +160,20 @@ describe("role changes", () => {
     });
   });
 
-  it("never grants people.manage: promoting to hr gives no permissions", async () => {
+  // Promotion to hr comes from the command line, next to people.manage (decisions.md, Q1).
+  it("refuses promotion to hr from the application, writing nothing", async () => {
     const employee = await addMember({ role: "employee", permissions: [] });
-    await service.setRole(hr.user, employee.userId, 1, "hr");
-    expect(await membershipOf(employee.userId)).toMatchObject({ role: "hr" });
+    const before = await guardVersion();
+    await expect(service.setRole(hr.user, employee.userId, 1, "hr")).rejects.toMatchObject({
+      code: "not_authorized",
+    });
+    expect(await membershipOf(employee.userId)).toMatchObject({ role: "employee", version: 1 });
     expect(
       await root
-        .collection<{ _id: string }>(collections.permissions)
-        .findOne({ _id: employee.userId }),
-    ).toBeNull();
+        .collection(collections.auditEvents)
+        .countDocuments({ "target.id": employee.userId }),
+    ).toBe(0);
+    expect(await guardVersion()).toBe(before);
   });
 
   it("refuses an HR member changing their own membership", async () => {
@@ -189,7 +197,7 @@ describe("role changes", () => {
   it("refuses a stale version", async () => {
     const other = await addMember({ role: "employee", permissions: [] });
     await service.setRole(hr.user, other.userId, 1, "manager");
-    await expect(service.setRole(hr.user, other.userId, 1, "hr")).rejects.toMatchObject({
+    await expect(service.setRole(hr.user, other.userId, 1, "employee")).rejects.toMatchObject({
       code: "conflict",
     });
   });
@@ -215,19 +223,24 @@ describe("the members who manage people", () => {
     expect(await guardVersion()).toBe(before);
   });
 
-  it("let a grant revoked by the command line stay dormant through demote and promote", async () => {
+  it("let a grant revoked by the command line stay dormant after a demotion", async () => {
     const holder = await addMember();
     await root
       .collection<{ _id: string } & Document>(collections.permissions)
       .updateOne({ _id: holder.userId }, { $set: { grants: [] } });
     await service.setRole(hr.user, holder.userId, 1, "manager");
-    await service.setRole(hr.user, holder.userId, 2, "hr");
+    // The way back to hr is the command line's; the application cannot promote.
+    await expect(service.setRole(hr.user, holder.userId, 2, "hr")).rejects.toMatchObject({
+      code: "not_authorized",
+    });
     const other = await addMember({ role: "employee", permissions: [] });
     await expect(service.setRole(holder.user, other.userId, 1, "manager")).rejects.toMatchObject({
       code: "not_authorized",
     });
   });
 
+  // Enabling a disabled hr membership is allowed from the application: the role was given by the
+  // command line and enabling does not change it (decisions.md, T8b1; fresh proof comes in T8b3).
   it("let a grant revoked by the command line stay dormant through disable and enable", async () => {
     const holder = await addMember();
     await root
@@ -235,6 +248,7 @@ describe("the members who manage people", () => {
       .updateOne({ _id: holder.userId }, { $set: { grants: [] } });
     await service.disable(hr.user, holder.userId, 1);
     await service.enable(hr.user, holder.userId, 2);
+    expect(await membershipOf(holder.userId)).toMatchObject({ role: "hr", status: "active" });
     const other = await addMember({ role: "employee", permissions: [] });
     await expect(service.setRole(holder.user, other.userId, 1, "manager")).rejects.toMatchObject({
       code: "not_authorized",
@@ -258,23 +272,25 @@ describe("a grant holder leaving the organisation (Hunter T6a3 M1)", () => {
   it("is refused until the grant is revoked, even with another manager left", async () => {
     const b = await addMember();
     await expect(
-      service.updatePerson(b.user, String(hr.person._id), 1, leaving),
+      service.updatePerson(b.user, String(hr.person._id), 1, leaving, terminating),
     ).rejects.toMatchObject({ code: "revoke_first" });
     await revoke(hr.userId);
-    await expect(service.updatePerson(b.user, String(hr.person._id), 1, leaving)).resolves.toEqual({
-      version: 2,
-    });
+    await expect(
+      service.updatePerson(b.user, String(hr.person._id), 1, leaving, terminating),
+    ).resolves.toEqual({ version: 2 });
   });
 
   it("comes back without people.manage when rehired", async () => {
     const b = await addMember();
     await revoke(hr.userId);
-    await service.updatePerson(b.user, String(hr.person._id), 1, leaving);
-    await service.updatePerson(b.user, String(hr.person._id), 2, {
-      employmentStatus: "active",
-      leftOn: null,
-      managerId: String(b.person._id),
-    });
+    await service.updatePerson(b.user, String(hr.person._id), 1, leaving, terminating);
+    await service.updatePerson(
+      b.user,
+      String(hr.person._id),
+      2,
+      { employmentStatus: "active", leftOn: null, managerId: String(b.person._id) },
+      returning,
+    );
     await expect(
       service.updatePerson(hr.user, String(b.person._id), 1, { jobTitle: "x" }),
     ).rejects.toMatchObject({ code: "not_authorized" });
@@ -288,11 +304,13 @@ describe("a grant holder leaving the organisation (Hunter T6a3 M1)", () => {
       .collection(collections.people)
       .updateOne({ _id: hr.person._id as never }, { $set: leaving, $inc: { version: 1 } });
     await expect(
-      service.updatePerson(b.user, String(hr.person._id), 2, {
-        employmentStatus: "active",
-        leftOn: null,
-        managerId: String(b.person._id),
-      }),
+      service.updatePerson(
+        b.user,
+        String(hr.person._id),
+        2,
+        { employmentStatus: "active", leftOn: null, managerId: String(b.person._id) },
+        returning,
+      ),
     ).rejects.toMatchObject({ code: "revoke_first" });
   });
 });
@@ -554,10 +572,11 @@ describe("who counts as able to manage people (Hunter T6a2 M2)", () => {
       .collection(collections.people)
       .updateOne({ _id: gone.person._id as never }, { $set: leaving });
 
-    // A cannot leave while holding the grant, and the leaver's grant does not count for anyone.
+    // A cannot end their own employment (decisions.md, Q2), and the leaver's grant does not count
+    // for anyone.
     await expect(
-      service.updatePerson(a.user, String(a.person._id), 1, leaving),
-    ).rejects.toMatchObject({ code: "revoke_first" });
+      service.updatePerson(a.user, String(a.person._id), 1, leaving, terminating),
+    ).rejects.toMatchObject({ code: "self_change" });
     expect(await activeManagers()).toBe(1);
   });
 });

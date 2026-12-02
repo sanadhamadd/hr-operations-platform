@@ -91,6 +91,9 @@ const currentRoots = () =>
     anonymisedAt: { $exists: false },
   });
 const leaving = { employmentStatus: "terminated" as const, leftOn: new Date("2026-06-30") };
+/** The options the terminate and return actions pass (statusChange and fromStatus). */
+const terminating = { statusChange: true, fromStatus: ["active", "on_leave"] } as const;
+const returning = { statusChange: true, fromStatus: ["terminated"] } as const;
 
 function latch(name: string, timeoutMs = 5_000) {
   let open!: () => void;
@@ -134,7 +137,10 @@ beforeEach(async () => {
 describe("a manager with reports who leaves", () => {
   const changes = {
     terminated: (options = {}) =>
-      service.updatePerson(hr.user, String(lead.person._id), 1, leaving, options),
+      service.updatePerson(hr.user, String(lead.person._id), 1, leaving, {
+        ...terminating,
+        ...options,
+      }),
     disabled: (options = {}) => service.disable(hr.user, lead.userId, 1, options),
     demoted: (options = {}) => service.setRole(hr.user, lead.userId, 1, "employee", options),
   };
@@ -194,22 +200,37 @@ describe("a manager with reports who leaves", () => {
 describe("a manager without reports", () => {
   it("leaves freely, and the reporting-lines guard is still touched", async () => {
     const before = await guard();
-    await service.updatePerson(hr.user, String(successor.person._id), 1, leaving);
+    await service.updatePerson(hr.user, String(successor.person._id), 1, leaving, terminating);
     expect((await personNow(successor.person))?.employmentStatus).toBe("terminated");
     expect(await guard()).toBe(before + 1);
   });
 });
 
+// The root changes hands only through transferRoot, then leaves as anyone else does (Hunter T8b v2
+// L5, B's T8b1 note 1).
 describe("the root leaving (Hunter M1)", () => {
-  it("is refused without someone to hand the root to", async () => {
-    await expect(service.updatePerson(hr.user, String(top._id), 1, leaving)).rejects.toMatchObject({
-      code: "reports_need_manager",
-    });
+  it.each([
+    ["without someone to hand the root to", {}],
+    ["even with someone named for its reports", { reassignTo: "successor" }],
+  ])("is refused %s", async (_case, extra) => {
+    const options =
+      "reassignTo" in extra
+        ? { ...terminating, reassignTo: String(successor.person._id) }
+        : terminating;
+    await expect(
+      service.updatePerson(hr.user, String(top._id), 1, leaving, options),
+    ).rejects.toMatchObject({ code: "root_change" });
+    expect(await managerOf(successor.person)).toEqual(top._id);
     expect(await currentRoots()).toBe(1);
   });
 
-  it("hands the root over, keeping exactly one", async () => {
-    await service.updatePerson(hr.user, String(top._id), 1, leaving, {
+  it("hands the root over with transferRoot, then leaves, keeping exactly one", async () => {
+    await service.transferRoot(hr.user, String(successor.person._id), {
+      currentRoot: 1,
+      newRoot: 1,
+    });
+    await service.updatePerson(hr.user, String(top._id), 2, leaving, {
+      ...terminating,
       reassignTo: String(successor.person._id),
     });
     expect(await managerOf(successor.person)).toBeNull();
@@ -244,7 +265,7 @@ describe("a manager leaving while a report is placed under them", () => {
 
     const [one, two] = await Promise.allSettled([
       first
-        .updatePerson(hr.user, String(successor.person._id), 1, leaving)
+        .updatePerson(hr.user, String(successor.person._id), 1, leaving, terminating)
         .finally(() => t1Committed.open()),
       second.updatePerson(hr.user, String(newcomer.person._id), 1, {
         managerId: String(successor.person._id),
@@ -350,10 +371,13 @@ describe("a terminated person returning (Hunter T3b2 M1)", () => {
       );
   }
   const rehire = (person: Document, changes: Document = {}) =>
-    service.updatePerson(hr.user, String(person._id), 1, {
-      employmentStatus: "active",
-      ...changes,
-    });
+    service.updatePerson(
+      hr.user,
+      String(person._id),
+      1,
+      { employmentStatus: "active", ...changes },
+      returning,
+    );
 
   it("is refused without a manager while the organisation has a root", async () => {
     await terminate(successor.person, { managerId: null });

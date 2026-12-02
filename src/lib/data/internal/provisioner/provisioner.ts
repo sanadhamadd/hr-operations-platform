@@ -1,22 +1,22 @@
 import { randomUUID } from "node:crypto";
 
-import { ObjectId, type MongoClient } from "mongodb";
+import type { MongoClient } from "mongodb";
 
 import { collections } from "../collections";
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import {
   assertCurrentPerson,
-  assertValidManager,
   auditActor,
   cliActor,
   countOtherPeopleManagers,
-  countRoots,
   currentPeople,
   fail,
   holdsPeopleManage,
+  insertNewPerson,
   leaveManagement,
   managesPeople,
+  parsePersonInput,
   PeopleServiceError,
   roles,
   sameId,
@@ -145,67 +145,12 @@ type Dependencies = {
 
 /** As the registry's validator allows: a new authenticator beside the old one, never more. */
 const maxTrustedFactors = 2;
-const employeeNumberPattern = /^[A-Z0-9-]{3,20}$/;
-const workEmailPattern = /^[a-z0-9._+-]+@example\.com$/;
 
 function accountId(value: unknown): string {
   if (typeof value !== "string" || !userIdPattern.test(value)) {
     return fail("invalid_input", "The account id must be a lowercase UUID.");
   }
   return value;
-}
-
-const isText = (value: unknown, max: number): value is string =>
-  typeof value === "string" && value.length > 0 && value.length <= max;
-
-/** Checks a person's fields, refusing any field it does not know. */
-function parsePerson(input: PersonInput) {
-  const known = [
-    "employeeNumber",
-    "workEmail",
-    "name",
-    "jobTitle",
-    "departmentId",
-    "locationId",
-    "startDate",
-    "managerId",
-  ];
-  const unknown = Object.keys(input ?? {}).filter((key) => !known.includes(key));
-  if (unknown.length > 0) fail("invalid_input", `Unknown person fields: ${unknown.join(", ")}.`);
-  const { employeeNumber, workEmail, name, jobTitle, startDate, managerId } = input;
-  if (typeof employeeNumber !== "string" || !employeeNumberPattern.test(employeeNumber)) {
-    fail("invalid_input", "The employee number must be 3 to 20 capital letters, digits or -.");
-  }
-  if (typeof workEmail !== "string" || !workEmailPattern.test(workEmail)) {
-    fail("invalid_input", "The work email must be a lowercase example.com address.");
-  }
-  const nameKeys = Object.keys(name ?? {});
-  if (
-    !isText(name?.given, 100) ||
-    !isText(name?.family, 100) ||
-    (name.preferred !== undefined && !isText(name.preferred, 100)) ||
-    nameKeys.some((key) => !["given", "family", "preferred"].includes(key))
-  ) {
-    fail("invalid_input", "The name needs a given and a family name of at most 100 characters.");
-  }
-  if (!isText(jobTitle, 120)) fail("invalid_input", "The job title must be 1 to 120 characters.");
-  if (!(startDate instanceof Date) || Number.isNaN(startDate.getTime())) {
-    fail("invalid_input", "The start date must be a date.");
-  }
-  return {
-    employeeNumber,
-    workEmail,
-    name: {
-      given: name.given,
-      family: name.family,
-      ...(name.preferred === undefined ? {} : { preferred: name.preferred }),
-    },
-    jobTitle,
-    departmentId: toObjectId(input.departmentId, "departmentId"),
-    locationId: toObjectId(input.locationId, "locationId"),
-    startDate,
-    managerId: managerId === null ? null : toObjectId(managerId, "managerId"),
-  };
 }
 
 function parseMembership(input: MembershipInput) {
@@ -446,8 +391,10 @@ function buildProvisioner(
 
   return {
     async ensurePerson(input) {
-      const person = parsePerson(input);
+      const person = parsePersonInput(input, { allowRoot: true, statuses: ["active"] });
       return transact("migrated", async (tx) => {
+        // Idempotent for the command line only: the same employee number and work email is the
+        // person already made.
         const existing = await tx.people.findOne({ employeeNumber: person.employeeNumber });
         if (existing) {
           if (existing.workEmail !== person.workEmail) {
@@ -455,45 +402,7 @@ function buildProvisioner(
           }
           return { personId: String(existing._id), created: false };
         }
-        if (!(await tx.departments.findOne({ _id: person.departmentId }))) {
-          fail("invalid_reference", "No such department.");
-        }
-        if (!(await tx.locations.findOne({ _id: person.locationId }))) {
-          fail("invalid_reference", "No such location.");
-        }
-        // The same placement rules as any change: a valid manager, or the single root. A new
-        // person has no reports, so no cycle can pass through them.
-        if (person.managerId === null) {
-          if ((await countRoots(tx, null)) > 0) {
-            fail("invalid_reference", "The organisation has a root; a new person needs a manager.");
-          }
-        } else {
-          await assertValidManager(tx, person.managerId);
-        }
-        await touchOnce(tx, ["reportingLines"]);
-
-        const now = new Date();
-        const _id = new ObjectId();
-        await tx.people.insertOne({
-          _id,
-          ...person,
-          employmentStatus: "active",
-          createdAt: now,
-          updatedAt: now,
-          version: 1,
-        });
-        // Names, emails and titles are personal or free text, so the event records only ids,
-        // dates and the status.
-        await tx.auditEvents.insertOne(
-          cliEvent(randomUUID(), "person.create", { type: "person", id: _id }, null, {
-            version: 1,
-            departmentId: person.departmentId,
-            locationId: person.locationId,
-            startDate: person.startDate,
-            employmentStatus: "active",
-            managerId: person.managerId,
-          }),
-        );
+        const _id = await insertNewPerson(tx, cliActor, person, randomUUID());
         return { personId: String(_id), created: true };
       });
     },

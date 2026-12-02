@@ -382,6 +382,7 @@ describe("a command-line grant while the application terminates the same person 
       String(xPerson._id),
       xPerson.version + 1,
       leaving,
+      { statusChange: true, fromStatus: ["active", "on_leave"] },
     );
     t2Committed.open();
 

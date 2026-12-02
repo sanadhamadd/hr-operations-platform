@@ -103,6 +103,10 @@ const eventsFor = (id: unknown) =>
 
 let hr: Awaited<ReturnType<typeof addMember>>;
 
+/** The options the terminate and return actions pass (statusChange and fromStatus). */
+const terminating = { statusChange: true, fromStatus: ["active", "on_leave"] } as const;
+const returning = { statusChange: true, fromStatus: ["terminated"] } as const;
+
 beforeEach(async () => {
   const departments = root.collection(collections.departments);
   const departmentId = objectId();
@@ -276,31 +280,49 @@ describe("leaving dates", () => {
   it("refuses a leaving date for someone who is not terminated", async () => {
     const target = await addPerson();
     await expect(
-      service.updatePerson(hr.user, String(target._id), 1, { leftOn: new Date("2026-06-30") }),
+      service.updatePerson(
+        hr.user,
+        String(target._id),
+        1,
+        { leftOn: new Date("2026-06-30") },
+        terminating,
+      ),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
   it("refuses terminating someone without a leaving date", async () => {
     const target = await addPerson();
     await expect(
-      service.updatePerson(hr.user, String(target._id), 1, { employmentStatus: "terminated" }),
+      service.updatePerson(
+        hr.user,
+        String(target._id),
+        1,
+        { employmentStatus: "terminated" },
+        terminating,
+      ),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
   it("terminates with a leaving date, and clears it when the person returns", async () => {
     const target = await addPerson();
-    await service.updatePerson(hr.user, String(target._id), 1, {
-      employmentStatus: "terminated",
-      leftOn: new Date("2026-06-30"),
-    });
+    await service.updatePerson(
+      hr.user,
+      String(target._id),
+      1,
+      { employmentStatus: "terminated", leftOn: new Date("2026-06-30") },
+      terminating,
+    );
     expect((await personNow(target._id))?.leftOn).toEqual(new Date("2026-06-30"));
 
     // A returning person is placed again, so they need a valid manager (Hunter T3b2 M1).
     const { person: manager } = await addMember({ role: "manager", permissions: [] });
-    await service.updatePerson(hr.user, String(target._id), 2, {
-      employmentStatus: "active",
-      managerId: String(manager._id),
-    });
+    await service.updatePerson(
+      hr.user,
+      String(target._id),
+      2,
+      { employmentStatus: "active", managerId: String(manager._id) },
+      returning,
+    );
     const after = await personNow(target._id);
     expect(after?.employmentStatus).toBe("active");
     expect(after).not.toHaveProperty("leftOn");
@@ -405,10 +427,13 @@ describe("leaving dates and start dates", () => {
   it("refuses a leaving date before the start date", async () => {
     const target = await addPerson();
     await expect(
-      service.updatePerson(hr.user, String(target._id), 1, {
-        employmentStatus: "terminated",
-        leftOn: new Date("2025-12-31"),
-      }),
+      service.updatePerson(
+        hr.user,
+        String(target._id),
+        1,
+        { employmentStatus: "terminated", leftOn: new Date("2025-12-31") },
+        terminating,
+      ),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
@@ -425,10 +450,13 @@ describe("leaving dates and start dates", () => {
   it("accepts a leaving date on the start date", async () => {
     const target = await addPerson();
     await expect(
-      service.updatePerson(hr.user, String(target._id), 1, {
-        employmentStatus: "terminated",
-        leftOn: new Date("2026-01-05"),
-      }),
+      service.updatePerson(
+        hr.user,
+        String(target._id),
+        1,
+        { employmentStatus: "terminated", leftOn: new Date("2026-01-05") },
+        terminating,
+      ),
     ).resolves.toEqual({ version: 2 });
   });
 });
