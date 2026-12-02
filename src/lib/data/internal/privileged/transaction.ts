@@ -94,11 +94,11 @@ export type Tx = {
 };
 
 /**
- * The provisioner's transaction context: the same handles, except that permissions is writable.
- * Only the command-line provisioner receives it (a scan in transaction.test.ts), so grants change
- * only from the command line.
+ * The provisioner's transaction context: the same handles, except that permissions is writable,
+ * plus the factor trust registry. Only the command-line provisioner receives it (a scan in
+ * transaction.test.ts), so grants and trusted factors change only from the command line.
  */
-export type ProvisionerTx = Omit<Tx, "permissions"> & { permissions: Handle };
+export type ProvisionerTx = Omit<Tx, "permissions"> & { permissions: Handle; factorTrust: Handle };
 
 function bind(
   collection: Collection<StoredDocument>,
@@ -206,6 +206,7 @@ export function provisionerContext(
   return Object.freeze({
     ...transactionContext(db, session, assertOpen),
     permissions: bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),
+    factorTrust: bind(db.collection<StoredDocument>(collections.factorTrust), session, assertOpen),
   });
 }
 
