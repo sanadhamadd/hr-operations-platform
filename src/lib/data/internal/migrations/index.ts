@@ -4,6 +4,7 @@ import { membershipsAuditAndGuardsMigration } from "./0003-memberships-audit-and
 import { permissionsCollectionMigration } from "./0004-permissions";
 import { factorTrustMigration } from "./0005-factor-trust";
 import { pagingIndexesMigration } from "./0006-paging-indexes";
+import { teamIndexMigration } from "./0007-team-index";
 import type { Migration } from "./types";
 
 export {
@@ -24,6 +25,7 @@ export const migrations: readonly Migration[] = [
   permissionsCollectionMigration,
   factorTrustMigration,
   pagingIndexesMigration,
+  teamIndexMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

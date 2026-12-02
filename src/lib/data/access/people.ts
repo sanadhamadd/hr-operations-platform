@@ -14,7 +14,8 @@ import { assertCapabilities, readAccessData, type Capabilities } from "../intern
  * - directory: name, job title, department, location and manager, for every signed-in member;
  * - related: also start date, employment status and work email, for the person themself, their
  *   direct manager (a manager or HR member they report to) and HR;
- * - full: also the leaving date and the record version, for the person themself and HR;
+ * - full: also the leaving date, the anonymisation date and the record version, for the person
+ *   themself and HR (only HR ever sees an anonymised record, which has no account);
  * - listing: the directory fields with employment status, leaving date and anonymisation date, for
  *   HR's directory, so a leaver or an anonymised record can be told apart from the marker fields.
  * Leavers and anonymised records are returned to HR only. Fields are listed explicitly, so a
@@ -23,7 +24,7 @@ import { assertCapabilities, readAccessData, type Capabilities } from "../intern
 
 const directoryFields = ["name", "jobTitle", "departmentId", "locationId", "managerId"] as const;
 const relatedFields = [...directoryFields, "startDate", "employmentStatus", "workEmail"] as const;
-const fullFields = [...relatedFields, "leftOn", "version"] as const;
+const fullFields = [...relatedFields, "leftOn", "anonymisedAt", "version"] as const;
 const listingFields = [...directoryFields, "employmentStatus", "leftOn", "anonymisedAt"] as const;
 
 type Tier = "directory" | "listing" | "related" | "full";
@@ -353,7 +354,10 @@ export async function listMyTeam(caps: Capabilities): Promise<PersonView[]> {
         },
         {
           projection: projectionOf(tier),
-          sort: { "name.family": 1, _id: 1 },
+          // The same order and collation as listReports and the directory, so a team reads the
+          // same way everywhere.
+          sort: nameSort,
+          collation: directoryCollation,
           limit: ids.length,
           maxTimeMS: readTimeLimitMs,
         },
@@ -361,6 +365,136 @@ export async function listMyTeam(caps: Capabilities): Promise<PersonView[]> {
       .toArray(),
   );
   return rows.map((row) => view(row, tier));
+}
+
+/**
+ * Where a team page ended: the last report's sort values and id, and whose team it is. It carries
+ * no tier: the tier is decided again from the viewer's capabilities on every page, so a link can
+ * never widen what a viewer reads, and a changed role applies from the next page.
+ */
+type ReportsLink = { personId: string; family: string; given: string; id: string };
+
+function reportsLink(after: unknown, personId: string): ReportsLink | null {
+  if (after === undefined) return null;
+  const link = decodeLink(after);
+  if (
+    !link ||
+    Object.keys(link).sort().join() !== "family,given,id,personId" ||
+    !isShortText(link.personId) ||
+    !isShortText(link.family) ||
+    !isShortText(link.given) ||
+    typeof link.id !== "string" ||
+    !objectIdPattern.test(link.id)
+  ) {
+    throw new PageLinkRefused("This page link is not valid; start from the first page.");
+  }
+  if (link.personId !== personId) {
+    throw new PageLinkRefused("This page link belongs to another team; start from the first page.");
+  }
+  return link as ReportsLink;
+}
+
+/**
+ * One page of a person's current direct reports (active or on leave, not anonymised), in the
+ * directory's name order and collation, with a link to the next page while there is one.
+ *
+ * - HR may ask about anyone and reads the full fields.
+ * - A manager may ask about themself only, and reads the related fields, as listMyTeam gives
+ *   them; a manager without reports gets an empty page.
+ * - Anyone else, or a manager asking about another person, is refused before any read, so the
+ *   refusal is the same whether that person exists or not.
+ * The reports are the people whose managerId is that person, the relation getPerson uses for the
+ * related fields. Leavers are not listed; HR finds them in the directory under "all". Paging is
+ * not a snapshot, as for the directory. A malformed link, or one made for another person's team,
+ * is PageLinkRefused.
+ */
+export async function listReports(
+  caps: Capabilities,
+  personId: string,
+  options: { limit?: number; after?: string } = {},
+): Promise<DirectoryPage> {
+  assertCapabilities(caps);
+  const ownTeam = caps.role === "manager" && personId === caps.personId;
+  if (!caps.isHr && !ownTeam) {
+    throw new ReadRefused("Only HR, or a manager for their own team, may list a person's reports.");
+  }
+  const limit = options.limit ?? 50;
+  if (!Number.isInteger(limit) || limit < 1 || limit > maxDirectoryLimit) {
+    throw new ReadRefused(`A team returns 1 to ${maxDirectoryLimit} people at a time.`);
+  }
+  const link = reportsLink(options.after, personId);
+  const managerId = toObjectId(personId);
+  if (!managerId) return { people: [], next: null };
+
+  const tier: Tier = caps.isHr ? "full" : "related";
+  const rows = await readAccessData(() =>
+    getDatabase()
+      .collection(collections.people)
+      .find(
+        {
+          managerId,
+          employmentStatus: { $in: ["active", "on_leave"] },
+          anonymisedAt: { $exists: false },
+          ...(link
+            ? {
+                "name.family": { $gte: link.family },
+                $or: [
+                  { "name.family": { $gt: link.family } },
+                  { "name.family": link.family, "name.given": { $gt: link.given } },
+                  {
+                    "name.family": link.family,
+                    "name.given": link.given,
+                    _id: { $gt: new ObjectId(link.id) },
+                  },
+                ],
+              }
+            : {}),
+        },
+        {
+          projection: projectionOf(tier),
+          sort: nameSort,
+          collation: directoryCollation,
+          hint: "managerId_name_sort",
+          limit: limit + 1,
+          maxTimeMS: readTimeLimitMs,
+        },
+      )
+      .toArray(),
+  );
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  const next =
+    rows.length > limit && last
+      ? encodeLink({
+          personId,
+          family: String(last.name.family),
+          given: String(last.name.given),
+          id: String(last._id),
+        })
+      : null;
+  return { people: page.map((row) => view(row, tier)), next };
+}
+
+/**
+ * The account id of a person's membership, for HR only: the membership's own _id (the Supabase
+ * account it belongs to), read from the memberships collection, not people.authUserId. Null when
+ * the id is malformed or the person has no membership. It is in no tier, so no shared view ever
+ * carries it; the history page uses it on the server only, to name the membership's history.
+ */
+export async function getPersonAccount(
+  caps: Capabilities,
+  personId: string,
+): Promise<{ accountId: string } | null> {
+  assertCapabilities(caps);
+  if (!caps.isHr) throw new ReadRefused("Only HR may read a person's account.");
+  const id = toObjectId(personId);
+  if (!id) return null;
+  const membership = await readAccessData(() =>
+    getDatabase()
+      .collection(collections.memberships)
+      .findOne({ personId: id }, { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs }),
+  );
+  return membership ? { accountId: String(membership._id) } : null;
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
