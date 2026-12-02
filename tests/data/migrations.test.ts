@@ -95,9 +95,11 @@ describe("the project's migrations", () => {
         "_id_",
         "authUserId_unique",
         "departmentId_familyName",
+        "departmentId_name_sort",
         "employeeNumber_unique",
         "locationId",
         "managerId_employmentStatus",
+        "name_sort",
         "workEmail_unique",
       ],
     };
@@ -123,6 +125,21 @@ describe("the project's migrations", () => {
       partialFilterExpression: { workEmail: { $exists: true } },
     });
     expect(people.find((index) => index.name === "employeeNumber_unique")?.unique).toBe(true);
+    // The directory pages sort, filter and read these under one collation (T8a1).
+    for (const name of ["name_sort", "departmentId_name_sort"]) {
+      expect(people.find((index) => index.name === name)?.collation).toMatchObject({
+        locale: "en",
+        strength: 2,
+      });
+    }
+    const auditEvents = await db.admin.collection(collections.auditEvents).indexes();
+    expect(auditEvents.find((index) => index.name === "target_at_id")?.key).toEqual({
+      "target.type": 1,
+      "target.id": 1,
+      at: -1,
+      _id: -1,
+    });
+    expect(auditEvents.map((index) => index.name)).not.toContain("target_at");
   });
 
   it("are idempotent: a second run applies nothing and re-running up changes nothing", async () => {
