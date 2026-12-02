@@ -113,12 +113,11 @@ clear, accessible interface.
 - **Invitation only.** Public sign-up and anonymous sign-in are disabled in the Auth service
   (`supabase/config.toml`), not only hidden in the interface. Accounts are created with the
   provisioning command below.
-- **Memberships decide access.** `app_private.memberships` records each account's role
-  (`employee` or `hr_admin`) and status (`active` or `disabled`). It lives in a private schema that
-  the database API does not expose. Signed-in users read only their own membership through
-  `public.current_membership()`; memberships are written only through
-  `public.provision_membership()`, which only the server-side secret key can call. Both functions
-  run as dedicated non-login owner roles with forced row level security.
+- **Memberships decide access.** Each account's membership, its role (`employee`, `manager` or
+  `hr`) and status (`active` or `disabled`), lives in MongoDB. The application reads it as a
+  read-only database user; only the people service and the provisioning command can change it.
+  PostgreSQL holds only Supabase Auth's own schema. Its former membership tables were retired, and
+  `docs/traceability/postgres-memberships.md` lists the test that replaced each of their checks.
 - **Checked on every request.** Pages, layouts and API routes call the server-side access layer in
   `src/lib/auth/session.ts`. It verifies the user and the session's claims with the Auth server and
   reads the membership from MongoDB each time, so a role or status change applies to the next

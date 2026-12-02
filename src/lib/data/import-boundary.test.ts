@@ -179,7 +179,7 @@ function violationsIn(file: string, source: string): string[] {
       if (file === "src/lib/auth/session.ts" && target === "internal/policy") {
         return [];
       }
-      // The contract suite reads MongoDB as the application does (eslint.config.mjs).
+      // The account-states suite reads memberships as the application does (eslint.config.mjs).
       if (
         file === "tests/integration/account-states.test.ts" &&
         (target === "internal/policy" || target === "internal/client")
@@ -473,7 +473,7 @@ describe("the no-restricted-imports rule", () => {
     ["src/lib/auth/access.ts", 'import { value } from "@/lib/data/internal/policy";'],
     ["src/lib/auth/session.test.ts", 'import { value } from "@/lib/data/internal/policy";'],
     ["src/lib/auth/session.ts", 'import { value } from "@/lib/data/internal/client";'],
-    // The contract suite's exception is exact too: one file, two modules (Hunter T6b1 M2).
+    // The account-states suite's exception is exact too: one file, two modules (Hunter T6b1 M2).
     ["tests/integration/session.test.ts", 'import { value } from "@/lib/data/internal/policy";'],
     [
       "tests/integration/account-states.test.ts",
