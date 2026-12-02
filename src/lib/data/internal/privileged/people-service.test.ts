@@ -10,6 +10,7 @@ import {
   createPeopleServiceWithTestHooks,
   peopleService,
 } from "./people-service";
+import { parsePersonInput } from "./rules";
 
 // The account operations module is server-only; outside Next.js the marker package would throw.
 vi.mock("server-only", () => ({}));
@@ -119,7 +120,15 @@ describe("the people admin check (Hunter M4)", () => {
 
   it("offers no way to grant people.manage", () => {
     expect(Object.keys(service).sort()).toEqual(
-      ["disable", "enable", "invite", "setRole", "transferRoot", "updatePerson"].sort(),
+      [
+        "createPerson",
+        "disable",
+        "enable",
+        "invite",
+        "setRole",
+        "transferRoot",
+        "updatePerson",
+      ].sort(),
     );
   });
 });
@@ -171,6 +180,141 @@ describe("concurrency test hooks (Hunter L4)", () => {
   it("are not accepted by the production factory", () => {
     // @ts-expect-error: createPeopleService takes no test hooks.
     createPeopleService({ client: unusedClient, database: "unused", testHooks: {} });
+  });
+});
+
+describe("status changes (Hunter T8b H1)", () => {
+  const terminate = { employmentStatus: "terminated", leftOn: new Date("2026-06-30") } as const;
+
+  it.each([
+    ["a status without statusChange", terminate, {}],
+    ["a leaving date without statusChange", { leftOn: new Date("2026-06-30") }, {}],
+    ["statusChange as a bare flag", terminate, { statusChange: true }],
+    ["statusChange without where it ends", terminate, { statusChange: { from: ["active"] } }],
+    ["statusChange without where it starts", terminate, { statusChange: { to: ["terminated"] } }],
+    ["an empty from", terminate, { statusChange: { from: [], to: ["terminated"] } }],
+    ["an unknown to", terminate, { statusChange: { from: ["active"], to: ["retired"] } }],
+    [
+      "an extra field in statusChange",
+      terminate,
+      { statusChange: { from: ["active"], to: ["terminated"], force: true } },
+    ],
+    [
+      "a statusChange with getters",
+      terminate,
+      {
+        statusChange: Object.defineProperty({ from: ["active"] }, "to", {
+          get: () => ["terminated"],
+          enumerable: true,
+        }),
+      },
+    ],
+  ])("refuses %s before touching the database", async (_case, changes, options) => {
+    await expect(
+      service.updatePerson(user, someId, 1, changes, options as never),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
+
+  it.each([
+    ["a request id that is not text", 7],
+    ["an empty request id", ""],
+    ["a request id that is too long", "r".repeat(101)],
+    ["a request id with spaces", "request id"],
+  ])("refuses %s before touching the database (Hunter T8b1 L3)", async (_case, requestId) => {
+    await expect(
+      service.updatePerson(user, someId, 1, { jobTitle: "x" }, { requestId } as never),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
+});
+
+describe("the hr role from the application (decisions.md, Q1)", () => {
+  it("is refused by setRole and invite before the database or any email", async () => {
+    const inviteByEmail = vi.fn();
+    const withAuth = createPeopleService({
+      client: unusedClient,
+      database: "unused",
+      auth: { inviteByEmail, ban: vi.fn(), unban: vi.fn() } as never,
+    });
+    await expect(
+      withAuth.setRole(user, "00000000-0000-4000-8000-000000000002", 1, "hr"),
+    ).rejects.toMatchObject({ code: "not_authorized" });
+    await expect(withAuth.invite(user, someId, "hr")).rejects.toMatchObject({
+      code: "not_authorized",
+    });
+    expect(inviteByEmail).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * One set of person rules for both writers (rules.ts): the command line may place the first person
+ * as the root and creates people active; the application always names a manager and may create a
+ * person on leave.
+ */
+describe("parsePersonInput, shared by the command line and the application", () => {
+  const commandLine = { allowRoot: true, statuses: ["active"] } as const;
+  const application = { allowRoot: false, statuses: ["active", "on_leave"] } as const;
+  const valid = {
+    employeeNumber: "E-0001",
+    workEmail: "avery.quinn@example.com",
+    name: { given: "Avery", family: "Quinn" },
+    jobTitle: "Payroll specialist",
+    departmentId: someId,
+    locationId: someId,
+    startDate: new Date("2026-01-05"),
+    managerId: someId,
+  };
+
+  it("gives both callers the same checked person", () => {
+    const expected = { ...parsePersonInput(valid, commandLine) };
+    expect(parsePersonInput(valid, application)).toEqual(expected);
+    expect(expected).toMatchObject({ employmentStatus: "active", employeeNumber: "E-0001" });
+  });
+
+  it("accepts a root (no manager) from the command line only", () => {
+    const rootPerson = { ...valid, managerId: null };
+    expect(parsePersonInput(rootPerson, commandLine).managerId).toBeNull();
+    expect(() => parsePersonInput(rootPerson, application)).toThrow(/needs a manager/);
+  });
+
+  it("accepts on leave from the application only, and terminated from neither", () => {
+    const onLeave = { ...valid, employmentStatus: "on_leave" };
+    expect(parsePersonInput(onLeave, application).employmentStatus).toBe("on_leave");
+    expect(() => parsePersonInput(onLeave, commandLine)).toThrow(/status/);
+    for (const options of [commandLine, application]) {
+      expect(() => parsePersonInput({ ...valid, employmentStatus: "terminated" }, options)).toThrow(
+        /status/,
+      );
+    }
+  });
+
+  it.each([
+    ["a work email with a trailing newline", { workEmail: "avery.quinn@example.com\n" }],
+    ["an employee number with a trailing newline", { employeeNumber: "E-0001\n" }],
+    ["a work email on another domain", { workEmail: "avery.quinn@example.org" }],
+    ["a work email on a lookalike domain", { workEmail: "avery.quinn@example.com.evil.test" }],
+    ["an uppercase work email", { workEmail: "Avery.Quinn@example.com" }],
+    ["an empty job title", { jobTitle: "" }],
+    ["a name without a family name", { name: { given: "Avery" } }],
+    ["a name with an unknown part", { name: { given: "A", family: "Q", title: "Dr" } }],
+    ["a start date that is not a date", { startDate: "2026-01-05" }],
+    ["a manager id that is an operator object", { managerId: { $ne: null } }],
+    ["an unknown field", { version: 7 }],
+  ])("refuses %s for both callers", (_case, change) => {
+    for (const options of [commandLine, application]) {
+      expect(() => parsePersonInput({ ...valid, ...change }, options)).toThrow(
+        expect.objectContaining({ code: "invalid_input" }),
+      );
+    }
+  });
+
+  it("refuses an inherited or accessor field for both callers", () => {
+    const inherited = Object.assign(Object.create({ jobTitle: "Inherited" }), valid);
+    const withGetter = { ...valid };
+    Object.defineProperty(withGetter, "jobTitle", { get: () => "Changing", enumerable: true });
+    for (const options of [commandLine, application]) {
+      expect(() => parsePersonInput(inherited, options)).toThrow(/plain object/);
+      expect(() => parsePersonInput(withGetter, options)).toThrow(/plain value/);
+    }
   });
 });
 
