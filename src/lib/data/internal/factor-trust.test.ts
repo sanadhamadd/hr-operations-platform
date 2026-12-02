@@ -1,0 +1,168 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+
+import { describe, expect, it, vi } from "vitest";
+
+// The policy module is server-only; outside Next.js the marker package would throw.
+vi.mock("server-only", () => ({}));
+
+const { resetMarginSeconds, secondFactorState } = await import("./policy");
+
+const totp = (id: string) => ({ id, type: "totp" });
+const session = (
+  aal: "aal1" | "aal2",
+  verifiedFactors: { id: string; type: string }[],
+  issuedAt = 1_800_000_000,
+) => ({ aal, verifiedFactors, issuedAt });
+
+describe("an HR member's two-factor standing", () => {
+  it("is ok at aal2 when every verified factor is a trusted TOTP factor", () => {
+    expect(secondFactorState(session("aal2", [totp("t1")]), { trustedFactorIds: ["t1"] })).toBe(
+      "ok",
+    );
+  });
+
+  it("needs the challenge at aal1 with trusted factors", () => {
+    expect(secondFactorState(session("aal1", [totp("t1")]), { trustedFactorIds: ["t1"] })).toBe(
+      "challenge",
+    );
+  });
+
+  it("needs enrolment without any verified factor, whatever the registry lists", () => {
+    expect(secondFactorState(session("aal1", []), null)).toBe("enrol");
+    // Hunter T10 v3 residual A: a registry id with no verified factor is no trusted factor.
+    expect(secondFactorState(session("aal2", []), { trustedFactorIds: ["t1"] })).toBe("enrol");
+  });
+
+  it.each([
+    ["an untrusted TOTP factor", [totp("t1"), totp("t2")], ["t1"]],
+    ["no registry entry", [totp("t1")], undefined],
+    // Hunter T10 v2 item 1: a factor of another type is never invisible to the rule.
+    [
+      "a verified phone factor beside a trusted TOTP factor",
+      [totp("t1"), { id: "p1", type: "phone" }],
+      ["t1", "p1"],
+    ],
+  ])("needs a reset with %s, even at aal2", (_case, factors, trusted) => {
+    expect(
+      secondFactorState(session("aal2", factors), trusted ? { trustedFactorIds: trusted } : null),
+    ).toBe("reset-needed");
+  });
+
+  it("refuses a token issued no later than five seconds after the last reset (C's T10a1 note 4)", () => {
+    const resetAt = new Date(1_800_000_000_750); // milliseconds; floor to seconds is 1_800_000_000
+    const earliest = 1_800_000_000 + resetMarginSeconds;
+    const trust = { trustedFactorIds: ["t1"], resetAt };
+    expect(secondFactorState(session("aal2", [totp("t1")], earliest - 1), trust)).toBe(
+      "reset-needed",
+    );
+    expect(secondFactorState(session("aal2", [totp("t1")], earliest), trust)).toBe("reset-needed");
+    expect(secondFactorState(session("aal2", [totp("t1")], earliest + 1), trust)).toBe("ok");
+  });
+});
+
+const root = process.cwd();
+
+function sourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sourceFiles(path);
+    return /\.(ts|tsx|mts|js|mjs)$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)
+      ? [relative(root, path).split(sep).join("/")]
+      : [];
+  });
+}
+
+const collectionName = ["factor", "Trust"].join("");
+
+/**
+ * The application files that may name the trust registry: where it is defined, created, granted,
+ * read and written. Anything else naming it could change which factors count as trusted (C's
+ * T10a1 note 7: exact files, tests/data/support.ts the only test-side writer). src, scripts and
+ * tests are all scanned.
+ */
+const allowed = [
+  "src/lib/data/internal/collections.ts",
+  "src/lib/data/internal/migrations/0005-factor-trust.ts",
+  "src/lib/data/internal/migrations/index.ts",
+  "src/lib/data/internal/security/roles.ts",
+  "src/lib/data/internal/policy.ts",
+  // The people service and the provisioner join this list when they start writing it (Hunter
+  // T10a1 L3).
+  "tests/data/support.ts",
+];
+
+function namers(files: ReadonlyMap<string, string>): string[] {
+  return [...files]
+    .filter(([path, text]) => text.includes(collectionName) && !allowed.includes(path))
+    .map(([path]) => path);
+}
+
+describe("the trust registry", () => {
+  it("is named only where it is defined, created, granted, read and written", () => {
+    const files = new Map(
+      ["src", "scripts", "tests"]
+        .flatMap((directory) => {
+          try {
+            return sourceFiles(join(root, directory));
+          } catch {
+            return [];
+          }
+        })
+        .filter(
+          (file) =>
+            !file.startsWith("tests/") ||
+            file === "tests/data/support.ts" ||
+            !/\.test\./.test(file),
+        )
+        .map((file) => [file, readFileSync(join(root, file), "utf8")]),
+    );
+    expect(namers(files)).toEqual([]);
+  });
+
+  it("would catch another file naming it (fixture)", () => {
+    const fixture = new Map([
+      ["src/app/example.ts", `db.collection("${collectionName}")`],
+      ["tests/integration/support.ts", `collections.${collectionName}`],
+      ["src/lib/data/internal/policy.ts", `collections.${collectionName}`],
+    ]);
+    expect(namers(fixture)).toEqual(["src/app/example.ts", "tests/integration/support.ts"]);
+  });
+});
+
+describe("the authenticator settings", () => {
+  const config = readFileSync(join(root, "supabase", "config.toml"), "utf8");
+
+  /** The key/value lines of one [section] of the config, up to the next section. */
+  function section(name: string): Record<string, string> {
+    const start = config.indexOf(`\n[${name}]\n`);
+    if (start < 0) return {};
+    const rest = config.slice(start + name.length + 4);
+    const end = rest.search(/\n\[/);
+    const body = end < 0 ? rest : rest.slice(0, end);
+    return Object.fromEntries(
+      [...body.matchAll(/^\s*([a-z_]+)\s*=\s*(.+?)\s*$/gm)].map((match) => [match[1], match[2]]),
+    );
+  }
+
+  it("enable TOTP, with at most two authenticators per account", () => {
+    expect(section("auth.mfa.totp")).toMatchObject({
+      enroll_enabled: "true",
+      verify_enabled: "true",
+    });
+    expect(section("auth.mfa").max_enrolled_factors).toBe("2");
+  });
+
+  it("keep every other factor type off (Hunter T10 v2 item 1)", () => {
+    for (const other of ["auth.mfa.phone", "auth.mfa.web_authn"]) {
+      expect(section(other), other).toMatchObject({
+        enroll_enabled: "false",
+        verify_enabled: "false",
+      });
+    }
+    const types = [...config.matchAll(/^\[auth\.mfa\.([a-z_]+)\]$/gm)].map((match) => match[1]);
+    expect(types.sort()).toEqual(["phone", "totp", "web_authn"]);
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

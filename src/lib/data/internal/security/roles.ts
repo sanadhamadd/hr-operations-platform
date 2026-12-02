@@ -39,6 +39,7 @@ export const appRole: RoleSpec = {
       collections.people,
       collections.memberships,
       collections.permissions,
+      collections.factorTrust,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
@@ -59,6 +60,8 @@ export const peopleAdminRole: RoleSpec = {
     { collection: collections.locations, actions: ["find"] },
     { collection: collections.orgGuards, actions: ["find", "update"] },
     { collection: collections.permissions, actions: ["find"] },
+    // No factorTrust grant yet: the people-admin write arrives with recordEnrolment (T10b, Hunter
+    // T10a1 M1).
   ],
 };
 
@@ -79,6 +82,7 @@ export const provisionerRole: RoleSpec = {
     { collection: collections.departments, actions: ["find"] },
     { collection: collections.locations, actions: ["find"] },
     { collection: collections.orgGuards, actions: ["find", "update"] },
+    { collection: collections.factorTrust, actions: ["find", "insert", "update"] },
     { collection: null, actions: ["listCollections"] },
   ],
 };

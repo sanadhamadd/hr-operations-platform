@@ -28,10 +28,60 @@ export type Capabilities = {
   readonly managesPeople: boolean;
   readonly departmentId: string;
   readonly locationId: string;
+  /**
+   * Where an HR member stands on two-factor sign-in (secondFactorState); "ok" for everyone else.
+   * Computed and carried, not yet enforced: the capability rule that uses it comes next (T10a1b).
+   */
+  readonly secondFactor: SecondFactorState;
   /** The ids of the people who report directly to this user, read once per Capabilities. */
   directReportIds(): Promise<readonly string[]>;
   readonly [capabilitiesBrand]: true;
 };
+
+/**
+ * An HR member's two-factor standing:
+ * - "ok": aal2, at least one verified factor, and every verified factor a trusted TOTP factor;
+ * - "challenge": the same factors, but the session is only aal1;
+ * - "enrol": no verified factor yet;
+ * - "reset-needed": a verified factor of another type or not trusted, or a token issued no later
+ *   than five seconds after the last authenticator reset.
+ */
+export type SecondFactorState = "ok" | "challenge" | "enrol" | "reset-needed";
+
+/** The trust registry's record for one account: the factors the app trusts, and the last reset. */
+export type FactorTrust = { trustedFactorIds?: readonly unknown[]; resetAt?: Date };
+
+/**
+ * How many seconds after an authenticator reset a token must be issued to count. resetAt comes
+ * from the database clock and iat from the Auth server's; the margin absorbs a small skew, and a
+ * token issued exactly at the margin is refused too.
+ */
+export const resetMarginSeconds = 5;
+
+/**
+ * The two-factor standing of a session against the trust registry. A trusted factor is a verified
+ * factor whose id is in trustedFactorIds; an id in the registry with no verified factor counts for
+ * nothing (Hunter T10 v3 residual A).
+ */
+export function secondFactorState(
+  session: Pick<VerifiedSession, "aal" | "verifiedFactors" | "issuedAt">,
+  trust: FactorTrust | null,
+): SecondFactorState {
+  const resetAt = trust?.resetAt;
+  if (resetAt instanceof Date && !Number.isNaN(resetAt.getTime())) {
+    const earliest = Math.floor(resetAt.getTime() / 1000) + resetMarginSeconds;
+    if (!(session.issuedAt > earliest)) return "reset-needed";
+  }
+  if (session.verifiedFactors.length === 0) return "enrol";
+  const trusted = new Set(
+    (trust?.trustedFactorIds ?? []).filter((id): id is string => typeof id === "string"),
+  );
+  const allTrustedTotp = session.verifiedFactors.every(
+    (factor) => factor.type === "totp" && trusted.has(factor.id),
+  );
+  if (!allTrustedTotp) return "reset-needed";
+  return session.aal === "aal2" ? "ok" : "challenge";
+}
 
 export type DenialReason = "invalid-identity" | "no-membership" | "disabled" | "no-person" | "left";
 
@@ -182,6 +232,18 @@ export async function resolveCapabilities(session: VerifiedSession): Promise<Cap
   const permissions = Array.isArray(grant?.grants)
     ? grant.grants.filter((value): value is string => typeof value === "string")
     : [];
+  // Read only for HR members: everyone else's standing is "ok".
+  const secondFactor: SecondFactorState =
+    role === "hr"
+      ? secondFactorState(
+          session,
+          await read(() =>
+            db
+              .collection<{ _id: string } & FactorTrust>(collections.factorTrust)
+              .findOne({ _id: authUserId }, { maxTimeMS: readTimeLimitMs }),
+          ),
+        )
+      : "ok";
   let reports: Promise<readonly string[]> | undefined;
 
   const caps = Object.freeze({
@@ -193,6 +255,7 @@ export async function resolveCapabilities(session: VerifiedSession): Promise<Cap
     managesPeople: role === "hr" && permissions.includes("people.manage"),
     departmentId: String(person.departmentId),
     locationId: String(person.locationId),
+    secondFactor,
     directReportIds() {
       reports ??= read(async () => {
         const rows = await db

@@ -50,6 +50,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
   return {
     hrApp: [
       on("auditEvents", ["find"]),
+      on("factorTrust", ["find"]),
       on("departments", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find"]),
@@ -69,6 +70,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       // Collection options only, to refuse writes before migration 4 (never documents).
       on("", ["listCollections"]),
       on("auditEvents", ["insert"]),
+      on("factorTrust", ["find", "insert", "update"]),
       on("departments", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find", "insert", "update"]),
@@ -88,6 +90,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("auditEvents", ["find"]),
       on("departments", ["find"]),
       on("exampleItems", ["find"]),
+      on("factorTrust", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find"]),
       on("orgGuards", ["find", "insert"]),

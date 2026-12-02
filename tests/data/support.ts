@@ -222,4 +222,31 @@ export async function rawGrant(root: Db, userId: string): Promise<void> {
   );
 }
 
+/**
+ * Writes the trust registry directly, as root: the factor ids the app trusts for an account and,
+ * optionally, the time of its last authenticator reset. For tests only; in the application only
+ * the people service and the provisioner write this collection (a scan keeps it so).
+ */
+export async function writeFactorTrust(
+  root: Db,
+  userId: string,
+  trust: { trustedFactorIds: string[]; resetAt?: Date },
+): Promise<void> {
+  // The entry becomes exactly `trust`: a resetAt left out is cleared, and the version moves on
+  // every write, as the application's writers will do (Hunter T10a1 L4).
+  await root.collection<Document>(collections.factorTrust).updateOne(
+    { _id: userId as never },
+    {
+      $set: {
+        trustedFactorIds: trust.trustedFactorIds,
+        ...(trust.resetAt ? { resetAt: trust.resetAt } : {}),
+        updatedAt: new Date(),
+      },
+      ...(trust.resetAt ? {} : { $unset: { resetAt: "" } }),
+      $inc: { version: 1 },
+    },
+    { upsert: true },
+  );
+}
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
