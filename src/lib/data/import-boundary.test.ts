@@ -181,7 +181,7 @@ function violationsIn(file: string, source: string): string[] {
       }
       // The contract suite reads MongoDB as the application does (eslint.config.mjs).
       if (
-        file === "tests/integration/membership-contract.test.ts" &&
+        file === "tests/integration/account-states.test.ts" &&
         (target === "internal/policy" || target === "internal/client")
       ) {
         return [];
@@ -439,11 +439,11 @@ describe("the no-restricted-imports rule", () => {
       'import { value } from "../data/internal/provisioner/provisioner";',
     ],
     [
-      "tests/integration/membership-contract.test.ts",
+      "tests/integration/account-states.test.ts",
       'import { value } from "@/lib/data/internal/policy";',
     ],
     [
-      "tests/integration/membership-contract.test.ts",
+      "tests/integration/account-states.test.ts",
       'import { value } from "@/lib/data/internal/client";',
     ],
     ["src/lib/auth/session.ts", 'import { value } from "@/lib/data/internal/policy";'],
@@ -476,11 +476,11 @@ describe("the no-restricted-imports rule", () => {
     // The contract suite's exception is exact too: one file, two modules (Hunter T6b1 M2).
     ["tests/integration/session.test.ts", 'import { value } from "@/lib/data/internal/policy";'],
     [
-      "tests/integration/membership-contract.test.ts",
+      "tests/integration/account-states.test.ts",
       'import { value } from "@/lib/data/internal/setup";',
     ],
     [
-      "tests/integration/membership-contract.test.ts",
+      "tests/integration/account-states.test.ts",
       'import { value } from "@/lib/data/internal/provisioner/provisioner";',
     ],
   ])("refuses %s: %s, in the scan and the lint rule", async (file, code) => {

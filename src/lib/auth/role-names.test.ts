@@ -4,22 +4,16 @@ import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /*
- * PostgreSQL stores the HR role under an older name; everywhere else it is "hr". The old name may appear
- * only where PostgreSQL is written or read on purpose, until its membership table is retired. Any
- * other file naming it would be translating roles of its own, which the session move must not
- * depend on.
+ * PostgreSQL stored the HR role under an older name; memberships now live in MongoDB, where it is
+ * "hr". No file may use the old name, except the one test that still calls PostgreSQL's old write
+ * function to prove the data API refuses it, until the migration that drops the function.
  */
 const oldName = ["hr", "admin"].join("_");
 
 const allowed = [
-  // Writes PostgreSQL's membership alongside MongoDB until PostgreSQL's table is retired.
-  "src/lib/auth/provisioning.ts",
-  "src/lib/auth/provisioning.test.ts",
-  // Integration tests of PostgreSQL's own functions, retired with them.
+  // The integration test proving the data API refuses the old write function, until the database
+  // migration that drops it.
   "tests/integration/access.test.ts",
-  // The contract suite, which seeds and compares both stores.
-  "tests/integration/membership-contract.test.ts",
-  "tests/integration/support.ts",
 ];
 
 const root = process.cwd();
@@ -57,8 +51,13 @@ describe("PostgreSQL's name for the HR role", () => {
       // The session reads MongoDB now, so the access module may no longer translate the old role.
       ["src/lib/auth/access.ts", `role === "${oldName}"`],
       ["src/lib/auth/provisioning.ts", `new_role: "${oldName}"`],
+      ["tests/integration/access.test.ts", `new_role: "${oldName}"`],
     ]);
-    expect(unexpectedNamers(fixture)).toEqual(["src/app/example.ts", "src/lib/auth/access.ts"]);
+    expect(unexpectedNamers(fixture)).toEqual([
+      "src/app/example.ts",
+      "src/lib/auth/access.ts",
+      "src/lib/auth/provisioning.ts",
+    ]);
   });
 });
 
