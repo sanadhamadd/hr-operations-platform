@@ -15,10 +15,18 @@ import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { directoryCollation } from "@/lib/data/internal/migrations/0006-paging-indexes";
-import { resolveCapabilities, type Capabilities } from "@/lib/data/internal/policy";
+import type { Capabilities } from "@/lib/data/internal/policy";
 
 import type { TestDatabase } from "../support";
-import { addMember, addOrg, addPerson, useAppDatabase, type Org, sessionFor } from "./fixtures";
+import {
+  addMember,
+  addOrg,
+  addPerson,
+  capsFor,
+  useAppDatabase,
+  type Org,
+  sessionFor,
+} from "./fixtures";
 
 /*
  * Paging the directory and history past one page (D3, Hunter T8a M1 and M2): every record once, in
@@ -91,8 +99,8 @@ beforeAll(async () => {
 
   const employee = await addMember(root, org);
   const hr = await addMember(root, org, { role: "hr", permissions: [] });
-  v.employee = await resolveCapabilities(sessionFor(employee.authUserId));
-  v.hr = await resolveCapabilities(sessionFor(hr.authUserId));
+  v.employee = await capsFor(sessionFor(employee.authUserId));
+  v.hr = await capsFor(sessionFor(hr.authUserId));
 
   for (const [key, count] of [
     ["d200", 200],

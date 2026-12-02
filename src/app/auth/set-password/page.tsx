@@ -38,6 +38,7 @@ function signedInViewer(viewer: Viewer | null): Viewer {
     case "allow":
     case "no-membership":
     case "disabled":
+    case "second-factor":
     case "forbidden":
       return viewer as Viewer;
     default:

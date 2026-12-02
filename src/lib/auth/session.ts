@@ -8,6 +8,7 @@ import {
   AccessDenied,
   assertCapabilities,
   DataUnavailable,
+  isCapabilities,
   resolveCapabilities,
   type Capabilities,
 } from "@/lib/data/internal/policy";
@@ -63,6 +64,17 @@ export async function viewerFor(
     if (!session) return null;
     ({ email, authUserId: userId } = session);
     const capabilities = await resolveCapabilities(session);
+    if (!isCapabilities(capabilities)) {
+      // An HR member whose second factor is not in order: signed in, but with no access until it
+      // is; the state words the message and, later, picks the next step.
+      return {
+        userId,
+        email,
+        membership: null,
+        refusal: "second-factor",
+        reason: capabilities.state,
+      };
+    }
     return {
       userId,
       email,
@@ -114,6 +126,7 @@ async function requireAccess(area: AccessArea): Promise<AuthorizedViewer> {
       return redirect(unavailablePath);
     case "no-membership":
     case "disabled":
+    case "second-factor":
     case "forbidden":
       return redirect(accessDeniedPath);
     default:
@@ -155,6 +168,7 @@ export async function authorizeApiRequest(
       return refusalResponse(decision, 503);
     case "no-membership":
     case "disabled":
+    case "second-factor":
     case "forbidden":
       return refusalResponse(decision, 403);
     default:

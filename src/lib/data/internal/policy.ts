@@ -28,11 +28,6 @@ export type Capabilities = {
   readonly managesPeople: boolean;
   readonly departmentId: string;
   readonly locationId: string;
-  /**
-   * Where an HR member stands on two-factor sign-in (secondFactorState); "ok" for everyone else.
-   * Computed and carried, not yet enforced: the capability rule that uses it comes next (T10a1b).
-   */
-  readonly secondFactor: SecondFactorState;
   /** The ids of the people who report directly to this user, read once per Capabilities. */
   directReportIds(): Promise<readonly string[]>;
   readonly [capabilitiesBrand]: true;
@@ -47,6 +42,16 @@ export type Capabilities = {
  *   than five seconds after the last authenticator reset.
  */
 export type SecondFactorState = "ok" | "challenge" | "enrol" | "reset-needed";
+
+/**
+ * What resolveCapabilities returns for an active, current HR member whose second factor is not
+ * "ok": who it is and what the member must do next, and nothing that grants access. It is never
+ * registered, so assertCapabilities, actingUserFor and every access function refuse it.
+ */
+export type PendingSecondFactor = {
+  readonly authUserId: string;
+  readonly state: Exclude<SecondFactorState, "ok">;
+};
 
 /** The trust registry's record for one account: the factors the app trusts, and the last reset. */
 export type FactorTrust = { trustedFactorIds?: readonly unknown[]; resetAt?: Date };
@@ -149,6 +154,14 @@ function openRegistry(): WeakSet<object> {
 
 const issued = openRegistry();
 
+/**
+ * Whether `value` is capabilities this module resolved: a look-alike, a pending second factor or
+ * anything else is not. Uses the method captured at load, as assertCapabilities does.
+ */
+export function isCapabilities(value: unknown): value is Capabilities {
+  return typeof value === "object" && value !== null && weakSetHas.call(issued, value);
+}
+
 /** Throws unless `caps` came from resolveCapabilities, whatever its static type claims. */
 export function assertCapabilities(caps: Capabilities): void {
   if (typeof caps !== "object" || caps === null || !weakSetHas.call(issued, caps)) {
@@ -195,7 +208,9 @@ const readTimeLimitMs = 2_000;
  * Resolves the capabilities of the account the Auth server verified. `session` must come from
  * src/lib/auth/session.ts, which alone builds it; any other object is refused.
  */
-export async function resolveCapabilities(session: VerifiedSession): Promise<Capabilities> {
+export async function resolveCapabilities(
+  session: VerifiedSession,
+): Promise<Capabilities | PendingSecondFactor> {
   assertVerifiedSession(session);
   const { authUserId } = session;
   if (typeof authUserId !== "string" || !accountIdPattern.test(authUserId)) {
@@ -232,18 +247,20 @@ export async function resolveCapabilities(session: VerifiedSession): Promise<Cap
   const permissions = Array.isArray(grant?.grants)
     ? grant.grants.filter((value): value is string => typeof value === "string")
     : [];
-  // Read only for HR members: everyone else's standing is "ok".
-  const secondFactor: SecondFactorState =
-    role === "hr"
-      ? secondFactorState(
-          session,
-          await read(() =>
-            db
-              .collection<{ _id: string } & FactorTrust>(collections.factorTrust)
-              .findOne({ _id: authUserId }, { maxTimeMS: readTimeLimitMs }),
-          ),
-        )
-      : "ok";
+  // An HR member gets capabilities only with a second factor in order; everyone else needs none.
+  // The registry is read after the membership and person checks, so a disabled or departed HR
+  // member is refused as such, whatever their factors.
+  if (role === "hr") {
+    const state = secondFactorState(
+      session,
+      await read(() =>
+        db
+          .collection<{ _id: string } & FactorTrust>(collections.factorTrust)
+          .findOne({ _id: authUserId }, { maxTimeMS: readTimeLimitMs }),
+      ),
+    );
+    if (state !== "ok") return Object.freeze({ authUserId, state });
+  }
   let reports: Promise<readonly string[]> | undefined;
 
   const caps = Object.freeze({
@@ -255,7 +272,6 @@ export async function resolveCapabilities(session: VerifiedSession): Promise<Cap
     managesPeople: role === "hr" && permissions.includes("people.manage"),
     departmentId: String(person.departmentId),
     locationId: String(person.locationId),
-    secondFactor,
     directReportIds() {
       reports ??= read(async () => {
         const rows = await db

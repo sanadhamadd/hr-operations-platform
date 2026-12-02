@@ -9,10 +9,10 @@ import { ReadRefused } from "@/lib/data/access/people";
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
-import { resolveCapabilities, type Capabilities } from "@/lib/data/internal/policy";
+import type { Capabilities } from "@/lib/data/internal/policy";
 
 import type { TestDatabase } from "../support";
-import { addMember, addOrg, useAppDatabase, type Org, sessionFor } from "./fixtures";
+import { addMember, addOrg, capsFor, useAppDatabase, type Org, sessionFor } from "./fixtures";
 
 let db: TestDatabase;
 let root: Db;
@@ -43,9 +43,7 @@ beforeAll(async () => {
     peopleHr: { role: "hr", permissions: ["people.manage"] },
   })) {
     const member = await addMember(root, org, membership);
-    viewers[kind as keyof typeof viewers] = await resolveCapabilities(
-      sessionFor(member.authUserId),
-    );
+    viewers[kind as keyof typeof viewers] = await capsFor(sessionFor(member.authUserId));
   }
 
   const personTarget = { type: "person", id: subject.person._id };

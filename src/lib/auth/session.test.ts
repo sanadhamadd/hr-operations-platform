@@ -11,8 +11,8 @@ vi.mock("@/lib/supabase/server", () => ({ createClient: async () => client }));
 
 // Stand-ins for the policy module, which only session.ts may import: the same error classes the
 // session checks for, and a resolver each test controls.
-const { AccessDenied, DataUnavailable, resolveCapabilities, assertCapabilities } = vi.hoisted(
-  () => {
+const { AccessDenied, DataUnavailable, resolveCapabilities, assertCapabilities, issued } =
+  vi.hoisted(() => {
     class AccessDenied extends Error {
       constructor(readonly reason: string) {
         super(`Access denied: ${reason}.`);
@@ -24,14 +24,17 @@ const { AccessDenied, DataUnavailable, resolveCapabilities, assertCapabilities }
       DataUnavailable,
       resolveCapabilities: vi.fn(),
       assertCapabilities: vi.fn(),
+      /** What the stand-in isCapabilities accepts, as the real registry would. */
+      issued: new WeakSet<object>(),
     };
-  },
-);
+  });
 vi.mock("@/lib/data/internal/policy", () => ({
   AccessDenied,
   DataUnavailable,
   resolveCapabilities,
   assertCapabilities,
+  isCapabilities: (value: unknown) =>
+    typeof value === "object" && value !== null && issued.has(value),
 }));
 
 const { authorizeApiRequest, requireEmployeeAccess, viewerFor } = await import("./session");
@@ -56,6 +59,11 @@ function authClient(userError?: unknown) {
 }
 
 const capabilities = { role: "manager", managesPeople: false } as never;
+issued.add(capabilities);
+const hrCapabilities = { role: "hr", managesPeople: false } as never;
+issued.add(hrCapabilities);
+/** What the policy module returns for an HR member whose second factor is not in order. */
+const pending = (state: string) => Object.freeze({ authUserId: userId, state });
 
 beforeEach(() => {
   client = authClient();
@@ -99,6 +107,29 @@ describe("viewerFor", () => {
       membership: null,
       refusal,
       reason,
+    });
+  });
+
+  it.each(["challenge", "enrol", "reset-needed"])(
+    "refuses an HR member whose second factor is %s, keeping the state as the reason",
+    async (state) => {
+      resolveCapabilities.mockResolvedValue(pending(state));
+      const viewer = await viewerFor(authClient() as never);
+      expect(viewer).toEqual({
+        userId,
+        email: "pat.lee@example.com",
+        membership: null,
+        refusal: "second-factor",
+        reason: state,
+      });
+    },
+  );
+
+  it("refuses a resolved value that only looks like capabilities", async () => {
+    resolveCapabilities.mockResolvedValue({ role: "hr", managesPeople: true });
+    expect(await viewerFor(authClient() as never)).toMatchObject({
+      membership: null,
+      refusal: "second-factor",
     });
   });
 
@@ -189,6 +220,30 @@ describe("the entry points", () => {
     const { response } = await authorizeApiRequest("hr");
     expect(response!.status).toBe(403);
     expect(await response!.json()).toEqual({ error: "forbidden" });
+  });
+
+  it.each(["employee", "hr"] as const)(
+    "answers a pending second factor in the %s API with 403 second-factor",
+    async (area) => {
+      resolveCapabilities.mockResolvedValue(pending("challenge"));
+      const { response } = await authorizeApiRequest(area);
+      expect(response!.status).toBe(403);
+      expect(await response!.json()).toEqual({ error: "second-factor" });
+      expect(response!.headers.get("cache-control")).toBe("private, no-store");
+    },
+  );
+
+  it("lets an HR member with a second factor in order into the HR API", async () => {
+    resolveCapabilities.mockResolvedValue(hrCapabilities);
+    const { viewer } = await authorizeApiRequest("hr");
+    expect(viewer).toMatchObject({ membership: { role: "hr" }, capabilities: hrCapabilities });
+  });
+
+  it("sends a page to /access-denied for a pending second factor", async () => {
+    resolveCapabilities.mockResolvedValue(pending("enrol"));
+    await expect(requireEmployeeAccess()).rejects.toMatchObject({
+      digest: expect.stringContaining("/access-denied"),
+    });
   });
 
   it("sends a page to the unavailable page during an outage", async () => {

@@ -8,8 +8,14 @@ vi.mock("server-only", () => ({}));
 
 const { actingUserFor } = await import("../access/acting-user");
 const { createVerifiedSessionForTests } = await import("@/lib/auth/verified-session");
-const { assertRegistryDescriptor, audienceOf, resolveCapabilities, AccessDenied, DataUnavailable } =
-  await import("./policy");
+const {
+  assertRegistryDescriptor,
+  audienceOf,
+  isCapabilities,
+  resolveCapabilities,
+  AccessDenied,
+  DataUnavailable,
+} = await import("./policy");
 type Capabilities = import("./policy").Capabilities;
 
 const root = process.cwd();
@@ -102,6 +108,40 @@ describe("the acting user for the people service", () => {
     const loaders = applicationFiles().filter((file) => peopleServiceLoads(read(file)) > 0);
     expect(loaders.filter((file) => !file.startsWith("src/lib/data/access/"))).toEqual([]);
   });
+
+  /**
+   * The pages and routes that could reach an acting user without actingUserFor, which asserts
+   * resolved capabilities: a pending second factor is never resolved, so an HR member at aal1 can
+   * never act (B's T10a1c note 1).
+   */
+  const appPathsAroundActingUserFor = (files: Record<string, string>) =>
+    Object.entries(files)
+      .filter(([file]) => file.startsWith("src/app/"))
+      .filter(([, source]) => peopleServiceLoads(source) > 0 || actingUserReferences(source) > 0)
+      .map(([file]) => file);
+
+  it("is reached from pages and routes only through actingUserFor", () => {
+    const app = Object.fromEntries(
+      applicationFiles()
+        .filter((file) => file.startsWith("src/app/"))
+        .map((file) => [file, read(file)]),
+    );
+    expect(Object.keys(app).length).toBeGreaterThan(0);
+    expect(appPathsAroundActingUserFor(app)).toEqual([]);
+  });
+
+  it("catches a route that goes around actingUserFor (fixture)", () => {
+    expect(
+      appPathsAroundActingUserFor({
+        "src/app/api/admin/act/route.ts":
+          'const { actingUser } = await import("@/lib/data/internal/privileged/people-service");',
+        "src/app/api/admin/named/route.ts": "const user = service.actingUser({ userId });",
+        "src/app/api/admin/allowed/route.ts":
+          'import { actingUserFor } from "@/lib/data/access/acting-user";',
+        "src/lib/elsewhere.ts": "const user = actingUser({ userId });",
+      }),
+    ).toEqual(["src/app/api/admin/act/route.ts", "src/app/api/admin/named/route.ts"]);
+  });
 });
 
 describe("capabilities", () => {
@@ -142,6 +182,17 @@ describe("capabilities", () => {
     const forged = Object.freeze({ departmentId: "d1", locationId: "l1" }) as Capabilities;
     expect(() => audienceOf(forged)).toThrow(/Resolved capabilities/);
     expect(() => actingUserFor(forged)).toThrow(/Resolved capabilities/);
+    expect(isCapabilities(forged)).toBe(false);
+  });
+
+  it("are told apart from a pending second factor and from look-alikes", () => {
+    const authUserId = "00000000-0000-4000-8000-000000000001";
+    const pending = Object.freeze({ authUserId, state: "challenge" });
+    const lookalike = Object.freeze({ authUserId, role: "hr", isHr: true, state: "ok" });
+    for (const value of [pending, lookalike, null, undefined, authUserId, {}]) {
+      expect(isCapabilities(value)).toBe(false);
+    }
+    expect(() => actingUserFor(pending as never)).toThrow(/Resolved capabilities/);
   });
 });
 
@@ -199,7 +250,11 @@ describe("capabilities across module copies (Hunter T5a L4)", () => {
     const caps = await routeHandlerCopy.resolveCapabilities(
       createVerifiedSessionForTests({ authUserId: userId }),
     );
-    expect(serverComponentCopy.audienceOf(caps)).toEqual({ departmentId: "d1", locationId: "l1" });
+    expect(serverComponentCopy.isCapabilities(caps)).toBe(true);
+    expect(serverComponentCopy.audienceOf(caps as Capabilities)).toEqual({
+      departmentId: "d1",
+      locationId: "l1",
+    });
   });
 
   it("still refuse a hand-made object in every copy", async () => {

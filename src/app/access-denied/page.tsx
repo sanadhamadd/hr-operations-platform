@@ -14,7 +14,7 @@ import {
 import { getViewer } from "@/lib/auth/session";
 import { employeePortal } from "@/lib/navigation";
 
-import { loginMessages } from "../login/messages";
+import { loginMessages, secondFactorMessages } from "../login/messages";
 
 export const metadata: Metadata = { title: "Access denied" };
 
@@ -29,6 +29,11 @@ function messageFor(decision: AccessDecision, reason?: string): string {
       return reason === "left" ? loginMessages.left : loginMessages.disabled;
     case "no-membership":
       return loginMessages["no-membership"];
+    case "second-factor":
+      return (
+        secondFactorMessages[reason as keyof typeof secondFactorMessages] ??
+        secondFactorMessages.challenge
+      );
     case "allow":
     case "forbidden":
       return "Your account does not have access to that page.";

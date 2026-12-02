@@ -6,8 +6,11 @@ export type Membership = {
   status: MembershipStatus;
 };
 
-/** Why a signed-in user may not use the platform, as the session found it. */
-export type Refusal = "no-membership" | "disabled" | "unavailable";
+/**
+ * Why a signed-in user may not use the platform, as the session found it. "second-factor": an HR
+ * member whose second factor is not in order; the reason says which step is missing.
+ */
+export type Refusal = "no-membership" | "disabled" | "second-factor" | "unavailable";
 
 /**
  * The signed-in user. The membership always comes from the database, never from the request: it is
@@ -27,7 +30,13 @@ export type Viewer = {
 export type AccessArea = "employee" | "hr";
 
 export type AccessDecision =
-  "allow" | "unauthenticated" | "no-membership" | "disabled" | "forbidden" | "unavailable";
+  | "allow"
+  | "unauthenticated"
+  | "no-membership"
+  | "disabled"
+  | "second-factor"
+  | "forbidden"
+  | "unavailable";
 
 export const loginPath = "/login";
 export const accessDeniedPath = "/access-denied";

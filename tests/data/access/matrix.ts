@@ -4,8 +4,21 @@
  * src/lib/data/access/matrix-meta.test.ts fails when an exported function has no entry here.
  */
 
+/**
+ * HR members whose second factor is not in order. Each viewer is the real pending object
+ * resolveCapabilities returns for them, never capabilities, so every access function refuses it as
+ * it refuses a forged object.
+ */
+export const pendingKinds = [
+  "hrAal1",
+  "hrUntrustedFactor",
+  "hrOtherFactorType",
+  "hrBeforeReset",
+] as const;
+
 export const viewerKinds = [
   "forged",
+  ...pendingKinds,
   "employee",
   "colleague",
   "teamManager",
@@ -59,9 +72,13 @@ const hidden: Outcome = { hidden: true };
 const allow = (keys: readonly string[], check?: (result: unknown, world: World) => boolean) => ({
   allow: { keys, check },
 });
+/** The viewers that were never resolved to capabilities: refused before any read. */
+const unresolved = Object.fromEntries(
+  ["forged", ...pendingKinds].map((kind) => [kind, forged]),
+) as Record<"forged" | (typeof pendingKinds)[number], Outcome>;
 const everyone = (outcome: Outcome) =>
   Object.fromEntries(
-    viewerKinds.map((kind) => [kind, kind === "forged" ? forged : outcome]),
+    viewerKinds.map((kind) => [kind, kind in unresolved ? forged : outcome]),
   ) as Record<ViewerKind, Outcome>;
 
 type Page = { people: { id: string }[] };
@@ -88,7 +105,7 @@ export const matrix: Entry[] = [
     case: "the employee",
     call: (fn, caps, world) => fn(caps as never, world.employeeId as never),
     expect: {
-      forged,
+      ...unresolved,
       employee: allow(full),
       colleague: allow(directory),
       teamManager: allow(related),
@@ -104,7 +121,7 @@ export const matrix: Entry[] = [
     case: "a leaver",
     call: (fn, caps, world) => fn(caps as never, world.leaverId as never),
     expect: {
-      forged,
+      ...unresolved,
       employee: hidden,
       colleague: hidden,
       teamManager: hidden,
@@ -138,7 +155,7 @@ export const matrix: Entry[] = [
       ),
     expect: {
       ...everyone(refused),
-      forged,
+      ...unresolved,
       hr: allow(listingLeaver),
       peopleHr: allow(listingLeaver),
     },
@@ -149,7 +166,7 @@ export const matrix: Entry[] = [
     case: "direct reports",
     call: (fn, caps) => fn(caps as never),
     expect: {
-      forged,
+      ...unresolved,
       employee: refused,
       colleague: refused,
       teamManager: allow(related, (result, world) => {
@@ -176,7 +193,7 @@ export const matrix: Entry[] = [
         });
       return {
         ...everyone(refused),
-        forged,
+        ...unresolved,
         teamManager: team(related),
         hr: team(full),
         peopleHr: team(full),
@@ -189,7 +206,13 @@ export const matrix: Entry[] = [
     case: "a manager without reports",
     call: async (fn, caps, world) =>
       ((await fn(caps as never, world.lonelyManagerId as never)) as Page).people,
-    expect: { ...everyone(refused), forged, lonelyManager: hidden, hr: hidden, peopleHr: hidden },
+    expect: {
+      ...everyone(refused),
+      ...unresolved,
+      lonelyManager: hidden,
+      hr: hidden,
+      peopleHr: hidden,
+    },
   },
   {
     module: "people",
@@ -197,7 +220,7 @@ export const matrix: Entry[] = [
     case: "a person who does not exist (refused exactly as one who does)",
     call: async (fn, caps, world) =>
       ((await fn(caps as never, world.missingPersonId as never)) as Page).people,
-    expect: { ...everyone(refused), forged, hr: hidden, peopleHr: hidden },
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
   },
   {
     module: "people",
@@ -206,7 +229,7 @@ export const matrix: Entry[] = [
     call: (fn, caps, world) => fn(caps as never, world.employeeId as never),
     expect: {
       ...everyone(refused),
-      forged,
+      ...unresolved,
       hr: allow(
         ["accountId"],
         (result, world) => (result as { accountId: string }).accountId === world.employeeAuthUserId,
@@ -225,7 +248,7 @@ export const matrix: Entry[] = [
         }
       ).events,
     expect: {
-      forged,
+      ...unresolved,
       employee: refused,
       colleague: refused,
       teamManager: refused,
@@ -251,7 +274,7 @@ export const matrix: Entry[] = [
       ).events,
     expect: {
       ...everyone(refused),
-      forged,
+      ...unresolved,
       hr: allow(history),
       peopleHr: allow(history),
     },

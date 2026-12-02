@@ -5,9 +5,15 @@ import { inject } from "vitest";
 import { createVerifiedSessionForTests, type VerifiedSession } from "@/lib/auth/verified-session";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
+import { isCapabilities, resolveCapabilities, type Capabilities } from "@/lib/data/internal/policy";
 import { userNames } from "@/lib/data/internal/setup";
 
-import { createTestDatabase, insertMembership, type TestDatabase } from "../support";
+import {
+  createTestDatabase,
+  insertMembership,
+  trustFactorsFor,
+  type TestDatabase,
+} from "../support";
 
 /**
  * A test database whose application user the code under test reaches through its own
@@ -28,11 +34,43 @@ export async function useAppDatabase(fileUrl: string): Promise<{ db: TestDatabas
 
 let sequence = 0;
 const next = () => (++sequence).toString().padStart(4, "0");
-/** A verified session for an account, as session.ts would build after the Auth server verified it. */
-export const sessionFor = (authUserId: string): VerifiedSession =>
-  createVerifiedSessionForTests({ authUserId });
-
 export const accountId = () => `00000000-0000-4000-8000-${next().padStart(12, "0")}`;
+
+/**
+ * The TOTP factor id the fixtures give an account: a fixed prefix and the account id's last group,
+ * so it is a valid UUID, one per account, and never equal to an account id.
+ */
+export const factorIdFor = (authUserId: string) =>
+  `f0000000-0000-4000-8000-${authUserId.slice(-12)}`;
+
+/**
+ * A verified session for an account, as session.ts would build after the Auth server verified it:
+ * by default at aal2 with the account's one TOTP factor, which addMember trusts for HR members.
+ * Tests of the second-factor rule pass the claims they need instead.
+ */
+export const sessionFor = (
+  authUserId: string,
+  fields: Partial<Parameters<typeof createVerifiedSessionForTests>[0]> = {},
+): VerifiedSession =>
+  createVerifiedSessionForTests({
+    authUserId,
+    aal: "aal2",
+    verifiedFactors: [{ id: factorIdFor(authUserId), type: "totp" }],
+    amr: [{ method: "password" }, { method: "totp" }],
+    ...fields,
+  });
+
+/**
+ * Resolves an account's capabilities, failing the test with the state if the policy module gives a
+ * pending second factor instead, for call sites that need Capabilities.
+ */
+export async function capsFor(session: VerifiedSession): Promise<Capabilities> {
+  const resolved = await resolveCapabilities(session);
+  if (!isCapabilities(resolved)) {
+    throw new Error(`Expected capabilities, got a pending second factor: ${resolved.state}.`);
+  }
+  return resolved;
+}
 const tracked = () => ({ createdAt: new Date(), updatedAt: new Date(), version: 1 });
 
 /** Builds ObjectIds with the driver's own class, which tests may not import directly. */
@@ -79,12 +117,17 @@ export async function addPerson(root: Db, org: Org, change: Document = {}): Prom
   return person;
 }
 
-/** A person with an account: their person record and a membership keyed by a new account id. */
+/**
+ * A person with an account: their person record and a membership keyed by a new account id. An HR
+ * member's factor (factorIdFor) is trusted through the provisioner, so sessionFor's default
+ * session is in order; `trusted: false` leaves the registry empty.
+ */
 export async function addMember(
   root: Db,
   org: Org,
   membership: Document = {},
   person: Document = {},
+  { trusted = true }: { trusted?: boolean } = {},
 ): Promise<{ authUserId: string; person: Document }> {
   const record = await addPerson(root, org, person);
   const authUserId = accountId();
@@ -96,6 +139,9 @@ export async function addMember(
     ...tracked(),
     ...membership,
   });
+  if (trusted && membership.role === "hr") {
+    await trustFactorsFor(root, authUserId, [factorIdFor(authUserId)]);
+  }
   return { authUserId, person: record };
 }
 
