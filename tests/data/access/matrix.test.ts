@@ -60,6 +60,9 @@ beforeAll(async () => {
 
   world = {
     employeeId: String(employee.person._id),
+    teamManagerId: String(teamManager.person._id),
+    lonelyManagerId: String(lonelyManager.person._id),
+    missingPersonId: String(org.newId()),
     leaverId: String(leaver._id),
     employeeAuthUserId: employee.authUserId,
   };

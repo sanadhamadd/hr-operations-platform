@@ -113,9 +113,11 @@ describe("getPerson", () => {
   it("shows HR a leaver with the leaving date, and an anonymised record without personal data", async () => {
     expect(keys(await getPerson(v.hr, String(p.leaver._id)))).toEqual(fullLeaver);
     const anonymised = await getPerson(v.hr, String(p.anonymised._id));
+    // The marker the pages draw the "Anonymised record" badge from (T5a2 L6).
     expect(keys(anonymised)).toEqual(
-      fullLeaver.filter((key) => key !== "name" && key !== "workEmail"),
+      [...fullLeaver, "anonymisedAt"].filter((key) => key !== "name" && key !== "workEmail").sort(),
     );
+    expect(anonymised?.anonymisedAt).toBeInstanceOf(Date);
   });
 
   it.each(["not-an-id", "0".repeat(24), { $ne: null }])("finds nobody for %o", async (id) => {
