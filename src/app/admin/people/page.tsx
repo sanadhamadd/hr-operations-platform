@@ -10,6 +10,7 @@ import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { listDirectory, PageLinkRefused } from "@/lib/data/access/people";
 
 import { firstValue, orgNames, validObjectId } from "./shared";
+import { ListChangedNotice, listChangedQuery } from "./list-changed";
 
 export const metadata: Metadata = { title: "People" };
 export const dynamic = "force-dynamic";
@@ -33,9 +34,19 @@ export default async function PeoplePage({ searchParams }: PageProps<"/admin/peo
       after: firstValue(query.after),
     });
   } catch (error) {
-    // A stale or edited link starts again from the first page.
+    // A malformed, outdated or edited link starts again from the first page.
     if (error instanceof PageLinkRefused) redirect(firstHref);
     throw error;
+  }
+  // The record the last page ended on has left this list: start again, and say so.
+  if (page.listChanged) {
+    redirect(
+      withQuery("/admin/people", {
+        include: include === "all" ? "all" : null,
+        department,
+        ...listChangedQuery,
+      }),
+    );
   }
   const org = orgNames(
     await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
@@ -69,6 +80,7 @@ export default async function PeoplePage({ searchParams }: PageProps<"/admin/peo
         </label>
         <button type="submit">Show</button>
       </form>
+      <ListChangedNotice shown={onFirstPage && firstValue(query.changed) === "1"} />
       <PersonList people={page.people} org={org} />
       <Pager
         firstHref={onFirstPage ? null : firstHref}

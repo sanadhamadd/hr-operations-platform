@@ -6,7 +6,7 @@ import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
 import { readTimeLimitMs } from "./read-limits";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
-import { PageLinkRefused, ReadRefused } from "./people";
+import { pageAnchorComment, PageLinkRefused, pageLinks, ReadRefused } from "./people";
 
 /*
  * The change history of a person, a membership, or both in one ordering. Any HR member may read it
@@ -27,10 +27,13 @@ export type AuditEntry = {
   requestId: string;
 };
 
-export type HistoryPage = { events: AuditEntry[]; next: string | null };
+/**
+ * One page of history. `listChanged` is set, with no events and no next link, when the event the
+ * previous page ended on is no longer among these targets' events; the caller starts again.
+ */
+export type HistoryPage = { events: AuditEntry[]; next: string | null; listChanged?: true };
 
 export const maxHistoryLimit = 200;
-const maxLinkLength = 1024;
 
 const objectIdPattern = /^[0-9a-f]{24}$/;
 const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -43,46 +46,18 @@ function plain(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, plain(inner)]));
 }
 
-/** A target as the link records it, or null when its fields are not plain strings. */
-const targetKey = (target: unknown) => {
-  const { type, id } = (target ?? {}) as { type?: unknown; id?: unknown };
-  return typeof type === "string" && typeof id === "string" ? `${type}:${id}` : null;
-};
-
 /**
- * Where a history page ended: the last event's time and id, and the targets it was read for. The
- * link is decoded strictly; anything else is PageLinkRefused.
+ * Where a history page ended: the last event's id, nothing else. The next page reads that event
+ * again, among the targets asked for, for its time; so the link names neither the targets nor the
+ * account a membership target is, and a link from another history finds no event here.
  */
-function historyLink(before: unknown, targets: readonly (string | null)[]) {
+function historyLink(before: unknown): ObjectId | null {
   if (before === undefined) return null;
-  let link: Record<string, unknown> | null = null;
-  if (typeof before === "string" && before.length <= maxLinkLength && /^[\w-]+$/.test(before)) {
-    try {
-      const parsed: unknown = JSON.parse(Buffer.from(before, "base64url").toString("utf8"));
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        link = parsed as Record<string, unknown>;
-      }
-    } catch {
-      link = null;
-    }
-  }
-  if (
-    !link ||
-    Object.keys(link).sort().join() !== "at,id,targets" ||
-    !Number.isSafeInteger(link.at) ||
-    typeof link.id !== "string" ||
-    !objectIdPattern.test(link.id) ||
-    !Array.isArray(link.targets) ||
-    !link.targets.every((key) => typeof key === "string")
-  ) {
+  const link = pageLinks.decode(before, ["id"]);
+  if (!link || typeof link.id !== "string" || !objectIdPattern.test(link.id)) {
     throw new PageLinkRefused("This page link is not valid; start from the first page.");
   }
-  if (JSON.stringify(link.targets) !== JSON.stringify(targets)) {
-    throw new PageLinkRefused(
-      "This page link belongs to another history; start from the first page.",
-    );
-  }
-  return { at: new Date(link.at as number), id: new ObjectId(link.id) };
+  return new ObjectId(link.id);
 }
 
 /**
@@ -91,6 +66,9 @@ function historyLink(before: unknown, targets: readonly (string | null)[]) {
  * HR only. Each target's events are read in order from the target_at_id index and merged, so no
  * page sorts in memory. Paging is forward only and not a snapshot: events written after the first
  * page are newer than every link, so they appear only when the history is read from the start.
+ * The link holds the last event's id only; when that event is not among these targets' events
+ * (removed, or from another history), the result is listChanged. A malformed link is
+ * PageLinkRefused.
  */
 export async function listHistory(
   caps: Capabilities,
@@ -106,8 +84,7 @@ export async function listHistory(
   if (!Array.isArray(targets) || targets.length < 1 || targets.length > 2) {
     throw new ReadRefused("History is read for one or two targets at a time.");
   }
-  const keys = targets.map(targetKey);
-  const link = historyLink(options.before, keys);
+  const anchorId = historyLink(options.before);
 
   // Each id is checked and queried as the same plain string, so an object that only looks like an
   // id when converted to a string (with an operator such as $ne inside) never reaches the query.
@@ -123,19 +100,35 @@ export async function listHistory(
     } else {
       return { events: [], next: null };
     }
-    branches.push({
-      "target.type": type,
-      "target.id": id,
-      ...(link
-        ? { at: { $lte: link.at }, $or: [{ at: { $lt: link.at } }, { _id: { $lt: link.id } }] }
-        : {}),
-    });
+    branches.push({ "target.type": type, "target.id": id });
+  }
+  // Reached inside each read, so a missing or refused configuration is DataUnavailable too.
+  const events = () => getDatabase().collection<Document>(collections.auditEvents);
+  const anyTarget = (extra: Document) =>
+    branches.length === 1
+      ? { ...branches[0]!, ...extra }
+      : { $or: branches.map((branch) => ({ ...branch, ...extra })) };
+
+  // The event the previous page ended on, read again among these targets for its time.
+  let after: Document = {};
+  if (anchorId) {
+    const anchor = await readAccessData(() =>
+      events().findOne(anyTarget({ _id: anchorId }), {
+        projection: { at: 1 },
+        comment: pageAnchorComment,
+        maxTimeMS: readTimeLimitMs,
+      }),
+    );
+    if (!(anchor?.at instanceof Date)) return { events: [], next: null, listChanged: true };
+    after = {
+      at: { $lte: anchor.at },
+      $and: [{ $or: [{ at: { $lt: anchor.at } }, { _id: { $lt: anchorId } }] }],
+    };
   }
 
   const rows = await readAccessData(() =>
-    getDatabase()
-      .collection<Document>(collections.auditEvents)
-      .find(branches.length === 1 ? branches[0]! : { $or: branches }, {
+    events()
+      .find(anyTarget(after), {
         sort: { at: -1, _id: -1 },
         limit: limit + 1,
         maxTimeMS: readTimeLimitMs,
@@ -144,21 +137,14 @@ export async function listHistory(
   );
   const page = rows.slice(0, limit);
   const last = page.at(-1);
-  const next =
-    rows.length > limit && last
-      ? Buffer.from(
-          JSON.stringify({
-            at: (last.at as Date).getTime(),
-            id: String(last._id),
-            targets: keys,
-          }),
-        ).toString("base64url")
-      : null;
-  const events = page.map((row) => {
-    const { _id, ...rest } = plain(row) as Record<string, unknown>;
-    return { id: String(_id), ...rest } as AuditEntry;
-  });
-  return { events, next };
+  const next = rows.length > limit && last ? pageLinks.encode({ id: String(last._id) }) : null;
+  return {
+    events: page.map((row) => {
+      const { _id, ...rest } = plain(row) as Record<string, unknown>;
+      return { id: String(_id), ...rest } as AuditEntry;
+    }),
+    next,
+  };
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

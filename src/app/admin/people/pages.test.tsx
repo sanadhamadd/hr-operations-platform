@@ -89,6 +89,18 @@ const pages: [string, Page][] = [
 ];
 
 const html = async (page: Page, props: Props) => renderToStaticMarkup(await page(props));
+
+/** The exact place a page redirected to, so a refused link and a changed list stay told apart. */
+const redirectOf = async (render: Promise<unknown>) => {
+  const error = (await render.then(
+    () => null,
+    (thrown: unknown) => thrown,
+  )) as Error | null;
+  expect(error?.message).toMatch(/^REDIRECT /);
+  return error!.message.slice("REDIRECT ".length);
+};
+const changedList = { people: [], next: null, listChanged: true };
+const notice = "The list changed while you were paging.";
 const props = (id = personId, query: Record<string, unknown> = {}): Props => ({
   params: Promise.resolve({ id }),
   searchParams: Promise.resolve(query),
@@ -180,6 +192,36 @@ describe("the directory", () => {
     ).rejects.toThrow(`REDIRECT /admin/people?include=all&department=${department}`);
   });
 
+  it("goes back to the first page, keeping the filter, without the notice, for a bad link", async () => {
+    mocks.listDirectory.mockRejectedValue(new mocks.PageLinkRefused("stale"));
+    expect(
+      await redirectOf(
+        (directoryModule.default as Page)(props(personId, { include: "all", after: "x" })),
+      ),
+    ).toBe("/admin/people?include=all");
+  });
+
+  it("goes back to the first page with the notice when the list changed", async () => {
+    mocks.listDirectory.mockResolvedValue(changedList);
+    const department = "64b7f0c2a1b2c3d4e5f60701";
+    expect(
+      await redirectOf(
+        (directoryModule.default as Page)(props(personId, { department, after: "x" })),
+      ),
+    ).toBe(`/admin/people?department=${department}&changed=1`);
+  });
+
+  it("shows the notice on the first page only", async () => {
+    const first = await html(directoryModule.default as Page, props(personId, { changed: "1" }));
+    expect(first).toContain(notice);
+    const later = await html(
+      directoryModule.default as Page,
+      props(personId, { changed: "1", after: "x" }),
+    );
+    expect(later).not.toContain(notice);
+    expect(await html(directoryModule.default as Page, props())).not.toContain(notice);
+  });
+
   it("links the next page with the filter and the link the read returned", async () => {
     mocks.listDirectory.mockResolvedValue({ people: [person], next: "NEXTLINK" });
     const page = await html(directoryModule.default as Page, props(personId, { include: "all" }));
@@ -210,11 +252,18 @@ describe("a team", () => {
     expect(page).toContain("<bdi>Anonymised record</bdi>");
   });
 
-  it("goes back to the first page for a bad link", async () => {
+  it("goes back to the first page for a bad link, and with the notice for a changed list", async () => {
     mocks.listReports.mockRejectedValue(new mocks.PageLinkRefused("stale"));
-    await expect((teamModule.default as Page)(props(personId, { after: "x" }))).rejects.toThrow(
-      `REDIRECT /admin/people/${personId}/team`,
+    expect(await redirectOf((teamModule.default as Page)(props(personId, { after: "x" })))).toBe(
+      `/admin/people/${personId}/team`,
     );
+    mocks.listReports.mockResolvedValue(changedList);
+    expect(await redirectOf((teamModule.default as Page)(props(personId, { after: "x" })))).toBe(
+      `/admin/people/${personId}/team?changed=1`,
+    );
+    mocks.listReports.mockResolvedValue({ people: [], next: null });
+    const first = await html(teamModule.default as Page, props(personId, { changed: "1" }));
+    expect(first).toContain(notice);
   });
 });
 
@@ -260,11 +309,18 @@ describe("a history", () => {
     );
   });
 
-  it("goes back to the first page for a bad link", async () => {
+  it("goes back to the first page for a bad link, and with the notice for a changed list", async () => {
     mocks.listHistory.mockRejectedValue(new mocks.PageLinkRefused("stale"));
-    await expect((historyModule.default as Page)(props(personId, { before: "x" }))).rejects.toThrow(
-      `REDIRECT /admin/people/${personId}/history`,
-    );
+    expect(
+      await redirectOf((historyModule.default as Page)(props(personId, { before: "x" }))),
+    ).toBe(`/admin/people/${personId}/history`);
+    mocks.listHistory.mockResolvedValue({ events: [], next: null, listChanged: true });
+    expect(
+      await redirectOf((historyModule.default as Page)(props(personId, { before: "x" }))),
+    ).toBe(`/admin/people/${personId}/history?changed=1`);
+    mocks.listHistory.mockResolvedValue({ events: [], next: null });
+    const first = await html(historyModule.default as Page, props(personId, { changed: "1" }));
+    expect(first).toContain(notice);
   });
 });
 
