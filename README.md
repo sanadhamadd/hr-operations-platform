@@ -203,7 +203,13 @@ npm run auth:provision -- invite <email> <employee|hr>  # sends an invitation em
 npm run auth:provision -- create <email> <employee|hr>  # creates an account with a generated password
 npm run auth:provision -- grant <email> <employee|hr>   # sets the role and re-enables the account
 npm run auth:provision -- disable <email>                     # disables the membership and blocks sign-in
+npm run auth:provision -- reset-authenticator <email> --operator <email> [--expire-password]
 ```
+
+`reset-authenticator` removes an HR member's authenticators and ends their sessions. Until they
+set one up again they cannot change their password, unless `--expire-password` was given: then,
+within 24 hours, they may choose a new one once from a password reset link. An HR member, or
+anyone with an authenticator, enters a code from the last five minutes before changing a password.
 
 The session reads memberships from MongoDB. An account that has a PostgreSQL membership but none
 in MongoDB is refused, whatever PostgreSQL says; give it one with
@@ -285,7 +291,9 @@ the application and runs the integration tests against `next start`.
   function (`auth_hooks.mfa_verification_attempt`): Auth applies no limit of its own to two-factor
   verify, and the hook is the only bound on guessing authenticator codes. Until it is enabled there,
   nothing bounds guessing on the hosted project. The challenge page's own failure counter is per
-  server instance and only words the message.
+  server instance and only words the message. Run `tests/integration/two-factor-probe.test.ts`
+  against the hosted project too: it pins the step at which Auth stops a session raised by a
+  since-removed authenticator.
 
 ## Telemetry
 

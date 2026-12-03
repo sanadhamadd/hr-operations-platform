@@ -13,15 +13,22 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/",
   useRouter: () => ({ push: () => {}, refresh: () => {} }),
 }));
-vi.mock("@/lib/auth/session", () => ({ getViewer: mocks.getViewer }));
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/data/internal/policy", () => ({}));
+// The real secondFactorStatus, over the viewer each test gives; only the session read is stood in.
+vi.mock("@/lib/auth/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/session")>()),
+  getViewer: mocks.getViewer,
+}));
 
 /** An HR member signed in with a password whose second factor is in the given state. */
-const pendingViewer = (reason: string) => ({
+const pendingViewer = (reason: string, registryEntry = "trusted") => ({
   userId: "00000000-0000-4000-8000-000000000001",
   email: "jordan.lee@example.com",
   membership: null,
   refusal: "second-factor",
   reason,
+  registryEntry,
   assurance: {
     aal: "aal1",
     freshTotpAt: null,
@@ -58,19 +65,31 @@ describe("a pending second factor", () => {
 
   const setPassword = () => SetPasswordPage({ searchParams: Promise.resolve({}) } as never);
 
-  it("may choose a password with no factor yet (the invitation's first password)", async () => {
-    mocks.getViewer.mockResolvedValue(pendingViewer("enrol"));
+  it("may choose a password never having enrolled (the invitation's first password)", async () => {
+    mocks.getViewer.mockResolvedValue(pendingViewer("enrol", "none"));
     const html = renderToStaticMarkup(await setPassword());
     expect(html).toContain('action="/auth/update-password"');
     expect(html).toContain("Signed in as jordan.lee@example.com.");
     expect(mocks.redirect).not.toHaveBeenCalled();
   });
 
-  it("proves the factor before choosing a password at aal1 (B's T10a2 note 1)", async () => {
+  it("may not choose a password at aal1 after an authenticator reset", async () => {
+    mocks.getViewer.mockResolvedValue(pendingViewer("enrol", "reset"));
+    await expect(setPassword()).rejects.toThrow("redirect /access-denied");
+  });
+
+  it("proves a fresh code before choosing a password at aal1", async () => {
     mocks.getViewer.mockResolvedValue(pendingViewer("challenge"));
     await expect(setPassword()).rejects.toThrow(
-      "redirect /auth/two-factor?returnTo=%2Fauth%2Fset-password",
+      "redirect /auth/two-factor?reason=fresh&returnTo=%2Fauth%2Fset-password",
     );
+  });
+
+  it("links the challenge from /access-denied for an HR member who must enter the code", async () => {
+    mocks.getViewer.mockResolvedValue(pendingViewer("challenge"));
+    expect(renderToStaticMarkup(await AccessDeniedPage())).toContain('href="/auth/two-factor"');
+    mocks.getViewer.mockResolvedValue(pendingViewer("enrol"));
+    expect(renderToStaticMarkup(await AccessDeniedPage())).not.toContain("/auth/two-factor");
   });
 
   it("may not choose a password while its factors are not trusted", async () => {
@@ -89,7 +108,7 @@ describe("the challenge page", () => {
     expect(html).toContain('action="/auth/two-factor/verify"');
     const codeField = html.match(/<input[^>]*name="code"[^>]*>/)?.[0] ?? "";
     expect(codeField).toMatch(/autocomplete="one-time-code"/i);
-    // B's T10a2 note 5: nothing a member typed is sent back.
+    // Nothing a member typed is sent back.
     expect(codeField).not.toContain("value=");
     expect(html).not.toContain("123456");
     expect(html).toContain('name="returnTo" value="/admin/people"');

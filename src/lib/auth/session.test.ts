@@ -37,8 +37,14 @@ vi.mock("@/lib/data/internal/policy", () => ({
     typeof value === "object" && value !== null && issued.has(value),
 }));
 
-const { authorizeApiRequest, requireEmployeeAccess, secondFactorStatus, viewerFor } =
-  await import("./session");
+const {
+  authorizeApiRequest,
+  requireEmployeeAccess,
+  requireHrAction,
+  secondFactorStatus,
+  sensitiveChangeFreshSeconds,
+  viewerFor,
+} = await import("./session");
 
 /** A client whose Auth server verifies `userId`, or answers getUser with `userError`. */
 function authClient(
@@ -286,7 +292,105 @@ describe("the entry points", () => {
   });
 });
 
+describe("requireHrAction", () => {
+  const now = 1_800_000_000;
+  const totp = {
+    id: "f0000000-0000-4000-8000-000000000001",
+    factor_type: "totp",
+    status: "verified",
+  };
+  /** An HR session at aal2 whose newest code is `age` seconds old. */
+  const hrAt = (age: number) => {
+    client = authClient(undefined, {
+      aal: "aal2",
+      amr: [{ method: "totp", timestamp: now - age }],
+      factors: [totp],
+    });
+    resolveCapabilities.mockResolvedValue(hrCapabilities);
+  };
+
+  it("gives an HR member with a second factor in order the viewer and capabilities", async () => {
+    hrAt(10);
+    const result = await requireHrAction({ now });
+    expect(result.response).toBeUndefined();
+    expect(result.capabilities).toBe(hrCapabilities);
+    expect(result.viewer).toMatchObject({ membership: { role: "hr" } });
+    expect(assertCapabilities).toHaveBeenCalledWith(hrCapabilities);
+  });
+
+  it.each([
+    [
+      "no session",
+      () => (client = authClient(new AuthApiError("no", 401, "bad_jwt"))),
+      401,
+      "unauthenticated",
+    ],
+    [
+      "an outage",
+      () => resolveCapabilities.mockRejectedValue(new DataUnavailable()),
+      503,
+      "unavailable",
+    ],
+    [
+      "a pending second factor",
+      () => resolveCapabilities.mockResolvedValue(pending("challenge")),
+      403,
+      "second-factor",
+    ],
+    ["a manager", () => resolveCapabilities.mockResolvedValue(capabilities), 403, "forbidden"],
+    [
+      "a disabled account",
+      () => resolveCapabilities.mockRejectedValue(new AccessDenied("disabled")),
+      403,
+      "forbidden",
+    ],
+  ] as const)("answers %s with %s and no capabilities", async (_case, arrange, status, error) => {
+    arrange();
+    const result = await requireHrAction({ freshWithin: sensitiveChangeFreshSeconds, now });
+    expect(result.capabilities).toBeUndefined();
+    expect(result.response!.status).toBe(status);
+    expect(await result.response!.json()).toEqual({ error });
+    expect(result.response!.headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("accepts a code up to freshWithin seconds old and asks for a new one after", async () => {
+    hrAt(sensitiveChangeFreshSeconds);
+    expect(
+      (await requireHrAction({ freshWithin: sensitiveChangeFreshSeconds, now })).capabilities,
+    ).toBe(hrCapabilities);
+    hrAt(sensitiveChangeFreshSeconds + 1);
+    const { response, capabilities: none } = await requireHrAction({
+      freshWithin: sensitiveChangeFreshSeconds,
+      returnTo: "/admin/people",
+      now,
+    });
+    expect(none).toBeUndefined();
+    expect(response!.status).toBe(403);
+    expect(await response!.json()).toEqual({
+      error: "reauthenticate",
+      to: "/auth/two-factor?reason=fresh&returnTo=%2Fadmin%2Fpeople",
+    });
+  });
+
+  it("asks for no fresh code without freshWithin", async () => {
+    hrAt(sensitiveChangeFreshSeconds * 10);
+    expect((await requireHrAction({ now })).capabilities).toBe(hrCapabilities);
+  });
+});
+
 describe("secondFactorStatus", () => {
+  it("carries a reset's password expiry, and nothing else does", async () => {
+    const passwordExpiry = Object.freeze({ expiresAt: new Date(1_800_086_400_000), version: 2 });
+    resolveCapabilities.mockResolvedValue(
+      Object.freeze({ authUserId: userId, state: "enrol", registryEntry: "reset", passwordExpiry }),
+    );
+    const viewer = await viewerFor(authClient() as never);
+    expect(viewer).toMatchObject({ reason: "enrol", registryEntry: "reset", passwordExpiry });
+    expect(await secondFactorStatus(viewer)).toMatchObject({ state: "enrol", passwordExpiry });
+    resolveCapabilities.mockResolvedValue(pending("enrol"));
+    expect(await viewerFor(authClient() as never)).not.toHaveProperty("passwordExpiry");
+  });
+
   it("is the pending state for HR below the rule, with the session's assurance", async () => {
     resolveCapabilities.mockResolvedValue(pending("challenge"));
     expect(await secondFactorStatus(await viewerFor(authClient() as never))).toEqual({

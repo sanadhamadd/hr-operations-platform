@@ -14,8 +14,8 @@ import {
   type Viewer,
 } from "@/lib/auth/access";
 import { setPasswordPath } from "@/lib/auth/redirect";
-import { getViewer } from "@/lib/auth/session";
-import { passwordChangeDetour } from "@/lib/auth/two-factor";
+import { getViewer, secondFactorStatus, type SessionViewer } from "@/lib/auth/session";
+import { freshChallengePath, passwordChangeGate } from "@/lib/auth/two-factor";
 
 export const metadata: Metadata = { title: "Choose a password" };
 
@@ -24,19 +24,19 @@ const errorMessages: Record<string, string> = {
   mismatch: "The passwords do not match.",
   rejected: "That password could not be used. Choose a different one.",
   "second-factor": "Confirm the code from your authenticator app first.",
+  reauthenticate: "Enter a new code from your authenticator app before changing your password.",
 };
 
 const signOutFailed =
   "Your new password is saved, but your other sessions could not be signed out. Sign them out now before continuing.";
 
 /**
- * Any signed-in user may choose a password, whatever their membership: an invited member sets one
- * before using the platform. Only a missing session or an outage sends them elsewhere.
+ * Any signed-in user may choose a password, whatever their membership, as passwordChangeGate
+ * allows for their second-factor state: an invited member sets one before using the platform.
  */
-function signedInViewer(viewer: Viewer | null): Viewer {
-  // An HR member at aal1 with a trusted factor proves it first; untrusted factors are refused.
-  const detour = passwordChangeDetour(viewer);
-  if (detour) return redirect(detour);
+async function signedInViewer(viewer: SessionViewer | null): Promise<Viewer> {
+  const gate = passwordChangeGate(viewer, await secondFactorStatus(viewer));
+  if (gate.kind === "redirect") return redirect(gate.to);
   const decision = decideAccess(viewer, "employee");
   switch (decision) {
     case "unauthenticated":
@@ -55,7 +55,7 @@ function signedInViewer(viewer: Viewer | null): Viewer {
 }
 
 export default async function SetPasswordPage({ searchParams }: PageProps<"/auth/set-password">) {
-  const viewer = signedInViewer(await getViewer());
+  const viewer = await signedInViewer(await getViewer());
 
   const { error } = await searchParams;
   const message = typeof error === "string" ? errorMessages[error] : undefined;
@@ -82,6 +82,9 @@ export default async function SetPasswordPage({ searchParams }: PageProps<"/auth
           {message}{" "}
           {error === "second-factor" ? (
             <Link href={secondFactorPath("challenge", setPasswordPath)}>Enter the code</Link>
+          ) : null}
+          {error === "reauthenticate" ? (
+            <Link href={freshChallengePath(setPasswordPath)}>Enter a new code</Link>
           ) : null}
         </p>
       ) : null}
