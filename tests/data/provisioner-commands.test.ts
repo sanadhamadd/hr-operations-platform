@@ -320,7 +320,12 @@ function latch(name: string, timeoutMs = 5_000) {
   };
 }
 
-const auth: AuthAdmin = { inviteByEmail: vi.fn(), ban: vi.fn(), unban: vi.fn() };
+const auth: AuthAdmin = {
+  inviteByEmail: vi.fn(),
+  ban: vi.fn(),
+  unban: vi.fn(),
+  endSessions: vi.fn(),
+};
 const leaving = { employmentStatus: "terminated" as const, leftOn: new Date("2026-06-30") };
 
 /**

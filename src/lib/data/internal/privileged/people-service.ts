@@ -205,6 +205,12 @@ export type StatusChange = {
 };
 export type StatusOptions = { statusChange?: StatusChange };
 
+/** The statuses a termination starts from and ends in. */
+const terminateChange: StatusChange = { from: ["active", "on_leave"], to: ["terminated"] };
+
+/** A caller's own request id, for example its log line's; one is made when it is absent. */
+export type RequestOptions = { requestId?: string };
+
 /** A new person, as HR enters them. The application always names a manager. */
 export type NewPersonInput = {
   employeeNumber: string;
@@ -251,23 +257,54 @@ export type PeopleService = {
     role: Role,
     options?: LeaveOptions,
   ): Promise<{ version: number }>;
-  /**
-   * Invites a person who has no account yet: the Supabase invitation, then the membership. The
-   * role is employee or manager; hr comes from the command line.
+  /*
+   * invite, disable, enable and terminate reach Supabase as well as the database. Each records
+   * what it is about to do before any external call, returns its request id, and gives that id to
+   * every PeopleServiceError it raises, so a log line and the audit trail can be matched.
    */
-  invite(user: ActingUser, personId: string, role: Role): Promise<{ userId: string }>;
-  /** Disables the membership, which ends access on the next request, then bans the account. */
+  /**
+   * Invites a person who has no account yet: a membership.invite_requested event, the Supabase
+   * invitation, then the membership. The role is employee or manager; hr comes from the command
+   * line.
+   */
+  invite(
+    user: ActingUser,
+    personId: string,
+    role: Role,
+    options?: RequestOptions,
+  ): Promise<{ userId: string; requestId: string }>;
+  /**
+   * Disables the membership, which ends access on the next request, then bans the account and
+   * ends its sessions.
+   */
   disable(
     user: ActingUser,
     userId: string,
     expectedVersion: number,
-    options?: LeaveOptions,
-  ): Promise<{ version: number }>;
+    options?: LeaveOptions & RequestOptions,
+  ): Promise<{ version: number; requestId: string }>;
   /**
-   * Lifts the ban, then re-activates the membership. A disabled hr membership may be enabled
-   * again: its role was granted by the command line, and enabling does not change it.
+   * A membership.enable_requested event, then the ban is lifted, then the membership is
+   * re-activated. A disabled hr membership may be enabled again: its role was granted by the
+   * command line, and enabling does not change it.
    */
-  enable(user: ActingUser, userId: string, expectedVersion: number): Promise<{ version: number }>;
+  enable(
+    user: ActingUser,
+    userId: string,
+    expectedVersion: number,
+    options?: RequestOptions,
+  ): Promise<{ version: number; requestId: string }>;
+  /**
+   * Ends a person's employment: status, leaving date and the hand-over of their reports, and, if
+   * they have an active membership, its disabling, all in one transaction under one request id.
+   * After it commits the account is banned and its sessions ended, so a leaver keeps no session.
+   */
+  terminate(
+    user: ActingUser,
+    personId: string,
+    expectedVersion: number,
+    options: { leftOn: Date } & LeaveOptions & RequestOptions,
+  ): Promise<{ version: number; requestId: string }>;
   /**
    * Makes another person the organisation's root in one change: the new root loses their manager
    * and the current root reports to them, so there is never no root or two. It is the only way the
@@ -535,6 +572,153 @@ function buildPeopleService(
     }
   }
 
+  /**
+   * Applies one checked change to a person in the caller's transaction: the status, reference and
+   * reporting-line rules, the hand-over of a leaver's reports, the versioned write and its event.
+   */
+  async function changePerson(
+    tx: Tx,
+    actor: Actor,
+    personId: ObjectId,
+    expectedVersion: number,
+    changes: ParsedChanges,
+    {
+      statusChange,
+      reassignTo,
+      requestId,
+    }: { statusChange?: StatusChange; reassignTo?: string; requestId: string },
+  ): Promise<{ version: number }> {
+    const person = await tx.people.findOne({ _id: personId });
+    if (!person) return fail("not_found", "No such person.");
+    if (person.anonymisedAt) {
+      return fail("invalid_input", "An anonymised record cannot be changed.");
+    }
+    if (statusChange && !statusChange.from.includes(person.employmentStatus as EmploymentStatus)) {
+      fail("conflict", "The person's employment status has changed; reload and try again.");
+    }
+
+    if (
+      sameId(person._id, actor.personId) &&
+      (has(changes, "managerId") || has(changes, "departmentId"))
+    ) {
+      fail("self_change", "HR members cannot change their own manager or department.");
+    }
+
+    await checkReferences(tx, personId, changes);
+
+    const status = changes.employmentStatus ?? person.employmentStatus;
+    // The status the change leaves the person in must be one its kind owns, so a call made for
+    // one kind of change never makes another.
+    if (statusChange && !statusChange.to.includes(status as EmploymentStatus)) {
+      fail("invalid_input", "This change cannot leave the person in that employment status.");
+    }
+    const leftOn: Date | null | undefined = has(changes, "leftOn") ? changes.leftOn : person.leftOn;
+    const clearLeftOn =
+      status !== "terminated" && person.leftOn !== undefined && !has(changes, "leftOn");
+    if (status === "terminated" && !leftOn) {
+      fail("invalid_input", "A terminated person needs a leaving date.");
+    }
+    if (status !== "terminated" && leftOn && !clearLeftOn) {
+      fail("invalid_input", "Only a terminated person can have a leaving date.");
+    }
+    const startDate: Date = changes.startDate ?? person.startDate;
+    if (status === "terminated" && leftOn && leftOn < startDate) {
+      fail("invalid_input", "The leaving date cannot be before the start date.");
+    }
+
+    const managerChanges =
+      has(changes, "managerId") && !sameId(changes.managerId, person.managerId);
+    const leaving = person.employmentStatus !== "terminated" && status === "terminated";
+    const returning = person.employmentStatus === "terminated" && status !== "terminated";
+    if (leaving && sameId(person._id, actor.personId)) {
+      fail("self_change", "HR members cannot terminate their own employment.");
+    }
+    // The root hands over first, through transferRoot (behind fresh proof in the
+    // application), then leaves as anyone else does. touchOnce below orders this against a
+    // concurrent transfer.
+    if (leaving && person.managerId == null) {
+      await touchOnce(tx, ["reportingLines"]);
+      if ((await countRoots(tx, person._id)) === 0) {
+        fail(
+          "root_change",
+          "The organisation's root cannot leave; make someone else the root with " +
+            "transferRoot first.",
+        );
+      }
+    }
+    if (leaving || returning) await assertHoldsNoGrant(tx, person._id);
+    if (returning) {
+      const managerId = has(changes, "managerId") ? changes.managerId : person.managerId;
+      await checkReturn(tx, person, (managerId as ObjectId | null | undefined) ?? null);
+    } else if (managerChanges) {
+      await checkReportingLine(tx, person, changes.managerId ?? null);
+    }
+    await testHooks.beforeGuard?.();
+    if (managerChanges || leaving || returning) {
+      await touchOnce(tx, ["reportingLines"]);
+      await testHooks.afterGuard?.();
+    }
+    if (leaving) {
+      await reassignReports(tx, actor, person, reassignTo, requestId, true);
+    }
+
+    const set: Record<string, unknown> = { updatedAt: new Date() };
+    const unset: Record<string, ""> = {};
+    for (const [field, value] of Object.entries(changes)) {
+      if (field === "leftOn" && value === null) unset.leftOn = "";
+      else set[field] = value;
+    }
+    if (clearLeftOn) unset.leftOn = "";
+
+    const updated = await tx.people.updateOne(
+      { _id: personId, version: expectedVersion },
+      {
+        $set: set,
+        $inc: { version: 1 },
+        ...(Object.keys(unset).length ? { $unset: unset } : {}),
+      },
+    );
+    if (updated.matchedCount === 0) {
+      fail("conflict", "The person was changed by someone else; reload and try again.");
+    }
+
+    await tx.auditEvents.insertOne(
+      auditEvent(actor, person, changes, clearLeftOn, expectedVersion, requestId),
+    );
+    return { version: expectedVersion + 1 };
+  }
+
+  /** Gives a PeopleServiceError raised by `work` the operation's request id. */
+  async function withRequestId<T>(requestId: string, work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof PeopleServiceError && error.requestId === undefined) {
+        throw new PeopleServiceError(error.code, error.message, requestId);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Bans the account, then ends its sessions, after the membership change has committed. Both are
+   * always attempted, and every failure is reported together: the membership is already disabled,
+   * so access is refused on the next request whatever happens here.
+   */
+  async function endAccess(userId: string, requestId: string): Promise<void> {
+    const failed: string[] = [];
+    await auth.ban(userId).catch(() => failed.push("the sign-in ban"));
+    await auth.endSessions(userId).catch(() => failed.push("ending the sessions"));
+    if (failed.length > 0) {
+      throw new PeopleServiceError(
+        "ban_pending",
+        `Access is already refused, but ${failed.join(" and ")} failed; finish with ` +
+          "npm run auth:provision -- disable <email>.",
+        requestId,
+      );
+    }
+  }
+
   return {
     async createPerson(user, input, options = {}) {
       const person = parsePersonInput(input, {
@@ -566,108 +750,11 @@ function buildPeopleService(
       return transact(async (tx) => {
         testHooks.attempt?.();
         const actor = await loadActor(tx, user);
-        const person = await tx.people.findOne({ _id: personId });
-        if (!person) return fail("not_found", "No such person.");
-        if (person.anonymisedAt) {
-          return fail("invalid_input", "An anonymised record cannot be changed.");
-        }
-        if (
-          statusChange &&
-          !statusChange.from.includes(person.employmentStatus as EmploymentStatus)
-        ) {
-          fail("conflict", "The person's employment status has changed; reload and try again.");
-        }
-
-        if (
-          sameId(person._id, actor.personId) &&
-          (has(changes, "managerId") || has(changes, "departmentId"))
-        ) {
-          fail("self_change", "HR members cannot change their own manager or department.");
-        }
-
-        await checkReferences(tx, personId, changes);
-
-        const status = changes.employmentStatus ?? person.employmentStatus;
-        // The status the change leaves the person in must be one its kind owns (Hunter T8b1 N1).
-        if (statusChange && !statusChange.to.includes(status as EmploymentStatus)) {
-          fail("invalid_input", "This change cannot leave the person in that employment status.");
-        }
-        const leftOn: Date | null | undefined = has(changes, "leftOn")
-          ? changes.leftOn
-          : person.leftOn;
-        const clearLeftOn =
-          status !== "terminated" && person.leftOn !== undefined && !has(changes, "leftOn");
-        if (status === "terminated" && !leftOn) {
-          fail("invalid_input", "A terminated person needs a leaving date.");
-        }
-        if (status !== "terminated" && leftOn && !clearLeftOn) {
-          fail("invalid_input", "Only a terminated person can have a leaving date.");
-        }
-        const startDate: Date = changes.startDate ?? person.startDate;
-        if (status === "terminated" && leftOn && leftOn < startDate) {
-          fail("invalid_input", "The leaving date cannot be before the start date.");
-        }
-
-        const managerChanges =
-          has(changes, "managerId") && !sameId(changes.managerId, person.managerId);
-        const leaving = person.employmentStatus !== "terminated" && status === "terminated";
-        const returning = person.employmentStatus === "terminated" && status !== "terminated";
-        if (leaving && sameId(person._id, actor.personId)) {
-          fail("self_change", "HR members cannot terminate their own employment.");
-        }
-        // The root hands over first, through transferRoot (behind fresh proof in the
-        // application), then leaves as anyone else does. touchOnce below orders this against a
-        // concurrent transfer.
-        if (leaving && person.managerId == null) {
-          await touchOnce(tx, ["reportingLines"]);
-          if ((await countRoots(tx, person._id)) === 0) {
-            fail(
-              "root_change",
-              "The organisation's root cannot leave; make someone else the root with " +
-                "transferRoot first.",
-            );
-          }
-        }
-        if (leaving || returning) await assertHoldsNoGrant(tx, person._id);
-        if (returning) {
-          const managerId = has(changes, "managerId") ? changes.managerId : person.managerId;
-          await checkReturn(tx, person, (managerId as ObjectId | null | undefined) ?? null);
-        } else if (managerChanges) {
-          await checkReportingLine(tx, person, changes.managerId ?? null);
-        }
-        await testHooks.beforeGuard?.();
-        if (managerChanges || leaving || returning) {
-          await touchOnce(tx, ["reportingLines"]);
-          await testHooks.afterGuard?.();
-        }
-        if (leaving) {
-          await reassignReports(tx, actor, person, options.reassignTo, requestId, true);
-        }
-
-        const set: Record<string, unknown> = { updatedAt: new Date() };
-        const unset: Record<string, ""> = {};
-        for (const [field, value] of Object.entries(changes)) {
-          if (field === "leftOn" && value === null) unset.leftOn = "";
-          else set[field] = value;
-        }
-        if (clearLeftOn) unset.leftOn = "";
-
-        const updated = await tx.people.updateOne(
-          { _id: personId, version: expectedVersion },
-          {
-            $set: set,
-            $inc: { version: 1 },
-            ...(Object.keys(unset).length ? { $unset: unset } : {}),
-          },
-        );
-        if (updated.matchedCount === 0) {
-          fail("conflict", "The person was changed by someone else; reload and try again.");
-        }
-
-        await tx.auditEvents.insertOne(
-          auditEvent(actor, person, changes, clearLeftOn, expectedVersion, requestId),
-        );
-        return { version: expectedVersion + 1 };
+        return changePerson(tx, actor, personId, expectedVersion, changes, {
+          statusChange,
+          reassignTo: options.reassignTo,
+          requestId,
+        });
       });
     },
 
@@ -697,155 +784,228 @@ function buildPeopleService(
       });
     },
 
-    async invite(user, personIdInput, role) {
+    async invite(user, personIdInput, role, options = {}) {
       const personId = toObjectId(personIdInput, "personId");
       assertAppRole(role);
+      // Every event of this invitation, the request first, shares one request id.
+      const requestId = parseRequestId(options.requestId);
 
-      // Checked first, so an unauthorized or invalid request never sends an email.
-      const { email, version } = await transact(async (tx) => {
-        await loadActor(tx, user);
-        const person = await tx.people.findOne({ _id: personId });
-        if (!person) return fail("not_found", "No such person.");
-        if (person.anonymisedAt || person.employmentStatus === "terminated" || !person.workEmail) {
-          return fail("invalid_input", "Only a current person can be invited.");
-        }
-        if (person.authUserId) return fail("invalid_input", "This person already has an account.");
-        // A membership for this person means an earlier invitation got as far as the database:
-        // refuse before a second invitation is sent.
-        if (await tx.memberships.findOne({ personId })) {
-          return fail("invalid_input", "This person already has a membership.");
-        }
-        return { email: String(person.workEmail), version: Number(person.version) };
-      }, false);
-
-      const userId = accountId(await auth.inviteByEmail(email));
-      // Both audit events of this invitation share one request id.
-      const requestId = randomUUID();
-
-      // The account exists from here on. If the membership is not written, the account has no
-      // membership and every request refuses it; the error says so for reconciliation.
-      try {
-        return await transact(async (tx) => {
+      return withRequestId(requestId, async () => {
+        // Checked first, so an unauthorized or invalid request never sends an email. The request
+        // is recorded in the same transaction, before the email, so the audit trail names whoever
+        // asked even if what follows fails.
+        const { email, version } = await transact(async (tx) => {
           const actor = await loadActor(tx, user);
-          const now = new Date();
-          const membership = { role, status: "active" as const };
-          await tx.memberships.insertOne({
-            _id: userId,
-            personId,
-            ...membership,
-            createdAt: now,
-            updatedAt: now,
-            version: 1,
-          });
-          const linked = await tx.people.updateOne(
-            { _id: personId, version, authUserId: { $exists: false } },
-            { $set: { authUserId: userId, updatedAt: now }, $inc: { version: 1 } },
-          );
-          if (linked.matchedCount === 0)
-            fail("conflict", "The person changed during the invitation.");
-          await tx.auditEvents.insertOne(
-            membershipEvent(requestId, actor, "membership.create", userId, null, {
-              ...membership,
-              version: 1,
-            }),
-          );
+          const person = await tx.people.findOne({ _id: personId });
+          if (!person) return fail("not_found", "No such person.");
+          if (
+            person.anonymisedAt ||
+            person.employmentStatus === "terminated" ||
+            !person.workEmail
+          ) {
+            return fail("invalid_input", "Only a current person can be invited.");
+          }
+          if (person.authUserId) {
+            return fail("invalid_input", "This person already has an account.");
+          }
+          // A membership for this person means an earlier invitation got as far as the database:
+          // refuse before a second invitation is sent.
+          if (await tx.memberships.findOne({ personId })) {
+            return fail("invalid_input", "This person already has a membership.");
+          }
           await tx.auditEvents.insertOne({
-            ...membershipEvent(
-              requestId,
-              actor,
-              "person.update",
-              userId,
-              { version },
-              {
-                version: version + 1,
-                authUserId: userId,
-                changed: ["authUserId"],
-              },
-            ),
+            ...membershipEvent(requestId, actor, "membership.invite_requested", "", null, {
+              role,
+            }),
             target: { type: "person", id: personId },
           });
-          return { userId };
+          return { email: String(person.workEmail), version: Number(person.version) };
         });
-      } catch (error) {
-        throw new PeopleServiceError(
-          "account_pending",
-          `The account was invited but has no membership, so it cannot sign in (${
-            error instanceof PeopleServiceError ? error.code : "database error"
-          }).`,
-        );
-      }
+
+        let userId: string;
+        try {
+          userId = await auth.inviteByEmail(email);
+        } catch {
+          return fail("auth_failed", "The invitation could not be sent; no account was made.");
+        }
+        userId = accountId(userId);
+
+        // The account exists from here on. If the membership is not written, the account has no
+        // membership and every request refuses it; the error says so for reconciliation.
+        try {
+          await transact(async (tx) => {
+            const actor = await loadActor(tx, user);
+            const now = new Date();
+            const membership = { role, status: "active" as const };
+            await tx.memberships.insertOne({
+              _id: userId,
+              personId,
+              ...membership,
+              createdAt: now,
+              updatedAt: now,
+              version: 1,
+            });
+            const linked = await tx.people.updateOne(
+              { _id: personId, version, authUserId: { $exists: false } },
+              { $set: { authUserId: userId, updatedAt: now }, $inc: { version: 1 } },
+            );
+            if (linked.matchedCount === 0)
+              fail("conflict", "The person changed during the invitation.");
+            await tx.auditEvents.insertOne(
+              membershipEvent(requestId, actor, "membership.create", userId, null, {
+                ...membership,
+                version: 1,
+              }),
+            );
+            await tx.auditEvents.insertOne({
+              ...membershipEvent(
+                requestId,
+                actor,
+                "person.update",
+                userId,
+                { version },
+                {
+                  version: version + 1,
+                  authUserId: userId,
+                  changed: ["authUserId"],
+                },
+              ),
+              target: { type: "person", id: personId },
+            });
+          });
+        } catch (error) {
+          throw new PeopleServiceError(
+            "account_pending",
+            `The account was invited but has no membership, so it cannot sign in (${
+              error instanceof PeopleServiceError ? error.code : "database error"
+            }); find the request id in the audit trail and reconcile from the command line.`,
+            requestId,
+          );
+        }
+        return { userId, requestId };
+      });
     },
 
     async disable(user, userIdInput, expectedVersion, options = {}) {
       const userId = accountId(userIdInput);
       checkVersion(expectedVersion);
-      // The membership first: access ends on the next request even if the ban below fails.
-      const result = await transact(async (tx) => {
-        const actor = await loadActor(tx, user);
-        const before = await tx.memberships.findOne({ _id: userId });
-        // The membership event and any report moves are one operation with one request id.
-        const requestId = randomUUID();
-        const changed = await changeMembership(
-          tx,
-          actor,
-          userId,
-          expectedVersion,
-          { status: "disabled" },
-          "membership.status",
-          requestId,
-        );
-        // The reports are handed over after the membership change, using its state from before.
-        if (!changed.unchanged) {
-          await leaveManagement(tx, actor, before, options.reassignTo, requestId);
-        }
-        return changed;
+      // The membership event and any report moves are one operation with one request id.
+      const requestId = parseRequestId(options.requestId);
+      return withRequestId(requestId, async () => {
+        // The membership first: access ends on the next request even if the ban below fails.
+        const result = await transact(async (tx) => {
+          const actor = await loadActor(tx, user);
+          const before = await tx.memberships.findOne({ _id: userId });
+          const changed = await changeMembership(
+            tx,
+            actor,
+            userId,
+            expectedVersion,
+            { status: "disabled" },
+            "membership.status",
+            requestId,
+          );
+          // The reports are handed over after the membership change, using its state from before.
+          if (!changed.unchanged) {
+            await leaveManagement(tx, actor, before, options.reassignTo, requestId);
+          }
+          return changed;
+        });
+        // Also when the membership was already disabled, so disabling again finishes a ban that
+        // failed.
+        await endAccess(userId, requestId);
+        return { version: result.version, requestId };
       });
-      try {
-        await auth.ban(userId);
-      } catch {
-        fail(
-          "account_pending",
-          "The membership is disabled, but the sign-in ban failed; disable again to finish.",
-        );
-      }
-      return { version: result.version };
     },
 
-    async enable(user, userIdInput, expectedVersion) {
+    async enable(user, userIdInput, expectedVersion, options = {}) {
       const userId = accountId(userIdInput);
       checkVersion(expectedVersion);
-      await transact(async (tx) => {
-        await loadActor(tx, user);
-        if (userId === user.authUserId)
-          fail("self_change", "HR members cannot change their own membership.");
-        const membership = await tx.memberships.findOne({ _id: userId });
-        if (!membership) return fail("not_found", "No such membership.");
-        // Checked before the ban is lifted, so a stale request never unbans anyone.
-        if (membership.version !== expectedVersion) {
-          fail("conflict", "The membership was changed by someone else; reload and try again.");
+      const requestId = parseRequestId(options.requestId);
+      return withRequestId(requestId, async () => {
+        await transact(async (tx) => {
+          const actor = await loadActor(tx, user);
+          if (userId === user.authUserId)
+            fail("self_change", "HR members cannot change their own membership.");
+          const membership = await tx.memberships.findOne({ _id: userId });
+          if (!membership) return fail("not_found", "No such membership.");
+          // Checked before the ban is lifted, so a stale request never unbans anyone.
+          if (membership.version !== expectedVersion) {
+            fail("conflict", "The membership was changed by someone else; reload and try again.");
+          }
+          if (membership.status === "disabled") await assertCurrentPerson(tx, membership.personId);
+          // Recorded before the unban, so the audit trail names whoever asked even if the
+          // membership change below never happens.
+          await tx.auditEvents.insertOne(
+            membershipEvent(
+              requestId,
+              actor,
+              "membership.enable_requested",
+              userId,
+              { status: membership.status, version: expectedVersion },
+              { status: "active" },
+            ),
+          );
+        });
+        // The ban is lifted first: if the membership change then fails, the account is unbanned
+        // but still disabled, and every request still refuses it.
+        try {
+          await auth.unban(userId);
+        } catch {
+          fail("auth_failed", "The ban could not be lifted; the membership was not changed.");
         }
-        if (membership.status === "disabled") await assertCurrentPerson(tx, membership.personId);
-      }, false);
-      // The ban is lifted first: if the membership change then fails, the account is unbanned but
-      // still disabled, and every request still refuses it.
-      try {
-        await auth.unban(userId);
-      } catch {
-        fail("account_pending", "The ban could not be lifted; nothing was changed.");
-      }
-      const result = await transact(async (tx) => {
-        const actor = await loadActor(tx, user);
-        return changeMembership(
-          tx,
-          actor,
-          userId,
-          expectedVersion,
-          { status: "active" },
-          "membership.status",
-          randomUUID(),
-        );
+        const result = await transact(async (tx) => {
+          const actor = await loadActor(tx, user);
+          return changeMembership(
+            tx,
+            actor,
+            userId,
+            expectedVersion,
+            { status: "active" },
+            "membership.status",
+            requestId,
+          );
+        });
+        return { version: result.version, requestId };
       });
-      return { version: result.version };
+    },
+
+    async terminate(user, personIdInput, expectedVersion, options) {
+      const personId = toObjectId(personIdInput, "personId");
+      checkVersion(expectedVersion);
+      const changes = parseChanges({ employmentStatus: "terminated", leftOn: options?.leftOn });
+      const requestId = parseRequestId(options?.requestId);
+      return withRequestId(requestId, async () => {
+        const { version, account } = await transact(async (tx) => {
+          testHooks.attempt?.();
+          const actor = await loadActor(tx, user);
+          // The leaving branch hands the reports over, once, with one event per report; the
+          // membership change below therefore skips leaveManagement.
+          const changed = await changePerson(tx, actor, personId, expectedVersion, changes, {
+            statusChange: terminateChange,
+            reassignTo: options?.reassignTo,
+            requestId,
+          });
+          const membership = await tx.memberships.findOne({ personId });
+          if (!membership) return { version: changed.version, account: null };
+          // The version is the one read here, in this transaction, so a concurrent membership
+          // change makes this transaction retry rather than fail on a stale version.
+          if (membership.status === "active") {
+            await changeMembership(
+              tx,
+              actor,
+              String(membership._id),
+              Number(membership.version),
+              { status: "disabled" },
+              "membership.status",
+              requestId,
+            );
+          }
+          return { version: changed.version, account: String(membership._id) };
+        });
+        if (account) await endAccess(account, requestId);
+        return { version, requestId };
+      });
     },
 
     async transferRoot(user, toPersonIdInput, versions) {

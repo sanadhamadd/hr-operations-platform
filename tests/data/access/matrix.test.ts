@@ -159,13 +159,16 @@ describe("the pending viewers", () => {
   });
 
   // B's T10a1c note 6: T8a2's reads refuse them too.
-  it.each(["getPersonAccount", "listReports"])("are refused by every %s entry", (fn) => {
-    const entries = matrix.filter((entry) => entry.fn === fn);
-    expect(entries.length).toBeGreaterThan(0);
-    for (const entry of entries) {
-      for (const kind of pendingKinds) expect(entry.expect[kind]).toEqual({ deny: "TypeError" });
-    }
-  });
+  it.each(["getPersonAccount", "getMembership", "listReports"])(
+    "are refused by every %s entry",
+    (fn) => {
+      const entries = matrix.filter((entry) => entry.fn === fn);
+      expect(entries.length).toBeGreaterThan(0);
+      for (const entry of entries) {
+        for (const kind of pendingKinds) expect(entry.expect[kind]).toEqual({ deny: "TypeError" });
+      }
+    },
+  );
 });
 
 describe.each(matrix)("$module.$fn: $case", (entry) => {
