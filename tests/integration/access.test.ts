@@ -108,6 +108,7 @@ describe("an active employee", () => {
     expect(response.status).toBe(307);
     expect(response.location).toBe("/access-denied");
     expect(response.body).not.toContain("Planned for this page");
+    expect(response.body).not.toContain("Everyone in the organisation");
   });
 
   it("cannot fetch HR page data through a React Server Components request", async () => {
