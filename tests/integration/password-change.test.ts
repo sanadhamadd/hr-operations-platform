@@ -48,6 +48,15 @@ async function resetLink(email: string): Promise<string> {
   return data.properties!.hashed_token;
 }
 
+/**
+ * Waits until a new session is issued past the reset's margin (five seconds after resetAt), as one
+ * opened minutes after the reset is: a session from within it counts as one from before the reset
+ * and is refused as such, whatever the cell.
+ */
+function pastResetMargin(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 7_000));
+}
+
 /** Opens a reset link as the reset page's button does: a same-origin POST of the token. */
 function openResetLink(browser: Browser, tokenHash: string): Promise<HttpResult> {
   return browser.postForm("/auth/confirm", { token_hash: tokenHash });
@@ -141,6 +150,7 @@ describe("members who hold an authenticator", () => {
         const member = await createTestUser("hr", "pw-reset");
         const operator = await createTestUser("hr", "pw-operator");
         await resetAuthenticator(stores, member.email, operator.email);
+        await pastResetMargin();
 
         const signedIn = new Browser();
         await signIn(signedIn, member);
@@ -170,6 +180,7 @@ describe("members who hold an authenticator", () => {
         const member = await createTestUser("hr", "pw-expired");
         const operator = await createTestUser("hr", "pw-expirer");
         await resetAuthenticator(stores, member.email, operator.email, { expirePassword: true });
+        await pastResetMargin();
 
         // Without a reset link, the expiry allows nothing.
         const signedIn = new Browser();
