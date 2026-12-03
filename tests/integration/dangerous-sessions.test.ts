@@ -110,8 +110,18 @@ describe("a factor added directly through Auth", () => {
     const hr = await createTestUser("hr", "direct-second");
     const client = await signedInClient(hr);
     await challengeToAal2(client, enrolledFactorOf(hr));
-    const { factor, session } = await enrolTotp(client);
+    // Auth requires each of an account's factors to have its own name.
+    const enrolled = await client.auth.mfa.enroll({
+      factorType: "totp",
+      friendlyName: "added directly",
+    });
+    expect(enrolled.error).toBeNull();
+    const factor = Object.defineProperty({ factorId: enrolled.data!.id, lastStep: 0 }, "secret", {
+      value: enrolled.data!.totp.secret,
+      enumerable: false,
+    }) as EnrolledFactor;
     trackUser(hr.userId, factor.secret);
+    const session = await challengeToAal2(client, factor);
     expect(aalOf(session)).toBe("aal2");
 
     const browser = sessionBrowserFor({ user: hr, client, session });
