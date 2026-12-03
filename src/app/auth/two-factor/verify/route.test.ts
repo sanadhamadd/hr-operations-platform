@@ -3,7 +3,10 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mfa = { challengeAndVerify: vi.fn() };
-vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({ auth: { mfa } }) }));
+const signOut = vi.fn();
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () => ({ auth: { mfa, signOut } }),
+}));
 
 const getViewer = vi.fn();
 vi.mock("@/lib/auth/session", () => ({ getViewer: () => getViewer() }));
@@ -50,6 +53,7 @@ beforeEach(() => {
     pendingHr({ userId: `00000000-0000-4000-8000-${String(accountIndex).padStart(12, "0")}` }),
   );
   mfa.challengeAndVerify.mockResolvedValue({ data: {}, error: null });
+  signOut.mockResolvedValue({ error: null });
 });
 
 afterEach(() => {
@@ -147,6 +151,26 @@ describe("POST /auth/two-factor/verify", () => {
     );
     mfa.challengeAndVerify.mockResolvedValue({ data: {}, error: null });
     expect((await POST(verifyRequest({ code }))).headers.get("location")).toBe("/admin/inbox");
+  });
+
+  it("signs this browser out and explains at sign-in once the hook has locked the factor", async () => {
+    mfa.challengeAndVerify.mockResolvedValue({
+      data: null,
+      error: new AuthApiError("Too many codes did not work.", 403, "mfa_verification_rejected"),
+    });
+    const response = await POST(verifyRequest({ code }));
+    expect(response.headers.get("location")).toBe("/login?error=second-factor-locked");
+    expect(signOut).toHaveBeenCalledWith({ scope: "local" });
+  });
+
+  it("still fails closed for any other 403", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mfa.challengeAndVerify.mockResolvedValue({
+      data: null,
+      error: new AuthApiError("forbidden", 403, "insufficient_aal"),
+    });
+    expect((await POST(verifyRequest({ code }))).headers.get("location")).toBe("/unavailable");
+    expect(signOut).not.toHaveBeenCalled();
   });
 
   it.each(["", "12345", "1234567", "abcdef", "12 456"])(

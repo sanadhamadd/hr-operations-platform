@@ -40,6 +40,7 @@ export const appRole: RoleSpec = {
       collections.memberships,
       collections.permissions,
       collections.factorTrust,
+      collections.passwordExpiryUses,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
@@ -60,8 +61,10 @@ export const peopleAdminRole: RoleSpec = {
     { collection: collections.locations, actions: ["find"] },
     { collection: collections.orgGuards, actions: ["find", "update"] },
     { collection: collections.permissions, actions: ["find"] },
-    // No factorTrust grant yet: the people-admin write arrives with recordEnrolment (T10b, Hunter
-    // T10a1 M1).
+    // No action at all on the trust registry: an update grant covers every field, trusted factors
+    // included. A password expiry is used up by inserting its use record, never by changing the
+    // registry; insert only, so a use can be neither read back, changed nor removed.
+    { collection: collections.passwordExpiryUses, actions: ["insert"] },
   ],
 };
 

@@ -410,16 +410,16 @@ describe("completing a password reset", () => {
 
   it("takes an HR member from the reset link through the challenge to a new password", async () => {
     // A reset link's session is aal1, and the Auth server refuses a password change at aal1 once
-    // the account has a verified factor (the T10a1b finding), so the challenge comes first.
+    // the account has a verified factor, so a fresh code comes first.
     const hr = await createTestUser("hr", "reset-hr");
     const elsewhere = await signedInBrowser(hr);
     expect((await elsewhere.get("/api/admin/access")).status).toBe(200);
 
     const resetting = new Browser();
     const opened = await openResetLink(resetting, await generatedResetLink(hr.email));
-    expect(opened.location).toBe("/auth/two-factor?returnTo=%2Fauth%2Fset-password");
-    // B's T10a2 note 1: the exception rests on the verified session's own amr, pinned here
-    // against the method this Auth server records for a recovery link ("otp").
+    expect(opened.location).toBe("/auth/two-factor?reason=fresh&returnTo=%2Fauth%2Fset-password");
+    // The recovery session is recognised from its own verified amr, pinned here against the
+    // method this Auth server records for a recovery link ("otp").
     expect(recoveryAmrMethod).toBe("otp");
     expect(claimsOf(resetting).amr.map((entry) => entry.method)).toEqual([recoveryAmrMethod]);
     const page = await resetting.get(opened.location!);
@@ -428,6 +428,7 @@ describe("completing a password reset", () => {
     const verified = await resetting.postForm("/auth/two-factor/verify", {
       code: await nextCode(enrolledFactorOf(hr)),
       returnTo: "/auth/set-password",
+      reason: "fresh",
     });
     expect(verified.status).toBe(303);
     expect(verified.location).toBe("/auth/set-password");
@@ -454,7 +455,7 @@ describe("completing a password reset", () => {
       confirmPassword: password,
     });
     expect(saved.status).toBe(303);
-    expect(saved.location).toBe("/auth/two-factor?returnTo=%2Fauth%2Fset-password");
+    expect(saved.location).toBe("/auth/set-password?error=reauthenticate");
     // The password is unchanged: the old one still signs in, the new one does not.
     expect((await signIn(new Browser(), hr)).location).toBe("/auth/two-factor");
     expect((await signIn(new Browser(), { ...hr, password })).location).toBe(

@@ -268,16 +268,21 @@ describe("the factor trust registry", () => {
     await expect(trust.deleteOne({})).rejects.toMatchObject(unauthorized);
   });
 
-  // The people-admin write arrives with recordEnrolment in T10b (Hunter T10a1 M1).
-  it("gives the people admin user no access to it yet", async () => {
+  // The people service records a password expiry's use elsewhere; it has no action here, so it
+  // can neither learn nor change which factors are trusted.
+  it("gives the people admin user no access", async () => {
     const trust = peopleAdmin.collection<{ _id: string } & Document>(collections.factorTrust);
     await expect(trust.findOne({})).rejects.toMatchObject(unauthorized);
     await expect(
       trust.insertOne(entry("00000000-0000-4000-8000-00000000fa03")),
     ).rejects.toMatchObject(unauthorized);
-    await expect(trust.updateOne({}, { $set: { trustedFactorIds: [] } })).rejects.toMatchObject(
-      unauthorized,
-    );
+    await expect(
+      trust.updateOne(
+        { _id: "00000000-0000-4000-8000-00000000fa01" },
+        { $set: { trustedFactorIds: ["00000000-0000-4000-8000-00000000f002"] } },
+      ),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(trust.deleteOne({})).rejects.toMatchObject(unauthorized);
   });
 });
 

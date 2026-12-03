@@ -12,14 +12,15 @@
  *   npm run auth:provision -- disable <email> [--reassign-to <number>]
  *   npm run auth:provision -- enable <email>
  *   npm run auth:provision -- move-permissions
- *   npm run auth:provision -- reset-authenticator <email> --operator <email>
+ *   npm run auth:provision -- reset-authenticator <email> --operator <email> [--expire-password]
  *
- * reset-authenticator ends an HR member's sessions (their refresh tokens go with them) and removes
- * their MFA factors until none remain, so they enrol again at the next sign-in. An access token
- * already issued can still be used until it expires, and the next enrolment is not yet a
- * controlled flow; T10 records and closes both windows. --operator names the HR member who
- * asked for the reset; anyone running the command can name anyone, so the audit event records it
- * as declared, for attribution only.
+ * reset-authenticator first empties the member's trust registry entry and records the reset, so
+ * no factor and no earlier token counts for HR access from then on; then it ends their sessions
+ * (their refresh tokens go with them) and removes their MFA factors until none remain, so they
+ * enrol again at the next sign-in. Until they do, they cannot change their password, unless
+ * --expire-password was given: then, within 24 hours, they may choose one once from a password
+ * reset link. --operator names the HR member who asked for the reset; anyone running the command
+ * can name anyone, so the audit event records it as declared, for attribution only.
  *
  * The first HR member of a freshly seeded database: the seed has a root person and no accounts, so
  * attach the account to that person and grant it, `create <email> hr --person <root's number>`
@@ -32,8 +33,10 @@
  * - role, grant, revoke: MongoDB only;
  * - disable: MongoDB, then the Supabase ban, then every session ended;
  * - enable: MongoDB is checked first, then the Supabase ban is lifted, then MongoDB re-activated;
- * - reset-authenticator: MongoDB records the request, Supabase ends the sessions and removes the
- *   factors, MongoDB records the outcome.
+ * - reset-authenticator: MongoDB records the request and empties the trust registry entry,
+ *   Supabase ends the sessions and removes the factors, MongoDB records the outcome.
+ * - role: promoting a member to hr also empties their trust registry entry, so they enrol before
+ *   any password change; only a freshly invited HR member sets a first password without one.
  * PostgreSQL's old membership rows are no longer written or read; they are stale until the next
  * database migration drops them.
  *
@@ -376,7 +379,8 @@ async function listFactorIds(admin: SupabaseClient, userId: string): Promise<str
  * Resets the authenticator of an HR member who lost it (owner default 1), in this order:
  * - a "requested" audit event, written in the same transaction that re-checks both members,
  *   listing the factors found, before anything is removed, so a reset that fails part way is
- *   still on record;
+ *   still on record; that transaction also empties the trust registry entry and sets resetAt,
+ *   plus a password expiry with expirePassword, so a reset that stops part way already counts;
  * - their sessions end, so nobody signed in can enrol a new factor during the reset;
  * - their factors are removed, then listed again and removed until none remain (Hunter T6a4 M2);
  * - a "completed" event with the number removed.
@@ -388,15 +392,18 @@ export async function resetAuthenticator(
   stores: Stores,
   targetEmail: string,
   operatorEmail: string,
+  { expirePassword = false }: { expirePassword?: boolean } = {},
 ): Promise<{ factorsRemoved: number }> {
   const target = await requireAccount(stores.admin, targetEmail);
   const operator = await requireAccount(stores.admin, operatorEmail);
   const requestId = randomUUID();
   let factorIds = await listFactorIds(stores.admin, target);
+  // The registry entry is emptied in this same transaction, before anything below can fail.
   await stores.provisioner.authenticatorReset(target, operator, {
     stage: "requested",
     requestId,
     factorIds,
+    expirePassword,
   });
 
   await (stores.endSessions ?? ((id) => endSessions(stores.admin, id)))(target);
@@ -422,7 +429,7 @@ export async function resetAuthenticator(
   return { factorsRemoved };
 }
 
-/** Reads positional arguments and --name value options. --root is a flag. */
+/** Reads positional arguments and --name value options. --root and --expire-password are flags. */
 export function parseArguments(args: string[]) {
   const positional: string[] = [];
   const options: Record<string, string | true> = {};
@@ -430,8 +437,8 @@ export function parseArguments(args: string[]) {
     const arg = args[index];
     if (!arg.startsWith("--")) {
       positional.push(arg);
-    } else if (arg === "--root") {
-      options.root = true;
+    } else if (arg === "--root" || arg === "--expire-password") {
+      options[arg.slice(2)] = true;
     } else {
       const value = args[index + 1];
       if (value === undefined || value.startsWith("--")) throw new Error(`${arg} needs a value.`);
@@ -453,7 +460,7 @@ const commandOptions: Record<string, readonly string[]> = {
   create: ["person"],
   role: ["reassign-to"],
   disable: ["reassign-to"],
-  "reset-authenticator": ["operator"],
+  "reset-authenticator": ["operator", "expire-password"],
 };
 
 export async function runCommand(stores: Stores, args: string[]): Promise<string> {
@@ -525,11 +532,17 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
       );
     }
     case "reset-authenticator": {
-      const { factorsRemoved } = await resetAuthenticator(stores, first, required("operator"));
+      const expirePassword = options["expire-password"] === true;
+      const { factorsRemoved } = await resetAuthenticator(stores, first, required("operator"), {
+        expirePassword,
+      });
       return (
         `Removed ${factorsRemoved} authenticator(s) of ${first} and ended their sessions; ` +
-        "they enrol again at the next sign-in. An access token already issued lasts until it " +
-        "expires. The operator is recorded as declared, for attribution only."
+        "they enrol again at the next sign-in. " +
+        (expirePassword
+          ? "Within 24 hours they may choose a new password once from a password reset link. "
+          : "") +
+        "The operator is recorded as declared, for attribution only."
       );
     }
     default:

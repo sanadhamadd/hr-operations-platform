@@ -7,6 +7,7 @@ import { SignOutButton } from "@/components/auth/sign-out-button";
 import {
   decideAccess,
   loginPath,
+  twoFactorPath,
   unavailablePath,
   unhandledDecision,
   type AccessDecision,
@@ -52,6 +53,9 @@ export default async function AccessDeniedPage() {
     <AuthPage title="Access denied" intro={message}>
       {decision === "allow" ? (
         <Link href={employeePortal.homeHref}>Go to the {employeePortal.label.toLowerCase()}</Link>
+      ) : null}
+      {decision === "second-factor" && viewer?.reason === "challenge" ? (
+        <Link href={twoFactorPath}>Enter the code</Link>
       ) : null}
       <SignOutButton />
     </AuthPage>

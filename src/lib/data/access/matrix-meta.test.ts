@@ -34,10 +34,18 @@ export function missingEntries(
 const accessDirectory = join(process.cwd(), "src", "lib", "data", "access");
 /** Modules that hold only shared constants for the access modules, and no access function. */
 const constantModules = ["read-limits"];
+/**
+ * Modules outside the read matrix, with exactly the functions they may export. password-expiry
+ * reads nothing and takes no capabilities: it uses up a reset's password expiry for the account
+ * the session verified, and tests/data/provisioner-reset.test.ts covers it.
+ */
+const writeModules: Record<string, readonly string[]> = {
+  "password-expiry": ["consumePasswordExpiry"],
+};
 const moduleNames = readdirSync(accessDirectory)
   .filter((file) => /\.ts$/.test(file) && !/\.test\.ts$/.test(file))
   .map((file) => file.replace(/\.ts$/, ""))
-  .filter((name) => !constantModules.includes(name));
+  .filter((name) => !constantModules.includes(name) && !Object.hasOwn(writeModules, name));
 
 async function accessModules(): Promise<Record<string, Record<string, unknown>>> {
   const entries = await Promise.all(
@@ -60,6 +68,13 @@ describe("the access matrix", () => {
     for (const name of constantModules) {
       const constants = (await import(`./${name}.ts`)) as Record<string, unknown>;
       expect(exportedFunctions(constants), name).toEqual([]);
+    }
+  });
+
+  it("lets a module outside the matrix export only its named functions", async () => {
+    for (const [name, functions] of Object.entries(writeModules)) {
+      const loaded = (await import(`./${name}.ts`)) as Record<string, unknown>;
+      expect(exportedFunctions(loaded).sort(), name).toEqual([...functions].sort());
     }
   });
 

@@ -16,7 +16,7 @@ import type {
   WithId,
 } from "mongodb";
 
-import { collections, orgGuardIds } from "../collections";
+import { collections, orgGuardIds, passwordExpiryUseId } from "../collections";
 
 export type OrgGuardId = (typeof orgGuardIds)[number];
 
@@ -93,12 +93,26 @@ export type Tx = {
   touchGuards(names: readonly OrgGuardId[]): Promise<void>;
 };
 
+/** The people service's context: the shared handles and its one write about password expiry. */
+export type PeopleTx = Tx & {
+  /**
+   * Records that the password expiry with deadline `expiresAt` was used for `userId`, by inserting
+   * its use record. The record's _id is unique, so a second use of the same expiry fails with a
+   * duplicate key, here or when the transaction is retried. It only inserts: the trust registry is
+   * not reachable from this context at all.
+   */
+  recordPasswordExpiryUse(userId: string, expiresAt: Date, usedAt: Date): Promise<void>;
+};
+
 /**
  * The provisioner's transaction context: the same handles, except that permissions is writable,
  * plus the factor trust registry. Only the command-line provisioner receives it (a scan in
  * transaction.test.ts), so grants and trusted factors change only from the command line.
  */
-export type ProvisionerTx = Omit<Tx, "permissions"> & { permissions: Handle; factorTrust: Handle };
+export type ProvisionerTx = Omit<Tx, "permissions"> & {
+  permissions: Handle;
+  factorTrust: Handle;
+};
 
 function bind(
   collection: Collection<StoredDocument>,
@@ -164,10 +178,11 @@ export function transactionContext(
   db: Db,
   session: ClientSession,
   assertOpen: () => void = () => {},
-): Tx {
+): PeopleTx {
   const guards = db.collection<{ _id: string; version: number; updatedAt: Date }>(
     collections.orgGuards,
   );
+  const expiryUses = db.collection<{ _id: string; usedAt: Date }>(collections.passwordExpiryUses);
 
   return Object.freeze({
     people: bind(db.collection<StoredDocument>(collections.people), session, assertOpen),
@@ -178,6 +193,13 @@ export function transactionContext(
     permissions: readOnly(
       bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),
     ),
+    async recordPasswordExpiryUse(userId, expiresAt, usedAt) {
+      assertOpen();
+      await expiryUses.insertOne(
+        { _id: passwordExpiryUseId(userId, expiresAt), usedAt },
+        { session },
+      );
+    },
     async touchGuards(names: readonly OrgGuardId[]) {
       for (const name of names) {
         assertOpen();
@@ -203,8 +225,11 @@ export function provisionerContext(
   session: ClientSession,
   assertOpen: () => void = () => {},
 ): ProvisionerTx {
+  // The provisioner never records a password expiry's use; that is the people service's alone.
+  const shared: Partial<PeopleTx> = { ...transactionContext(db, session, assertOpen) };
+  delete shared.recordPasswordExpiryUse;
   return Object.freeze({
-    ...transactionContext(db, session, assertOpen),
+    ...(shared as Tx),
     permissions: bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),
     factorTrust: bind(db.collection<StoredDocument>(collections.factorTrust), session, assertOpen),
   });
@@ -271,7 +296,7 @@ function attempt<T>(
 export function inTransaction<T>(
   client: MongoClient,
   database: string,
-  work: (tx: Tx) => Promise<T>,
+  work: (tx: PeopleTx) => Promise<T>,
   options: { timeLimitMs?: number } = {},
 ): Promise<T> {
   return run(client, database, transactionContext, work, options);

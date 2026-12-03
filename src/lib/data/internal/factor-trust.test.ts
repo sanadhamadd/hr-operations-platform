@@ -77,18 +77,19 @@ const collectionName = ["factor", "Trust"].join("");
 
 /**
  * The application files that may name the trust registry: where it is defined, created, granted,
- * read and written. Anything else naming it could change which factors count as trusted (C's
- * T10a1 note 7: exact files, tests/data/support.ts the only test-side writer; the integration
- * fixtures go through provisioner.trustFactors). src, scripts and tests are all scanned.
+ * read and written. Anything else naming it could change which factors count as trusted. The
+ * list is of exact files; tests/data/support.ts is the only test-side writer, and the integration
+ * fixtures go through provisioner.trustFactors. src, scripts and tests are all scanned.
  */
 const allowed = [
   "src/lib/data/internal/collections.ts",
   "src/lib/data/internal/migrations/0005-factor-trust.ts",
+  "src/lib/data/internal/migrations/0008-factor-trust-password-expiry.ts",
   "src/lib/data/internal/migrations/index.ts",
   "src/lib/data/internal/security/roles.ts",
   "src/lib/data/internal/policy.ts",
-  // The provisioner's transaction and trustFactors write it (T10a1b); the people service joins
-  // when it starts writing it (T10b, Hunter T10a1 L3).
+  // The provisioner's transaction context and commands write it; the people service's context
+  // never reaches it (see the scans below).
   "src/lib/data/internal/privileged/transaction.ts",
   "src/lib/data/internal/provisioner/provisioner.ts",
   "tests/data/support.ts",
@@ -132,6 +133,74 @@ describe("the trust registry", () => {
   });
 });
 
+/** Every application source file under src that names `text`, outside tests. */
+function filesNaming(text: string): string[] {
+  return sourceFiles(join(root, "src")).filter((file) =>
+    readFileSync(join(root, file), "utf8").includes(text),
+  );
+}
+
+describe("using a password expiry", () => {
+  const transaction = readFileSync(
+    join(root, "src/lib/data/internal/privileged/transaction.ts"),
+    "utf8",
+  );
+  const peopleService = readFileSync(
+    join(root, "src/lib/data/internal/privileged/people-service.ts"),
+    "utf8",
+  );
+  const roles = readFileSync(join(root, "src/lib/data/internal/security/roles.ts"), "utf8");
+
+  it("never reaches the trust registry from the people service's context", () => {
+    // The provisioner's own handle is the only registry handle in the transaction module.
+    expect([
+      ...transaction.matchAll(new RegExp(`collections\\.${collectionName}\\b`, "g")),
+    ]).toHaveLength(1);
+    expect(transaction).toContain(
+      `factorTrust: bind(db.collection<StoredDocument>(collections.${collectionName})`,
+    );
+    const peopleAdmin = roles.slice(
+      roles.indexOf("export const peopleAdminRole"),
+      roles.indexOf("export const provisionerRole"),
+    );
+    expect(peopleAdmin).not.toContain(`collections.${collectionName}`);
+  });
+
+  it("is one insert of a use record, behind recordPasswordExpiryUse", () => {
+    const use = transaction.slice(transaction.indexOf("async recordPasswordExpiryUse("));
+    const body = use.slice(0, use.indexOf("async touchGuards("));
+    expect([...body.matchAll(/\bexpiryUses\.(\w+)\s*\(/g)].map((m) => m[1])).toEqual(["insertOne"]);
+    expect([...transaction.matchAll(/\bexpiryUses\.(\w+)\s*\(/g)]).toHaveLength(1);
+  });
+
+  it("is called by one people-service method, reached only from its access module", () => {
+    expect(peopleService).not.toContain(collectionName);
+    expect(peopleService.match(/\btx\.recordPasswordExpiryUse\s*\(/g)).toHaveLength(1);
+    expect(filesNaming("recordPasswordExpiryUse").sort()).toEqual([
+      "src/lib/data/internal/privileged/people-service.ts",
+      "src/lib/data/internal/privileged/transaction.ts",
+    ]);
+    expect(filesNaming("usePasswordExpiry").sort()).toEqual([
+      "src/lib/data/access/password-expiry.ts",
+      "src/lib/data/internal/privileged/people-service.ts",
+    ]);
+    expect(filesNaming("consumePasswordExpiry").sort()).toEqual([
+      "src/app/auth/update-password/route.ts",
+      "src/lib/data/access/password-expiry.ts",
+    ]);
+  });
+
+  it("names the use records only where they are defined, created, granted, read and inserted", () => {
+    expect(filesNaming("collections.passwordExpiryUses").sort()).toEqual([
+      "src/lib/data/internal/collections.ts",
+      "src/lib/data/internal/migrations/0008-factor-trust-password-expiry.ts",
+      "src/lib/data/internal/policy.ts",
+      "src/lib/data/internal/privileged/transaction.ts",
+      "src/lib/data/internal/security/roles.ts",
+    ]);
+  });
+});
+
 describe("the authenticator settings", () => {
   const config = readFileSync(join(root, "supabase", "config.toml"), "utf8");
 
@@ -172,6 +241,12 @@ describe("the authenticator settings", () => {
       enabled: "true",
       uri: '"pg-functions://postgres/auth_hooks/mfa_verification_attempt"',
     });
+  });
+
+  // Auth's own check on a password change made directly against it, outside the application's
+  // password gates: a sign-in within the last 24 hours, and aal2 for an account with a factor.
+  it("keep Auth's recent sign-in check on password changes", () => {
+    expect(section("auth.email").secure_password_change).toBe("true");
   });
 
   // The hook's schema and its attempts are never reachable through the Data API.

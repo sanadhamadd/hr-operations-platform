@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import type { Assurance, Viewer } from "./access";
 import { evilTargets } from "./redirect.test-cases";
-import { challengeGate, passwordChangeDetour } from "./two-factor";
+import type { SecondFactorStatus } from "./session";
+import {
+  challengeGate,
+  freshChallengePath,
+  freshProof,
+  passwordChangeGate,
+  passwordFreshSeconds,
+} from "./two-factor";
 
 const userId = "00000000-0000-4000-8000-000000000001";
 const trusted = "f0000000-0000-4000-8000-000000000001";
@@ -45,7 +52,7 @@ describe("the challenge gate", () => {
     });
   });
 
-  it("uses one of two trusted factors by its own choice (B's T10a2 note 6)", () => {
+  it("uses one of two trusted factors by its own choice", () => {
     const gate = challengeGate(pendingHr("challenge", { totpFactorIds: [trusted, second] }));
     expect(gate).toMatchObject({ kind: "challenge", factorId: trusted });
   });
@@ -88,7 +95,7 @@ describe("the challenge gate", () => {
     });
   });
 
-  describe("the password form as a return target (B's T10a2 note 1)", () => {
+  describe("the password form as a return target", () => {
     it("is allowed for an HR recovery session waiting on its challenge", () => {
       const gate = challengeGate(pendingHr("challenge", { recovery: true }), {
         returnTo: "/auth/set-password",
@@ -107,6 +114,15 @@ describe("the challenge gate", () => {
       });
       expect(gate).toMatchObject({ kind: "challenge", returnTo: "/chat" });
     });
+
+    it.each([
+      ["an employee with an authenticator", member("employee")],
+      ["an HR member at aal2", member("hr", { aal: "aal2" })],
+      ["an HR member waiting on the challenge", pendingHr("challenge")],
+    ])("is allowed for %s sent for a fresh code", (_case, viewer) => {
+      const gate = challengeGate(viewer, { returnTo: "/auth/set-password", fresh: true });
+      expect(gate).toMatchObject({ kind: "challenge", returnTo: "/auth/set-password" });
+    });
   });
 
   it("challenges an employee with a TOTP factor at aal1, and not at aal2", () => {
@@ -124,25 +140,131 @@ describe("the challenge gate", () => {
     });
   });
 
-  it("always challenges an HR member at aal2 sent for a fresh proof (M2)", () => {
+  it("always challenges an HR member at aal2 sent for a fresh proof", () => {
     const hr = member("hr", { aal: "aal2", freshTotpAt: Math.floor(Date.now() / 1000) });
     expect(challengeGate(hr)).toEqual({ kind: "redirect", to: "/admin/inbox" });
     expect(challengeGate(hr, { fresh: true })).toMatchObject({ kind: "challenge" });
   });
 });
 
-describe("passwordChangeDetour", () => {
-  it.each([
-    ["challenge", "/auth/two-factor?returnTo=%2Fauth%2Fset-password"],
-    ["reset-needed", "/access-denied"],
-    ["enrol", null],
-  ])("sends an HR member at %s to %s", (state, path) => {
-    expect(passwordChangeDetour(pendingHr(state))).toBe(path);
+const now = 1_800_000_000;
+const expiry = (secondsLeft: number) => ({
+  expiresAt: new Date((now + secondsLeft) * 1000),
+  version: 3,
+});
+
+const status = (
+  state: SecondFactorStatus["state"],
+  change: Partial<SecondFactorStatus> = {},
+): SecondFactorStatus => ({
+  state,
+  isHr: true,
+  ...assurance(),
+  ...change,
+});
+
+describe("freshProof", () => {
+  const at = (age: number | null, aal: "aal1" | "aal2" = "aal2") =>
+    assurance({ aal, freshTotpAt: age === null ? null : now - age });
+
+  it("accepts a code up to the limit and refuses one a second older", () => {
+    expect(freshProof(at(passwordFreshSeconds - 1), passwordFreshSeconds, now)).toBe(true);
+    expect(freshProof(at(passwordFreshSeconds), passwordFreshSeconds, now)).toBe(true);
+    expect(freshProof(at(passwordFreshSeconds + 1), passwordFreshSeconds, now)).toBe(false);
   });
 
-  it("leaves everyone else alone", () => {
-    expect(passwordChangeDetour(member("hr", { aal: "aal2" }))).toBeNull();
-    expect(passwordChangeDetour(null)).toBeNull();
+  it("refuses a session with no TOTP proof, at aal1, or with no assurance at all", () => {
+    expect(freshProof(at(null), passwordFreshSeconds, now)).toBe(false);
+    expect(freshProof(at(10, "aal1"), passwordFreshSeconds, now)).toBe(false);
+    expect(freshProof(undefined, passwordFreshSeconds, now)).toBe(false);
+  });
+});
+
+describe("the password change table", () => {
+  const challenge = freshChallengePath("/auth/set-password");
+  const reauthenticate = "/auth/set-password?error=reauthenticate";
+  const viewer = pendingHr("enrol");
+  const fresh = { aal: "aal2" as const, freshTotpAt: now - 10 };
+  const stale = { aal: "aal2" as const, freshTotpAt: now - passwordFreshSeconds - 1 };
+
+  it("names the challenge that always asks and returns to the form", () => {
+    expect(challenge).toBe("/auth/two-factor?reason=fresh&returnTo=%2Fauth%2Fset-password");
+  });
+
+  // [cell, status, form (GET), submit (POST)]
+  it.each([
+    ["a: employee, no factor", status("ok", { isHr: false, totpFactorIds: [] }), "allow", "allow"],
+    ["b: employee with a factor, aal1", status("ok", { isHr: false }), challenge, reauthenticate],
+    ["b: employee, stale aal2", status("ok", { isHr: false, ...stale }), challenge, reauthenticate],
+    ["b: employee, fresh aal2", status("ok", { isHr: false, ...fresh }), "allow", "allow"],
+    ["c1: HR never enrolled", status("enrol", { registryEntry: "none" }), "allow", "allow"],
+    [
+      "c1: HR never enrolled, from a link",
+      status("enrol", { registryEntry: "none", recovery: true }),
+      "allow",
+      "allow",
+    ],
+    [
+      "c2: HR after a reset",
+      status("enrol", { registryEntry: "reset" }),
+      "/access-denied",
+      "/access-denied",
+    ],
+    [
+      "c2: HR after a reset, from a link",
+      status("enrol", { registryEntry: "reset", recovery: true }),
+      "/access-denied",
+      "/access-denied",
+    ],
+    [
+      "c2: expiry recorded, but not from a link",
+      status("enrol", { registryEntry: "reset", passwordExpiry: expiry(60) }),
+      "/access-denied",
+      "/access-denied",
+    ],
+    [
+      "c2: expiry recorded, from a link, past the deadline",
+      status("enrol", { registryEntry: "reset", recovery: true, passwordExpiry: expiry(0) }),
+      "/access-denied",
+      "/access-denied",
+    ],
+    ["d: HR waiting on the challenge", status("challenge"), challenge, reauthenticate],
+    [
+      "d: HR, stale aal2",
+      status("ok", { registryEntry: "trusted", ...stale }),
+      challenge,
+      reauthenticate,
+    ],
+    ["d: HR, fresh aal2", status("ok", { registryEntry: "trusted", ...fresh }), "allow", "allow"],
+    ["e: HR reset-needed", status("reset-needed"), "/access-denied", "/access-denied"],
+    ["f: a refused account", null, "allow", "allow"],
+  ] as const)("%s: form %s, submit %s", (_cell, cellStatus, form, submit) => {
+    const expected = (to: string) =>
+      to === "allow" ? { kind: "allow" } : { kind: "redirect", to };
+    expect(passwordChangeGate(viewer, cellStatus, { now })).toEqual(expected(form));
+    expect(passwordChangeGate(viewer, cellStatus, { now, submit: true })).toEqual(expected(submit));
+  });
+
+  it("allows c2 once from a link before the deadline, carrying the expiry to use up", () => {
+    const passwordExpiry = expiry(1);
+    const cell = status("enrol", { registryEntry: "reset", recovery: true, passwordExpiry });
+    for (const submit of [false, true]) {
+      expect(passwordChangeGate(viewer, cell, { now, submit })).toEqual({
+        kind: "allow",
+        passwordExpiry,
+      });
+    }
+  });
+
+  it.each([
+    ["no session", null, "/login"],
+    [
+      "an outage",
+      { userId, email: "", membership: null, refusal: "unavailable" } as Viewer,
+      "/unavailable",
+    ],
+  ])("never allows %s unread", (_case, who, to) => {
+    expect(passwordChangeGate(who, null, { now })).toEqual({ kind: "redirect", to });
   });
 });
 

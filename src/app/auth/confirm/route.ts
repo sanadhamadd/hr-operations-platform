@@ -2,8 +2,8 @@ import type { NextRequest } from "next/server";
 
 import { loginPath } from "@/lib/auth/access";
 import { setPasswordPath } from "@/lib/auth/redirect";
-import { viewerAfterSignIn } from "@/lib/auth/session";
-import { passwordChangeDetour } from "@/lib/auth/two-factor";
+import { secondFactorStatus, viewerAfterSignIn } from "@/lib/auth/session";
+import { passwordChangeGate } from "@/lib/auth/two-factor";
 import { forbiddenRequest, seeOther } from "@/lib/auth/http";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { createClient } from "@/lib/supabase/server";
@@ -49,9 +49,12 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient();
   const { error } = await supabase.auth.verifyOtp({ type: "recovery", token_hash: tokenHash });
   if (error) return seeOther(linkError);
-  // An HR member's recovery session is aal1, and Auth refuses their password change until the
-  // factor is proved: the challenge comes first and then returns to the form (the T10a1b finding).
-  return seeOther(passwordChangeDetour(await viewerAfterSignIn(supabase)) ?? setPasswordPath);
+  // The form's own rule, on the session the link just opened: a member holding an authenticator
+  // proves a code first and comes back to the form; one who may not change it here (after a
+  // reset that did not expire the password, or with untrusted factors) is refused.
+  const viewer = await viewerAfterSignIn(supabase);
+  const gate = passwordChangeGate(viewer, await secondFactorStatus(viewer));
+  return seeOther(gate.kind === "redirect" ? gate.to : setPasswordPath);
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
