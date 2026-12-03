@@ -320,7 +320,10 @@ export type PeopleService = {
    * account, by inserting its use record. Returns true when this call used it; false when the
    * deadline has passed or the use was already recorded. The record's unique _id is the
    * compare-and-set: of two concurrent calls with the same values, exactly one gets true. The
-   * people service never touches the trust registry itself.
+   * people service never touches the trust registry itself. It checks no actor and reads no
+   * registry, so it trusts its caller for the account and the deadline: its only caller is the
+   * password-expiry access module, which passes what the signed-in session read for its own
+   * account, and a scan (factor-trust.test.ts) keeps that module its only importer.
    */
   usePasswordExpiry(authUserId: string, expiresAt: Date): Promise<boolean>;
 };

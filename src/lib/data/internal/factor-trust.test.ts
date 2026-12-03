@@ -243,6 +243,12 @@ describe("the authenticator settings", () => {
     });
   });
 
+  // Auth's own check on a password change made directly against it, outside the application's
+  // password gates: a sign-in within the last 24 hours, and aal2 for an account with a factor.
+  it("keep Auth's recent sign-in check on password changes", () => {
+    expect(section("auth.email").secure_password_change).toBe("true");
+  });
+
   // The hook's schema and its attempts are never reachable through the Data API.
   it("keep auth_hooks out of the API's schemas and search path", () => {
     const api = section("api");

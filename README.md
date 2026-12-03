@@ -207,9 +207,18 @@ npm run auth:provision -- reset-authenticator <email> --operator <email> [--expi
 ```
 
 `reset-authenticator` removes an HR member's authenticators and ends their sessions. Until they
-set one up again they cannot change their password, unless `--expire-password` was given: then,
-within 24 hours, they may choose a new one once from a password reset link. An HR member, or
-anyone with an authenticator, enters a code from the last five minutes before changing a password.
+set one up again the application's password form refuses them, unless `--expire-password` was
+given: then, within 24 hours, the form lets them choose a new one once from a password reset link.
+On the application's password form, an HR member, or anyone with an authenticator, enters a code
+from the last five minutes before changing a password.
+
+These password rules are defence in depth for the application's own pages, not a boundary against
+someone holding a session. A session holder can call Auth's own update-user endpoint directly,
+where only Auth's checks apply: a sign-in within the last 24 hours (`secure_password_change`,
+pinned in the configuration test) and aal2 for an account with a verified factor. The one-use
+expiry and the five-minute code only govern the application's form. HR access never rests on the
+password: it needs aal2 with a trusted authenticator, so a changed password can lock a member out
+but does not open HR data.
 
 The session reads memberships from MongoDB. An account that has a PostgreSQL membership but none
 in MongoDB is refused, whatever PostgreSQL says; give it one with

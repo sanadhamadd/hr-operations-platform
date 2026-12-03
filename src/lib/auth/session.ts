@@ -271,7 +271,9 @@ export const sensitiveChangeFreshSeconds = 300;
  * otherwise 403 { error: "reauthenticate", to } names the challenge that returns to `returnTo`.
  * Pass freshWithin: sensitiveChangeFreshSeconds for every change to someone's factors, role or
  * permissions: terminate, return, changeManager, setRole, invite, disable, enable, transferRoot,
- * grant and revoke. A scan (action-scan.test.ts) checks actions by those names.
+ * grant and revoke. A scan (action-scan.test.ts) checks every exported server action: one whose
+ * name starts with one of those, with or without an Action suffix and in any case, must call this
+ * with freshWithin; any other must be listed there as a plain action.
  */
 export async function requireHrAction({
   freshWithin,
