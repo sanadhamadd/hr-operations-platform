@@ -5,7 +5,7 @@ import type { ObjectId } from "mongodb";
 import { assertVerifiedSession, type VerifiedSession } from "@/lib/auth/verified-session";
 
 import { getDatabase } from "./client";
-import { collections } from "./collections";
+import { collections, passwordExpiryUseId } from "./collections";
 
 /*
  * What a signed-in user may do, worked out on the server from their own records. The session
@@ -58,14 +58,15 @@ export type PendingSecondFactor = {
 
 /**
  * A password expiry recorded by an authenticator reset: the deadline for choosing a new password
- * from a reset link without a second factor, and the entry's version when it was read. The people
- * service removes it only while both still match, so it can be used once.
+ * from a reset link without a second factor. It is used once: the people service records the use,
+ * and an expiry with a use record is spent.
  */
-export type PasswordExpiry = { readonly expiresAt: Date; readonly version: number };
+export type PasswordExpiry = { readonly expiresAt: Date };
 
 /**
  * The entry's password expiry, for an account that is enrolling again after a reset and holds no
- * verified factor; null otherwise, or when the stored values are not a date and a version.
+ * verified factor; null otherwise, or when the stored value is not a date. Whether it was already
+ * used is read separately.
  */
 export function passwordExpiryOf(
   state: SecondFactorState,
@@ -73,10 +74,8 @@ export function passwordExpiryOf(
 ): PasswordExpiry | null {
   if (state !== "enrol" || !(trust?.resetAt instanceof Date)) return null;
   const expiresAt = trust.passwordExpiresAt;
-  const version = trust.version;
   if (!(expiresAt instanceof Date) || Number.isNaN(expiresAt.getTime())) return null;
-  if (!Number.isInteger(version) || (version as number) < 1) return null;
-  return Object.freeze({ expiresAt: new Date(expiresAt.getTime()), version: version as number });
+  return Object.freeze({ expiresAt: new Date(expiresAt.getTime()) });
 }
 
 /**
@@ -100,7 +99,6 @@ export type FactorTrust = {
   trustedFactorIds?: readonly unknown[];
   resetAt?: Date;
   passwordExpiresAt?: unknown;
-  version?: unknown;
 };
 
 /**
@@ -305,7 +303,17 @@ export async function resolveCapabilities(
     );
     const state = secondFactorState(session, trust);
     if (state !== "ok") {
-      const passwordExpiry = passwordExpiryOf(state, trust);
+      let passwordExpiry = passwordExpiryOf(state, trust);
+      // An expiry whose use is recorded is spent, so a reset link cannot use it a second time.
+      if (passwordExpiry) {
+        const useId = passwordExpiryUseId(authUserId, passwordExpiry.expiresAt);
+        const used = await read(() =>
+          db
+            .collection<{ _id: string }>(collections.passwordExpiryUses)
+            .findOne({ _id: useId }, { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs }),
+        );
+        if (used) passwordExpiry = null;
+      }
       return Object.freeze({
         authUserId,
         state,

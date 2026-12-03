@@ -35,7 +35,7 @@ export async function POST(request: NextRequest) {
   if (password !== confirmation) return retry("mismatch");
 
   // A reset's password expiry is used up before the password changes, and only by the request
-  // whose compare-and-set matched: of two submits racing on one link, the other is refused here.
+  // that recorded its use: of two submits racing on one link, the other is refused here.
   if (gate.passwordExpiry) {
     let used = false;
     try {

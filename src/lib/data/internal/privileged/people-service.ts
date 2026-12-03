@@ -316,17 +316,13 @@ export type PeopleService = {
     versions: { currentRoot: number; newRoot: number },
   ): Promise<void>;
   /**
-   * Removes the password expiry an authenticator reset recorded for an account, so it is used
-   * once. A compare-and-set: it removes it only while the entry still holds exactly `expected`
-   * (the expiry and the version the session read), the deadline has not passed and no factor is
-   * trusted, and it moves the version on. Returns whether it did; of two concurrent calls with
-   * the same values, at most one gets true. It is the people service's only write to the trust
-   * registry, and it can only take an allowance away.
+   * Uses the password expiry with deadline `expiresAt` that an authenticator reset recorded for an
+   * account, by inserting its use record. Returns true when this call used it; false when the
+   * deadline has passed or the use was already recorded. The record's unique _id is the
+   * compare-and-set: of two concurrent calls with the same values, exactly one gets true. The
+   * people service never touches the trust registry itself.
    */
-  clearPasswordExpiry(
-    authUserId: string,
-    expected: { expiresAt: Date; version: number },
-  ): Promise<boolean>;
+  usePasswordExpiry(authUserId: string, expiresAt: Date): Promise<boolean>;
 };
 
 function accountId(value: unknown): string {
@@ -732,17 +728,22 @@ function buildPeopleService(
   }
 
   return {
-    async clearPasswordExpiry(userIdInput, expected) {
+    async usePasswordExpiry(userIdInput, expiresAt) {
       const userId = accountId(userIdInput);
-      const expiresAt = expected?.expiresAt;
-      const version = expected?.version;
-      if (!isDate(expiresAt) || !Number.isInteger(version) || version < 1) {
-        return fail("invalid_input", "The expected password expiry is not valid.");
+      if (!isDate(expiresAt)) {
+        return fail("invalid_input", "The password expiry is not valid.");
       }
       const now = new Date();
       if (expiresAt.getTime() <= now.getTime()) return false;
-      // No guard is touched: the compare-and-set alone decides, and it affects no other record.
-      return transact((tx) => tx.clearPasswordExpiry(userId, { expiresAt, version }, now), false);
+      try {
+        // No guard is touched: the unique _id alone decides, and the insert changes nothing else.
+        await transact((tx) => tx.recordPasswordExpiryUse(userId, expiresAt, now), false);
+        return true;
+      } catch (error) {
+        // The one insert in the transaction is the use record, so a conflict means already used.
+        if (error instanceof PeopleServiceError && error.code === "conflict") return false;
+        throw error;
+      }
     },
 
     async createPerson(user, input, options = {}) {

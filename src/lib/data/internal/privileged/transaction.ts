@@ -16,7 +16,7 @@ import type {
   WithId,
 } from "mongodb";
 
-import { collections, orgGuardIds } from "../collections";
+import { collections, orgGuardIds, passwordExpiryUseId } from "../collections";
 
 export type OrgGuardId = (typeof orgGuardIds)[number];
 
@@ -93,20 +93,15 @@ export type Tx = {
   touchGuards(names: readonly OrgGuardId[]): Promise<void>;
 };
 
-/** The people service's context: the shared handles and its one, narrow registry write. */
+/** The people service's context: the shared handles and its one write about password expiry. */
 export type PeopleTx = Tx & {
   /**
-   * The people service's one write to the trust registry: removes the password expiry an
-   * authenticator reset recorded for `userId`, only while the entry still has exactly `expected`
-   * (its expiry and version), the expiry is after `now` and no factor is trusted, and moves the
-   * version on. Returns whether it did. It can only take an allowance away; nothing else in the
-   * registry is reachable from this context.
+   * Records that the password expiry with deadline `expiresAt` was used for `userId`, by inserting
+   * its use record. The record's _id is unique, so a second use of the same expiry fails with a
+   * duplicate key, here or when the transaction is retried. It only inserts: the trust registry is
+   * not reachable from this context at all.
    */
-  clearPasswordExpiry(
-    userId: string,
-    expected: { expiresAt: Date; version: number },
-    now: Date,
-  ): Promise<boolean>;
+  recordPasswordExpiryUse(userId: string, expiresAt: Date, usedAt: Date): Promise<void>;
 };
 
 /**
@@ -187,7 +182,7 @@ export function transactionContext(
   const guards = db.collection<{ _id: string; version: number; updatedAt: Date }>(
     collections.orgGuards,
   );
-  const factorTrust = db.collection<{ _id: string }>(collections.factorTrust);
+  const expiryUses = db.collection<{ _id: string; usedAt: Date }>(collections.passwordExpiryUses);
 
   return Object.freeze({
     people: bind(db.collection<StoredDocument>(collections.people), session, assertOpen),
@@ -198,19 +193,12 @@ export function transactionContext(
     permissions: readOnly(
       bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),
     ),
-    async clearPasswordExpiry(userId, { expiresAt, version }, now) {
+    async recordPasswordExpiryUse(userId, expiresAt, usedAt) {
       assertOpen();
-      const { matchedCount } = await factorTrust.updateOne(
-        {
-          _id: userId,
-          version,
-          passwordExpiresAt: { $eq: expiresAt, $gt: now },
-          trustedFactorIds: { $size: 0 },
-        },
-        { $unset: { passwordExpiresAt: "" }, $set: { updatedAt: now }, $inc: { version: 1 } },
+      await expiryUses.insertOne(
+        { _id: passwordExpiryUseId(userId, expiresAt), usedAt },
         { session },
       );
-      return matchedCount === 1;
     },
     async touchGuards(names: readonly OrgGuardId[]) {
       for (const name of names) {
@@ -237,9 +225,9 @@ export function provisionerContext(
   session: ClientSession,
   assertOpen: () => void = () => {},
 ): ProvisionerTx {
-  // The provisioner writes the registry through its own handle, not the people service's clear.
+  // The provisioner never records a password expiry's use; that is the people service's alone.
   const shared: Partial<PeopleTx> = { ...transactionContext(db, session, assertOpen) };
-  delete shared.clearPasswordExpiry;
+  delete shared.recordPasswordExpiryUse;
   return Object.freeze({
     ...(shared as Tx),
     permissions: bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),

@@ -311,7 +311,7 @@ describe("an HR member's second factor", () => {
     ).toEqual({ authUserId, state: "enrol", registryEntry: "reset" });
   });
 
-  it("carries a reset's password expiry, with the entry's version, only while enrolling again", async () => {
+  it("carries a reset's password expiry only while enrolling again and until it is used", async () => {
     const { authUserId } = await trustedHr();
     const resetAt = new Date(Math.floor(Date.now() / 1000) * 1000);
     const expiresAt = new Date(resetAt.getTime() + 24 * 3_600_000);
@@ -326,18 +326,23 @@ describe("an HR member's second factor", () => {
           ...(verifiedFactors ? { verifiedFactors } : {}),
         }),
       );
-    const { version } = (await root
-      .collection(collections.factorTrust)
-      .findOne({ _id: authUserId as never }))!;
     expect(await after([])).toEqual({
       authUserId,
       state: "enrol",
       registryEntry: "reset",
-      passwordExpiry: { expiresAt, version },
+      passwordExpiry: { expiresAt },
     });
     // With a factor the session is not enrolling: no allowance, whatever the entry holds.
     expect(await after()).not.toHaveProperty("passwordExpiry");
-    // Not a date: ignored, so nothing is allowed.
+
+    // A use recorded for another deadline leaves this one; a use of this one spends it.
+    const uses = root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
+    await uses.insertOne({ _id: `${authUserId}:${expiresAt.getTime() - 1}`, usedAt: new Date() });
+    expect(await after([])).toHaveProperty("passwordExpiry", { expiresAt });
+    await uses.insertOne({ _id: `${authUserId}:${expiresAt.getTime()}`, usedAt: new Date() });
+    expect(await after([])).toEqual({ authUserId, state: "enrol", registryEntry: "reset" });
+
+    // No expiry recorded: nothing is allowed.
     await root
       .collection(collections.factorTrust)
       .updateOne({ _id: authUserId as never }, { $unset: { passwordExpiresAt: "" } });

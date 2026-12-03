@@ -380,7 +380,7 @@ describe("requireHrAction", () => {
 
 describe("secondFactorStatus", () => {
   it("carries a reset's password expiry, and nothing else does", async () => {
-    const passwordExpiry = Object.freeze({ expiresAt: new Date(1_800_086_400_000), version: 2 });
+    const passwordExpiry = Object.freeze({ expiresAt: new Date(1_800_086_400_000) });
     resolveCapabilities.mockResolvedValue(
       Object.freeze({ authUserId: userId, state: "enrol", registryEntry: "reset", passwordExpiry }),
     );

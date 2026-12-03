@@ -89,7 +89,7 @@ const allowed = [
   "src/lib/data/internal/security/roles.ts",
   "src/lib/data/internal/policy.ts",
   // The provisioner's transaction context and commands write it; the people service's context
-  // holds only the narrow clear of a password expiry (see the scan below).
+  // never reaches it (see the scans below).
   "src/lib/data/internal/privileged/transaction.ts",
   "src/lib/data/internal/provisioner/provisioner.ts",
   "tests/data/support.ts",
@@ -140,7 +140,7 @@ function filesNaming(text: string): string[] {
   );
 }
 
-describe("the people service's write to the trust registry", () => {
+describe("using a password expiry", () => {
   const transaction = readFileSync(
     join(root, "src/lib/data/internal/privileged/transaction.ts"),
     "utf8",
@@ -149,29 +149,54 @@ describe("the people service's write to the trust registry", () => {
     join(root, "src/lib/data/internal/privileged/people-service.ts"),
     "utf8",
   );
+  const roles = readFileSync(join(root, "src/lib/data/internal/security/roles.ts"), "utf8");
 
-  it("is one update, behind clearPasswordExpiry, in the people service's context", () => {
-    expect([...transaction.matchAll(/\bfactorTrust\.(\w+)\s*\(/g)].map((m) => m[1])).toEqual([
-      "updateOne",
-    ]);
-    const clear = transaction.slice(transaction.indexOf("async clearPasswordExpiry("));
-    expect(clear.slice(0, clear.indexOf("async touchGuards("))).toContain("factorTrust.updateOne(");
-    expect(clear.slice(0, clear.indexOf("async touchGuards("))).toContain(
-      '$unset: { passwordExpiresAt: "" }',
+  it("never reaches the trust registry from the people service's context", () => {
+    // The provisioner's own handle is the only registry handle in the transaction module.
+    expect([
+      ...transaction.matchAll(new RegExp(`collections\\.${collectionName}\\b`, "g")),
+    ]).toHaveLength(1);
+    expect(transaction).toContain(
+      `factorTrust: bind(db.collection<StoredDocument>(collections.${collectionName})`,
     );
+    const peopleAdmin = roles.slice(
+      roles.indexOf("export const peopleAdminRole"),
+      roles.indexOf("export const provisionerRole"),
+    );
+    expect(peopleAdmin).not.toContain(`collections.${collectionName}`);
+  });
+
+  it("is one insert of a use record, behind recordPasswordExpiryUse", () => {
+    const use = transaction.slice(transaction.indexOf("async recordPasswordExpiryUse("));
+    const body = use.slice(0, use.indexOf("async touchGuards("));
+    expect([...body.matchAll(/\bexpiryUses\.(\w+)\s*\(/g)].map((m) => m[1])).toEqual(["insertOne"]);
+    expect([...transaction.matchAll(/\bexpiryUses\.(\w+)\s*\(/g)]).toHaveLength(1);
   });
 
   it("is called by one people-service method, reached only from its access module", () => {
     expect(peopleService).not.toContain(collectionName);
-    expect(peopleService.match(/\btx\.clearPasswordExpiry\s*\(/g)).toHaveLength(1);
-    expect(filesNaming("clearPasswordExpiry").sort()).toEqual([
-      "src/lib/data/access/password-expiry.ts",
+    expect(peopleService.match(/\btx\.recordPasswordExpiryUse\s*\(/g)).toHaveLength(1);
+    expect(filesNaming("recordPasswordExpiryUse").sort()).toEqual([
       "src/lib/data/internal/privileged/people-service.ts",
       "src/lib/data/internal/privileged/transaction.ts",
+    ]);
+    expect(filesNaming("usePasswordExpiry").sort()).toEqual([
+      "src/lib/data/access/password-expiry.ts",
+      "src/lib/data/internal/privileged/people-service.ts",
     ]);
     expect(filesNaming("consumePasswordExpiry").sort()).toEqual([
       "src/app/auth/update-password/route.ts",
       "src/lib/data/access/password-expiry.ts",
+    ]);
+  });
+
+  it("names the use records only where they are defined, created, granted, read and inserted", () => {
+    expect(filesNaming("collections.passwordExpiryUses").sort()).toEqual([
+      "src/lib/data/internal/collections.ts",
+      "src/lib/data/internal/migrations/0008-factor-trust-password-expiry.ts",
+      "src/lib/data/internal/policy.ts",
+      "src/lib/data/internal/privileged/transaction.ts",
+      "src/lib/data/internal/security/roles.ts",
     ]);
   });
 });

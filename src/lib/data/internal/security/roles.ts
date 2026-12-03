@@ -40,6 +40,7 @@ export const appRole: RoleSpec = {
       collections.memberships,
       collections.permissions,
       collections.factorTrust,
+      collections.passwordExpiryUses,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
@@ -60,9 +61,10 @@ export const peopleAdminRole: RoleSpec = {
     { collection: collections.locations, actions: ["find"] },
     { collection: collections.orgGuards, actions: ["find", "update"] },
     { collection: collections.permissions, actions: ["find"] },
-    // Update only, to remove a password expiry once it is used: the people service's one registry
-    // write, scanned in factor-trust.test.ts. It cannot read, create or remove an entry.
-    { collection: collections.factorTrust, actions: ["update"] },
+    // No action at all on the trust registry: an update grant covers every field, trusted factors
+    // included. A password expiry is used up by inserting its use record, never by changing the
+    // registry; insert only, so a use can be neither read back, changed nor removed.
+    { collection: collections.passwordExpiryUses, actions: ["insert"] },
   ],
 };
 

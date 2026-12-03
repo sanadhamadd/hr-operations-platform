@@ -58,7 +58,7 @@ const pendingHr = (reason: string, change: Record<string, unknown> = {}) => ({
   ...change,
 });
 
-const passwordExpiry = () => ({ expiresAt: new Date(Date.now() + 3_600_000), version: 2 });
+const passwordExpiry = () => ({ expiresAt: new Date(Date.now() + 3_600_000) });
 
 describe("POST /auth/update-password", () => {
   beforeEach(() => {

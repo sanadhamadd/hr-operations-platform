@@ -42,6 +42,12 @@ export const collections = {
    * { _id: "hashed" }, like memberships.
    */
   factorTrust: "factorTrust",
+  /**
+   * One document per password expiry that has been used, keyed by the account id and the expiry's
+   * deadline in epoch milliseconds. Only inserted, never changed or removed: the unique _id is what
+   * lets an expiry be used once. Future shard key: { _id: "hashed" }, like memberships.
+   */
+  passwordExpiryUses: "passwordExpiryUses",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -57,7 +63,16 @@ export const applicationCollections: readonly string[] = [
   collections.orgGuards,
   collections.permissions,
   collections.factorTrust,
+  collections.passwordExpiryUses,
 ];
+
+/**
+ * The _id of a password expiry's use record: the account id and the deadline in epoch
+ * milliseconds. The policy reads it and the people service inserts it, so both name the same use.
+ */
+export function passwordExpiryUseId(authUserId: string, expiresAt: Date): string {
+  return `${authUserId}:${expiresAt.getTime()}`;
+}
 
 /** The organisation-wide invariants, each guarded by one orgGuards document seeded by migration. */
 export const orgGuardIds = ["activePeopleManagers", "reportingLines"] as const;

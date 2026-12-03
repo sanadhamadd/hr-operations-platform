@@ -121,7 +121,6 @@ describe("the people admin check (Hunter M4)", () => {
   it("offers no way to grant people.manage", () => {
     expect(Object.keys(service).sort()).toEqual(
       [
-        "clearPasswordExpiry",
         "createPerson",
         "disable",
         "enable",
@@ -130,6 +129,7 @@ describe("the people admin check (Hunter M4)", () => {
         "terminate",
         "transferRoot",
         "updatePerson",
+        "usePasswordExpiry",
       ].sort(),
     );
   });

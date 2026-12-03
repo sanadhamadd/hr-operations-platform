@@ -54,6 +54,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("departments", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find"]),
+      on("passwordExpiryUses", ["find"]),
       on("people", ["find"]),
       on("permissions", ["find"]),
     ],
@@ -62,8 +63,9 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("departments", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find", "insert", "update"]),
-      on("factorTrust", ["update"]),
+      // No factorTrust action: an update grant would cover trustedFactorIds too.
       on("orgGuards", ["find", "update"]),
+      on("passwordExpiryUses", ["insert"]),
       on("people", ["find", "insert", "update"]),
       on("permissions", ["find"]),
     ],
@@ -95,6 +97,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("locations", ["find"]),
       on("memberships", ["find"]),
       on("orgGuards", ["find", "insert"]),
+      on("passwordExpiryUses", ["find"]),
       on("people", ["find"]),
       on("permissions", ["find"]),
       on("schemaMigrationLocks", ["find", "insert", "remove", "update"]),
@@ -123,6 +126,20 @@ describe("custom roles", () => {
       expect(role.inheritedRoles).toEqual([]);
     },
   );
+
+  it("lets only the people admin insert password expiry uses, and no role change or remove one", async () => {
+    const writers = [];
+    for (const spec of roleSpecs) {
+      const info = await root.command({ rolesInfo: spec.name, showPrivileges: true });
+      const [role] = info.roles as RoleInfo[];
+      for (const privilege of role.privileges) {
+        const onUses = ["", collections.passwordExpiryUses].includes(privilege.resource.collection);
+        const writes = privilege.actions.filter((a) => ["insert", "update", "remove"].includes(a));
+        if (onUses && writes.length > 0) writers.push([spec.name, writes.sort()]);
+      }
+    }
+    expect(writers).toEqual([["hrPeopleAdmin", ["insert"]]]);
+  });
 
   it("gives each user exactly one role", async () => {
     const info = await root.command({

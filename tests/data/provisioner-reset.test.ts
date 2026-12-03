@@ -15,10 +15,10 @@ import { createTestDatabase, unauthorized, validationFailed, type TestDatabase }
 vi.mock("server-only", () => ({}));
 
 /*
- * The trust registry entry an authenticator reset writes, and the one people-service write that
- * uses up its password expiry: written in the reset's "requested" transaction, before anything is
- * removed; the expiry only with expirePassword, as a 24-hour deadline; removed once, by a
- * compare-and-set, by the people admin, who may do nothing else with the registry.
+ * The trust registry entry an authenticator reset writes, and how its password expiry is used:
+ * written in the reset's "requested" transaction, before anything is removed; the expiry only with
+ * expirePassword, as a 24-hour deadline; used once, by the people admin inserting a use record
+ * whose unique _id is the compare-and-set. The people admin has no action on the registry itself.
  */
 
 let db: TestDatabase;
@@ -207,110 +207,116 @@ describe("the registry's validator after migration 8", () => {
   });
 });
 
-describe("using up a password expiry", () => {
-  async function expired(): Promise<{
-    userId: string;
-    expected: { expiresAt: Date; version: number };
-  }> {
+describe("using a password expiry", () => {
+  async function expired(): Promise<{ userId: string; expiresAt: Date }> {
     const userId = await member("hr");
     await requestReset(userId, true);
-    const entry = await trustOf(userId);
-    return {
-      userId,
-      expected: { expiresAt: entry!.passwordExpiresAt as Date, version: entry!.version as number },
-    };
+    return { userId, expiresAt: (await trustOf(userId))!.passwordExpiresAt as Date };
   }
 
-  it("removes it once, moving the version on", async () => {
-    const { userId, expected } = await expired();
-    expect(await peopleService.clearPasswordExpiry(userId, expected)).toBe(true);
-    expect(await trustOf(userId)).not.toHaveProperty("passwordExpiresAt");
-    expect(await trustOf(userId)).toMatchObject({
-      version: expected.version + 1,
-      trustedFactorIds: [],
-    });
-    expect(await peopleService.clearPasswordExpiry(userId, expected)).toBe(false);
+  const usesOf = (userId: string) =>
+    root
+      .collection<{ _id: string } & Document>(collections.passwordExpiryUses)
+      .find({ _id: { $regex: `^${userId}:` } })
+      .toArray();
+
+  it("records its use once, leaving the registry entry as it was", async () => {
+    const { userId, expiresAt } = await expired();
+    const entry = await trustOf(userId);
+    expect(await peopleService.usePasswordExpiry(userId, expiresAt)).toBe(true);
+    const uses = await usesOf(userId);
+    expect(uses).toEqual([{ _id: `${userId}:${expiresAt.getTime()}`, usedAt: expect.any(Date) }]);
+    expect(await trustOf(userId)).toEqual(entry);
+    expect(await peopleService.usePasswordExpiry(userId, expiresAt)).toBe(false);
+    expect(await usesOf(userId)).toHaveLength(1);
   });
 
   it("lets exactly one of two concurrent uses through", async () => {
-    const { userId, expected } = await expired();
+    const { userId, expiresAt } = await expired();
     const results = await Promise.all([
-      peopleService.clearPasswordExpiry(userId, expected),
-      peopleService.clearPasswordExpiry(userId, expected),
+      peopleService.usePasswordExpiry(userId, expiresAt),
+      peopleService.usePasswordExpiry(userId, expiresAt),
     ]);
     expect(results.sort()).toEqual([false, true]);
-  });
-
-  it.each([
-    [
-      "another version",
-      (e: { expiresAt: Date; version: number }) => ({ ...e, version: e.version + 1 }),
-    ],
-    [
-      "another expiry",
-      (e: { expiresAt: Date; version: number }) => ({
-        ...e,
-        expiresAt: new Date(e.expiresAt.getTime() + 1),
-      }),
-    ],
-  ])("leaves it when the entry holds %s", async (_case, change) => {
-    const { userId, expected } = await expired();
-    expect(await peopleService.clearPasswordExpiry(userId, change(expected))).toBe(false);
-    expect(await trustOf(userId)).toMatchObject({ passwordExpiresAt: expected.expiresAt });
+    expect(await usesOf(userId)).toHaveLength(1);
   });
 
   it("allows it only before the deadline, checked on both sides of it", async () => {
-    const { userId, expected } = await expired();
-    // One second before the deadline: still in time.
-    const soon = new Date(Date.now() + 1_000);
-    await root
-      .collection(collections.factorTrust)
-      .updateOne({ _id: userId as never }, { $set: { passwordExpiresAt: soon } });
-    expect(await peopleService.clearPasswordExpiry(userId, { ...expected, expiresAt: soon })).toBe(
-      true,
-    );
-
-    // A deadline that has just passed: refused, and the entry left as it was.
-    const late = await expired();
-    const past = new Date(Date.now() - 1_000);
-    await root
-      .collection(collections.factorTrust)
-      .updateOne({ _id: late.userId as never }, { $set: { passwordExpiresAt: past } });
-    expect(
-      await peopleService.clearPasswordExpiry(late.userId, { ...late.expected, expiresAt: past }),
-    ).toBe(false);
-    expect(await trustOf(late.userId)).toMatchObject({ passwordExpiresAt: past });
+    const { userId } = await expired();
+    expect(await peopleService.usePasswordExpiry(userId, new Date(Date.now() + 1_000))).toBe(true);
+    expect(await peopleService.usePasswordExpiry(userId, new Date(Date.now() - 1_000))).toBe(false);
+    expect(await usesOf(userId)).toHaveLength(1);
   });
 
-  it("leaves it once a factor is trusted again", async () => {
-    const { userId, expected } = await expired();
-    await root
-      .collection(collections.factorTrust)
-      .updateOne({ _id: userId as never }, { $set: { trustedFactorIds: [uuid()] } });
-    expect(await peopleService.clearPasswordExpiry(userId, expected)).toBe(false);
+  it("gives a later reset's expiry a use of its own", async () => {
+    const { userId, expiresAt } = await expired();
+    expect(await peopleService.usePasswordExpiry(userId, expiresAt)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await requestReset(userId, true);
+    const later = (await trustOf(userId))!.passwordExpiresAt as Date;
+    expect(later.getTime()).toBeGreaterThan(expiresAt.getTime());
+    expect(await peopleService.usePasswordExpiry(userId, later)).toBe(true);
+    expect(await usesOf(userId)).toHaveLength(2);
   });
 
-  it("refuses an expected value that is not an expiry and a version", async () => {
+  it("refuses an expiry that is not a date", async () => {
     const { userId } = await expired();
     await expect(
-      peopleService.clearPasswordExpiry(userId, { expiresAt: "tomorrow", version: 1 } as never),
+      peopleService.usePasswordExpiry(userId, "tomorrow" as never),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 });
 
-describe("the people admin and the registry", () => {
-  it("may update entries but not read, create or remove them", async () => {
-    const registry = (await db.as("peopleAdmin")).collection(collections.factorTrust);
+describe("the use records' validator", () => {
+  const records = () => root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
+
+  it("takes an account id, a deadline in milliseconds and the time of use", async () => {
+    await expect(
+      records().insertOne({ _id: `${uuid()}:1800000000000`, usedAt: new Date() }),
+    ).resolves.toMatchObject({ acknowledged: true });
+  });
+
+  it.each([
+    ["an _id without a deadline", { _id: uuid(), usedAt: new Date() }],
+    ["an _id that is not an account id", { _id: "someone:1800000000000", usedAt: new Date() }],
+    ["a use without its time", { _id: `${uuid()}:1800000000001` }],
+    ["a field it does not know", { _id: `${uuid()}:1800000000002`, usedAt: new Date(), by: "x" }],
+  ])("refuses %s", async (_case, record) => {
+    await expect(records().insertOne(record as never)).rejects.toMatchObject(validationFailed);
+  });
+});
+
+describe("the people admin", () => {
+  it("has no action at all on the trust registry", async () => {
+    const registry = (await db.as("peopleAdmin")).collection<{ _id: string } & Document>(
+      collections.factorTrust,
+    );
+    const target = await member("hr");
+    await provisioner.trustFactors(target, [uuid()]);
     await expect(registry.findOne({})).rejects.toMatchObject(unauthorized);
     await expect(
-      registry.insertOne({
-        _id: uuid() as never,
-        trustedFactorIds: [],
-        updatedAt: new Date(),
-        version: 1,
-      }),
+      registry.insertOne({ _id: uuid(), trustedFactorIds: [], updatedAt: new Date(), version: 1 }),
     ).rejects.toMatchObject(unauthorized);
-    await expect(registry.deleteOne({ _id: uuid() as never })).rejects.toMatchObject(unauthorized);
+    // The update that would defeat the second factor: refused.
+    await expect(
+      registry.updateOne({ _id: target }, { $set: { trustedFactorIds: [uuid()] } }),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(registry.deleteOne({ _id: target })).rejects.toMatchObject(unauthorized);
+  });
+
+  it("may insert use records but not read, change or remove them", async () => {
+    const uses = (await db.as("peopleAdmin")).collection<{ _id: string } & Document>(
+      collections.passwordExpiryUses,
+    );
+    const _id = `${uuid()}:1800000000003`;
+    await expect(uses.insertOne({ _id, usedAt: new Date() })).resolves.toMatchObject({
+      acknowledged: true,
+    });
+    await expect(uses.findOne({ _id })).rejects.toMatchObject(unauthorized);
+    await expect(uses.updateOne({ _id }, { $set: { usedAt: new Date() } })).rejects.toMatchObject(
+      unauthorized,
+    );
+    await expect(uses.deleteOne({ _id })).rejects.toMatchObject(unauthorized);
   });
 });
 

@@ -268,29 +268,21 @@ describe("the factor trust registry", () => {
     await expect(trust.deleteOne({})).rejects.toMatchObject(unauthorized);
   });
 
-  // The people service uses up a reset's password expiry with one update; it may not read, create
-  // or remove an entry, so it cannot learn or add trusted factors.
-  it("gives the people admin user update only", async () => {
+  // The people service records a password expiry's use elsewhere; it has no action here, so it
+  // can neither learn nor change which factors are trusted.
+  it("gives the people admin user no access", async () => {
     const trust = peopleAdmin.collection<{ _id: string } & Document>(collections.factorTrust);
     await expect(trust.findOne({})).rejects.toMatchObject(unauthorized);
     await expect(
       trust.insertOne(entry("00000000-0000-4000-8000-00000000fa03")),
     ).rejects.toMatchObject(unauthorized);
-    await expect(trust.deleteOne({})).rejects.toMatchObject(unauthorized);
     await expect(
       trust.updateOne(
         { _id: "00000000-0000-4000-8000-00000000fa01" },
-        { $unset: { passwordExpiresAt: "" } },
-      ),
-    ).resolves.toMatchObject({ acknowledged: true });
-    // An upsert would create an entry: refused, since the user may not insert.
-    await expect(
-      trust.updateOne(
-        { _id: "00000000-0000-4000-8000-00000000fa04" },
-        { $set: { trustedFactorIds: [] } },
-        { upsert: true },
+        { $set: { trustedFactorIds: ["00000000-0000-4000-8000-00000000f002"] } },
       ),
     ).rejects.toMatchObject(unauthorized);
+    await expect(trust.deleteOne({})).rejects.toMatchObject(unauthorized);
   });
 });
 
