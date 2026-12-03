@@ -72,7 +72,7 @@ describe("visitors without a session", () => {
 
     expect(response.status).toBe(307);
     expect(response.location).toMatch(/^\/login\?next=/);
-    expect(response.body).not.toContain("Planned for this page");
+    expect(response.body).not.toContain("Everyone in the organisation");
   });
 
   it.each(["/api/session", "/api/admin/access"])("gets 401 from %s", async (path) => {
@@ -114,7 +114,7 @@ describe("an active employee", () => {
     const response = await employeeBrowser.rsc("/admin/people");
 
     expect(response.body).not.toContain("Planned for this page");
-    expect(response.body).not.toContain("Manage who can use the platform");
+    expect(response.body).not.toContain("Everyone in the organisation");
   });
 
   it("gets 403 from the HR-only API", async () => {
@@ -164,7 +164,7 @@ describe("an active HR administrator", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/x-component");
-    expect(response.body).toContain("Planned for this page");
+    expect(response.body).toContain("Everyone in the organisation");
   });
 
   it("can use the HR-only API", async () => {

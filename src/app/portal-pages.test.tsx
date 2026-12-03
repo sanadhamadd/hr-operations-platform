@@ -12,7 +12,6 @@ import AnalyticsPage from "@/app/admin/analytics/page";
 import InboxPage from "@/app/admin/inbox/page";
 import AdminLayout from "@/app/admin/layout";
 import AdminIndexPage from "@/app/admin/page";
-import PeoplePage from "@/app/admin/people/page";
 import QuestionsPage from "@/app/admin/questions/page";
 import { adminPortal, employeePortal } from "@/lib/navigation";
 
@@ -38,13 +37,15 @@ const employeePages: Record<string, AsyncPage> = {
 
 const adminPages: Record<string, AsyncPage> = {
   "/admin/inbox": InboxPage,
-  "/admin/people": PeoplePage,
   "/admin/questions": QuestionsPage,
   "/admin/analytics": AnalyticsPage,
 };
 
 const pagesByHref = { ...employeePages, ...adminPages };
-const navItems = [...employeePortal.navigation, ...adminPortal.navigation];
+// The People pages read data, so their own tests in src/app/admin/people cover them.
+const coveredElsewhere = ["/admin/people"];
+const allNavItems = [...employeePortal.navigation, ...adminPortal.navigation];
+const navItems = allNavItems.filter((item) => !coveredElsewhere.includes(item.href));
 const viewer = {
   userId: "00000000-0000-4000-8000-000000000001",
   email: "jordan.lee@example.com",
@@ -62,7 +63,9 @@ beforeEach(() => {
 
 describe("portal pages", () => {
   it("covers every navigation destination", () => {
-    expect(Object.keys(pagesByHref).sort()).toEqual(navItems.map((item) => item.href).sort());
+    expect([...Object.keys(pagesByHref), ...coveredElsewhere].sort()).toEqual(
+      allNavItems.map((item) => item.href).sort(),
+    );
   });
 
   it("covers every page file in the protected route folders", () => {
@@ -80,6 +83,9 @@ describe("portal pages", () => {
         "admin/inbox/page.tsx",
         "admin/page.tsx",
         "admin/people/page.tsx",
+        "admin/people/[id]/page.tsx",
+        "admin/people/[id]/history/page.tsx",
+        "admin/people/[id]/team/page.tsx",
         "admin/questions/page.tsx",
       ].sort(),
     );
