@@ -60,8 +60,9 @@ export const peopleAdminRole: RoleSpec = {
     { collection: collections.locations, actions: ["find"] },
     { collection: collections.orgGuards, actions: ["find", "update"] },
     { collection: collections.permissions, actions: ["find"] },
-    // No factorTrust grant yet: the people-admin write arrives with recordEnrolment (T10b, Hunter
-    // T10a1 M1).
+    // Update only, to remove a password expiry once it is used: the people service's one registry
+    // write, scanned in factor-trust.test.ts. It cannot read, create or remove an entry.
+    { collection: collections.factorTrust, actions: ["update"] },
   ],
 };
 

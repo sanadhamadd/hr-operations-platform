@@ -35,7 +35,7 @@ import {
   type MembershipState,
   type Role,
 } from "./rules";
-import { inTransaction, TransactionTimeLimit, type Tx } from "./transaction";
+import { inTransaction, TransactionTimeLimit, type PeopleTx, type Tx } from "./transaction";
 
 export { PeopleServiceError, type EmploymentStatus, type Role };
 
@@ -315,6 +315,18 @@ export type PeopleService = {
     toPersonId: string,
     versions: { currentRoot: number; newRoot: number },
   ): Promise<void>;
+  /**
+   * Removes the password expiry an authenticator reset recorded for an account, so it is used
+   * once. A compare-and-set: it removes it only while the entry still holds exactly `expected`
+   * (the expiry and the version the session read), the deadline has not passed and no factor is
+   * trusted, and it moves the version on. Returns whether it did; of two concurrent calls with
+   * the same values, at most one gets true. It is the people service's only write to the trust
+   * registry, and it can only take an allowance away.
+   */
+  clearPasswordExpiry(
+    authUserId: string,
+    expected: { expiresAt: Date; version: number },
+  ): Promise<boolean>;
 };
 
 function accountId(value: unknown): string {
@@ -545,7 +557,7 @@ function buildPeopleService(
    * retried and the retry sees the actor's current authority. Privileged writes are therefore
    * serialised, which suits the organisation's size.
    */
-  async function transact<T>(work: (tx: Tx) => Promise<T>, write = true): Promise<T> {
+  async function transact<T>(work: (tx: PeopleTx) => Promise<T>, write = true): Promise<T> {
     try {
       return await inTransaction(
         client,
@@ -720,6 +732,19 @@ function buildPeopleService(
   }
 
   return {
+    async clearPasswordExpiry(userIdInput, expected) {
+      const userId = accountId(userIdInput);
+      const expiresAt = expected?.expiresAt;
+      const version = expected?.version;
+      if (!isDate(expiresAt) || !Number.isInteger(version) || version < 1) {
+        return fail("invalid_input", "The expected password expiry is not valid.");
+      }
+      const now = new Date();
+      if (expiresAt.getTime() <= now.getTime()) return false;
+      // No guard is touched: the compare-and-set alone decides, and it affects no other record.
+      return transact((tx) => tx.clearPasswordExpiry(userId, { expiresAt, version }, now), false);
+    },
+
     async createPerson(user, input, options = {}) {
       const person = parsePersonInput(input, {
         allowRoot: false,

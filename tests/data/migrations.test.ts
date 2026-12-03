@@ -155,6 +155,43 @@ describe("the project's migrations", () => {
   });
 });
 
+describe("migration 8", () => {
+  const entry = (change: Document = {}) => ({
+    _id: "00000000-0000-4000-8000-000000000801",
+    trustedFactorIds: [],
+    resetAt: new Date("2026-12-03T10:00:00Z"),
+    updatedAt: new Date("2026-12-03T10:00:00Z"),
+    version: 1,
+    ...change,
+  });
+  const before = migrations.filter((migration) => migration.id < 8);
+
+  it("widens the trust registry's validator to a password expiry, keeping existing entries", async () => {
+    const db = await freshDatabase("expiry", before);
+    const registry = db.root.collection<{ _id: string } & Document>(collections.factorTrust);
+    await registry.insertOne(entry());
+    const expiry = { passwordExpiresAt: new Date("2026-12-04T10:00:00Z") };
+    await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).rejects.toMatchObject({
+      code: 121,
+    });
+
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [8] });
+    await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
+      { modifiedCount: 1 },
+    );
+    await expect(
+      registry.updateOne({ _id: entry()._id }, { $set: { passwordExpiresAt: "tomorrow" } }),
+    ).rejects.toMatchObject({ code: 121 });
+    await expect(
+      registry.updateOne({ _id: entry()._id }, { $set: { another: true } }),
+    ).rejects.toMatchObject({ code: 121 });
+  });
+
+  it("is listed last, after the registry it changes", () => {
+    expect(migrations.map((migration) => migration.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+});
+
 describe("the migration runner", () => {
   it("applies pending migrations in order and records each one", async () => {
     const db = await freshDatabase("in_order");

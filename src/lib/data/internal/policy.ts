@@ -52,7 +52,32 @@ export type PendingSecondFactor = {
   readonly authUserId: string;
   readonly state: Exclude<SecondFactorState, "ok">;
   readonly registryEntry: RegistryEntry;
+  /** Present only after a reset that expired the password; see passwordExpiryOf. */
+  readonly passwordExpiry?: PasswordExpiry;
 };
+
+/**
+ * A password expiry recorded by an authenticator reset: the deadline for choosing a new password
+ * from a reset link without a second factor, and the entry's version when it was read. The people
+ * service removes it only while both still match, so it can be used once.
+ */
+export type PasswordExpiry = { readonly expiresAt: Date; readonly version: number };
+
+/**
+ * The entry's password expiry, for an account that is enrolling again after a reset and holds no
+ * verified factor; null otherwise, or when the stored values are not a date and a version.
+ */
+export function passwordExpiryOf(
+  state: SecondFactorState,
+  trust: FactorTrust | null,
+): PasswordExpiry | null {
+  if (state !== "enrol" || !(trust?.resetAt instanceof Date)) return null;
+  const expiresAt = trust.passwordExpiresAt;
+  const version = trust.version;
+  if (!(expiresAt instanceof Date) || Number.isNaN(expiresAt.getTime())) return null;
+  if (!Number.isInteger(version) || (version as number) < 1) return null;
+  return Object.freeze({ expiresAt: new Date(expiresAt.getTime()), version: version as number });
+}
 
 /**
  * What the trust registry holds for an account, as the session sees it: "trusted" when one of the
@@ -71,7 +96,12 @@ export function registryEntryOf(
 }
 
 /** The trust registry's record for one account: the factors the app trusts, and the last reset. */
-export type FactorTrust = { trustedFactorIds?: readonly unknown[]; resetAt?: Date };
+export type FactorTrust = {
+  trustedFactorIds?: readonly unknown[];
+  resetAt?: Date;
+  passwordExpiresAt?: unknown;
+  version?: unknown;
+};
 
 /**
  * How many seconds after an authenticator reset a token must be issued to count. resetAt comes
@@ -275,7 +305,13 @@ export async function resolveCapabilities(
     );
     const state = secondFactorState(session, trust);
     if (state !== "ok") {
-      return Object.freeze({ authUserId, state, registryEntry: registryEntryOf(session, trust) });
+      const passwordExpiry = passwordExpiryOf(state, trust);
+      return Object.freeze({
+        authUserId,
+        state,
+        registryEntry: registryEntryOf(session, trust),
+        ...(passwordExpiry ? { passwordExpiry } : {}),
+      });
     }
   }
   let reports: Promise<readonly string[]> | undefined;

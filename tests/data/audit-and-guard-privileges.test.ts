@@ -268,16 +268,29 @@ describe("the factor trust registry", () => {
     await expect(trust.deleteOne({})).rejects.toMatchObject(unauthorized);
   });
 
-  // The people-admin write arrives with recordEnrolment in T10b (Hunter T10a1 M1).
-  it("gives the people admin user no access to it yet", async () => {
+  // The people service uses up a reset's password expiry with one update; it may not read, create
+  // or remove an entry, so it cannot learn or add trusted factors.
+  it("gives the people admin user update only", async () => {
     const trust = peopleAdmin.collection<{ _id: string } & Document>(collections.factorTrust);
     await expect(trust.findOne({})).rejects.toMatchObject(unauthorized);
     await expect(
       trust.insertOne(entry("00000000-0000-4000-8000-00000000fa03")),
     ).rejects.toMatchObject(unauthorized);
-    await expect(trust.updateOne({}, { $set: { trustedFactorIds: [] } })).rejects.toMatchObject(
-      unauthorized,
-    );
+    await expect(trust.deleteOne({})).rejects.toMatchObject(unauthorized);
+    await expect(
+      trust.updateOne(
+        { _id: "00000000-0000-4000-8000-00000000fa01" },
+        { $unset: { passwordExpiresAt: "" } },
+      ),
+    ).resolves.toMatchObject({ acknowledged: true });
+    // An upsert would create an entry: refused, since the user may not insert.
+    await expect(
+      trust.updateOne(
+        { _id: "00000000-0000-4000-8000-00000000fa04" },
+        { $set: { trustedFactorIds: [] } },
+        { upsert: true },
+      ),
+    ).rejects.toMatchObject(unauthorized);
   });
 });
 

@@ -77,18 +77,19 @@ const collectionName = ["factor", "Trust"].join("");
 
 /**
  * The application files that may name the trust registry: where it is defined, created, granted,
- * read and written. Anything else naming it could change which factors count as trusted (C's
- * T10a1 note 7: exact files, tests/data/support.ts the only test-side writer; the integration
- * fixtures go through provisioner.trustFactors). src, scripts and tests are all scanned.
+ * read and written. Anything else naming it could change which factors count as trusted. The
+ * list is of exact files; tests/data/support.ts is the only test-side writer, and the integration
+ * fixtures go through provisioner.trustFactors. src, scripts and tests are all scanned.
  */
 const allowed = [
   "src/lib/data/internal/collections.ts",
   "src/lib/data/internal/migrations/0005-factor-trust.ts",
+  "src/lib/data/internal/migrations/0008-factor-trust-password-expiry.ts",
   "src/lib/data/internal/migrations/index.ts",
   "src/lib/data/internal/security/roles.ts",
   "src/lib/data/internal/policy.ts",
-  // The provisioner's transaction and trustFactors write it (T10a1b); the people service joins
-  // when it starts writing it (T10b, Hunter T10a1 L3).
+  // The provisioner's transaction context and commands write it; the people service's context
+  // holds only the narrow clear of a password expiry (see the scan below).
   "src/lib/data/internal/privileged/transaction.ts",
   "src/lib/data/internal/provisioner/provisioner.ts",
   "tests/data/support.ts",
@@ -129,6 +130,49 @@ describe("the trust registry", () => {
       ["src/lib/data/internal/policy.ts", `collections.${collectionName}`],
     ]);
     expect(namers(fixture)).toEqual(["src/app/example.ts", "tests/integration/support.ts"]);
+  });
+});
+
+/** Every application source file under src that names `text`, outside tests. */
+function filesNaming(text: string): string[] {
+  return sourceFiles(join(root, "src")).filter((file) =>
+    readFileSync(join(root, file), "utf8").includes(text),
+  );
+}
+
+describe("the people service's write to the trust registry", () => {
+  const transaction = readFileSync(
+    join(root, "src/lib/data/internal/privileged/transaction.ts"),
+    "utf8",
+  );
+  const peopleService = readFileSync(
+    join(root, "src/lib/data/internal/privileged/people-service.ts"),
+    "utf8",
+  );
+
+  it("is one update, behind clearPasswordExpiry, in the people service's context", () => {
+    expect([...transaction.matchAll(/\bfactorTrust\.(\w+)\s*\(/g)].map((m) => m[1])).toEqual([
+      "updateOne",
+    ]);
+    const clear = transaction.slice(transaction.indexOf("async clearPasswordExpiry("));
+    expect(clear.slice(0, clear.indexOf("async touchGuards("))).toContain("factorTrust.updateOne(");
+    expect(clear.slice(0, clear.indexOf("async touchGuards("))).toContain(
+      '$unset: { passwordExpiresAt: "" }',
+    );
+  });
+
+  it("is called by one people-service method, reached only from its access module", () => {
+    expect(peopleService).not.toContain(collectionName);
+    expect(peopleService.match(/\btx\.clearPasswordExpiry\s*\(/g)).toHaveLength(1);
+    expect(filesNaming("clearPasswordExpiry").sort()).toEqual([
+      "src/lib/data/access/password-expiry.ts",
+      "src/lib/data/internal/privileged/people-service.ts",
+      "src/lib/data/internal/privileged/transaction.ts",
+    ]);
+    expect(filesNaming("consumePasswordExpiry").sort()).toEqual([
+      "src/app/auth/update-password/route.ts",
+      "src/lib/data/access/password-expiry.ts",
+    ]);
   });
 });
 

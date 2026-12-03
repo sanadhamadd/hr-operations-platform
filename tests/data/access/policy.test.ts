@@ -311,6 +311,39 @@ describe("an HR member's second factor", () => {
     ).toEqual({ authUserId, state: "enrol", registryEntry: "reset" });
   });
 
+  it("carries a reset's password expiry, with the entry's version, only while enrolling again", async () => {
+    const { authUserId } = await trustedHr();
+    const resetAt = new Date(Math.floor(Date.now() / 1000) * 1000);
+    const expiresAt = new Date(resetAt.getTime() + 24 * 3_600_000);
+    await trustFactorsFor(root, authUserId, [], { resetAt });
+    await root
+      .collection(collections.factorTrust)
+      .updateOne({ _id: authUserId as never }, { $set: { passwordExpiresAt: expiresAt } });
+    const after = (verifiedFactors?: []) =>
+      resolveCapabilities(
+        sessionFor(authUserId, {
+          issuedAt: resetAt.getTime() / 1000 + 6,
+          ...(verifiedFactors ? { verifiedFactors } : {}),
+        }),
+      );
+    const { version } = (await root
+      .collection(collections.factorTrust)
+      .findOne({ _id: authUserId as never }))!;
+    expect(await after([])).toEqual({
+      authUserId,
+      state: "enrol",
+      registryEntry: "reset",
+      passwordExpiry: { expiresAt, version },
+    });
+    // With a factor the session is not enrolling: no allowance, whatever the entry holds.
+    expect(await after()).not.toHaveProperty("passwordExpiry");
+    // Not a date: ignored, so nothing is allowed.
+    await root
+      .collection(collections.factorTrust)
+      .updateOne({ _id: authUserId as never }, { $unset: { passwordExpiresAt: "" } });
+    expect(await after([])).not.toHaveProperty("passwordExpiry");
+  });
+
   it("takes a change to the registry on the next resolution", async () => {
     const { authUserId } = await trustedHr();
     expect(isCapabilities(await resolveCapabilities(sessionFor(authUserId)))).toBe(true);

@@ -53,9 +53,11 @@ const methods = [
 ];
 
 describe("the transaction context", () => {
-  it("offers exactly the bound handles and touchGuards", () => {
+  it("offers exactly the bound handles, touchGuards and the narrow registry write", () => {
     const tx = transactionContext(fakeDatabase().db, session);
-    expect(Object.keys(tx).sort()).toEqual([...handles, "permissions", "touchGuards"].sort());
+    expect(Object.keys(tx).sort()).toEqual(
+      [...handles, "clearPasswordExpiry", "permissions", "touchGuards"].sort(),
+    );
     for (const name of handles) {
       expect(Object.keys(tx[name as keyof typeof tx]).sort()).toEqual(methods);
     }
@@ -79,6 +81,35 @@ describe("the transaction context", () => {
         method: "updateOne",
         options: expect.objectContaining({ session }),
       },
+    ]);
+  });
+
+  it("removes only a matching, unexpired password expiry, in the transaction's session", async () => {
+    const calls: unknown[][] = [];
+    const db = {
+      collection: (name: string) => ({
+        updateOne: async (...args: unknown[]) => {
+          calls.push([name, ...args]);
+          return { matchedCount: calls.length === 1 ? 1 : 0 };
+        },
+      }),
+    } as unknown as Db;
+    const tx = transactionContext(db, session);
+    const expiresAt = new Date("2026-12-04T12:00:00Z");
+    const now = new Date("2026-12-03T12:00:00Z");
+    const userId = "00000000-0000-4000-8000-000000000001";
+    expect(await tx.clearPasswordExpiry(userId, { expiresAt, version: 4 }, now)).toBe(true);
+    expect(await tx.clearPasswordExpiry(userId, { expiresAt, version: 4 }, now)).toBe(false);
+    expect(calls[0]).toEqual([
+      "factorTrust",
+      {
+        _id: userId,
+        version: 4,
+        passwordExpiresAt: { $eq: expiresAt, $gt: now },
+        trustedFactorIds: { $size: 0 },
+      },
+      { $unset: { passwordExpiresAt: "" }, $set: { updatedAt: now }, $inc: { version: 1 } },
+      { session },
     ]);
   });
 

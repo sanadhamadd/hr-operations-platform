@@ -99,8 +99,10 @@ export type Provisioner = {
   /**
    * Re-checks an authenticator reset and records one step of it, in one transaction: the target
    * and the operator must be different accounts, both active hr members whose people are current.
-   * "requested" is written before anything is removed and lists the factors found; "completed"
-   * records the outcome. Both share the reset's request id, and every run writes its own events.
+   * "requested" is written before anything is removed and lists the factors found; in the same
+   * transaction the account's trust registry entry is emptied and resetAt set, so from then on no
+   * factor counts and no earlier token is accepted, even if the reset stops part way. With
+   * expirePassword the entry also records passwordExpiresAt. "completed" records the outcome. Both share the reset's request id, and every run writes its own events.
    * The operator is named on the command line, so events record it as declared: attribution,
    * not proof.
    */
@@ -108,7 +110,13 @@ export type Provisioner = {
     targetUserId: string,
     operatorUserId: string,
     step:
-      | { stage: "requested"; requestId: string; factorIds: string[] }
+      | {
+          stage: "requested";
+          requestId: string;
+          factorIds: string[];
+          /** Lets the member choose a new password from a reset link, once, within a day. */
+          expirePassword?: boolean;
+        }
       | { stage: "completed"; requestId: string; factorsRemoved: number },
   ): Promise<void>;
   /**
@@ -145,6 +153,56 @@ type Dependencies = {
 
 /** As the registry's validator allows: a new authenticator beside the old one, never more. */
 const maxTrustedFactors = 2;
+
+/** How long a reset run with --expire-password lets the member choose a password from a link. */
+const passwordExpiryHours = 24;
+
+/**
+ * Empties an account's trust registry entry and records `resetAt`, creating the entry when there
+ * is none, and returns the entry's state before and after, for the audit event that records it. passwordExpiresAt
+ * is set when given and removed otherwise, so an earlier reset's expiry never carries over.
+ */
+async function emptyTrust(
+  tx: ProvisionerTx,
+  userId: string,
+  resetAt: Date,
+  passwordExpiresAt?: Date,
+): Promise<{ before: Record<string, unknown> | null; after: Record<string, unknown> }> {
+  const entry = await tx.factorTrust.findOne({ _id: userId });
+  const fields = {
+    trustedFactorIds: [],
+    resetAt,
+    ...(passwordExpiresAt ? { passwordExpiresAt } : {}),
+    updatedAt: resetAt,
+  };
+  let version = 1;
+  if (!entry) {
+    await tx.factorTrust.insertOne({ _id: userId, ...fields, version });
+  } else {
+    const previous = Number(entry.version);
+    const updated = await tx.factorTrust.updateOne(
+      { _id: userId, version: previous },
+      {
+        $set: fields,
+        ...(passwordExpiresAt ? {} : { $unset: { passwordExpiresAt: "" } }),
+        $inc: { version: 1 },
+      },
+    );
+    if (updated.matchedCount === 0) fail("conflict", "The trust changed meanwhile; try again.");
+    version = previous + 1;
+  }
+  const stateOf = (source: Record<string, unknown>) => ({
+    trustedFactorIds: source.trustedFactorIds,
+    ...(source.resetAt instanceof Date ? { resetAt: source.resetAt } : {}),
+    ...(source.passwordExpiresAt instanceof Date
+      ? { passwordExpiresAt: source.passwordExpiresAt }
+      : {}),
+  });
+  return {
+    before: entry ? { version: Number(entry.version), ...stateOf(entry) } : null,
+    after: { version, ...stateOf(fields) },
+  };
+}
 
 function accountId(value: unknown): string {
   if (typeof value !== "string" || !userIdPattern.test(value)) {
@@ -450,13 +508,21 @@ function buildProvisioner(
           { $set: { ...next, updatedAt: new Date() }, $inc: { version: 1 } },
         );
         if (updated.matchedCount === 0) fail("conflict", "The membership changed meanwhile.");
+        // A member promoted to hr starts with an empty registry entry, as after a reset: no factor
+        // they enrolled before counts, and their password changes need a second factor once they
+        // enrol. Only a freshly invited HR member has no entry and sets a first password at aal1.
+        // The event records the entry's change beside the membership's.
+        const factorTrust =
+          next.role === "hr" && before.role !== "hr"
+            ? await emptyTrust(tx, userId, new Date())
+            : undefined;
         await tx.auditEvents.insertOne(
           cliEvent(
             requestId,
             "membership.update",
             { type: "membership", id: userId },
             { role: before.role, status: before.status, version: before.version },
-            { ...next, version: before.version + 1 },
+            { ...next, version: before.version + 1, ...(factorTrust ? { factorTrust } : {}) },
           ),
         );
         // The people service's leaver rule (Engineer A's note): a manager who is disabled or
@@ -602,6 +668,13 @@ function buildProvisioner(
           : Number.isInteger(step.factorsRemoved) && step.factorsRemoved >= 0
             ? { factorsRemoved: step.factorsRemoved }
             : fail("invalid_input", "factorsRemoved must be a whole number.");
+      if (
+        step.stage === "requested" &&
+        !["boolean", "undefined"].includes(typeof step.expirePassword)
+      ) {
+        fail("invalid_input", "expirePassword must be true or false.");
+      }
+      const expirePassword = step.stage === "requested" && step.expirePassword === true;
       await transact("migrated", async (tx) => {
         for (const [userId, who] of [
           [target, "target"],
@@ -614,6 +687,20 @@ function buildProvisioner(
             (await personIsCurrent(tx, membership.personId));
           if (!current) fail("not_authorized", `The ${who} must be an active HR member.`);
         }
+        // The request empties the registry entry before the command ends any session or removes
+        // any factor (see the type's comment); its event records the entry's change.
+        const now = new Date();
+        const factorTrust =
+          step.stage === "requested"
+            ? await emptyTrust(
+                tx,
+                target,
+                now,
+                expirePassword
+                  ? new Date(now.getTime() + passwordExpiryHours * 3_600_000)
+                  : undefined,
+              )
+            : undefined;
         await tx.auditEvents.insertOne(
           cliEvent(
             requestId,
@@ -623,7 +710,12 @@ function buildProvisioner(
             { type: "membership", id: target },
             null,
             // Declared on the command line: anyone running it can name any HR member.
-            { operator, operatorDeclared: true, ...details },
+            {
+              operator,
+              operatorDeclared: true,
+              ...details,
+              ...(factorTrust ? { expirePassword, factorTrust } : {}),
+            },
           ),
         );
       });
