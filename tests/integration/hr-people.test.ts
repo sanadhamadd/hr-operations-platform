@@ -102,8 +102,12 @@ async function walk(browser: Browser, start: string): Promise<string[]> {
   return bodies;
 }
 
-const count = (bodies: string[], text: string) =>
-  bodies.reduce((total, body) => total + body.split(text).length - 1, 0);
+/**
+ * How many rows show this fixture: its rendered name element. The page also embeds its data for
+ * the client, so counting the bare name would count each row twice.
+ */
+const count = (bodies: string[], name: string) =>
+  bodies.reduce((total, body) => total + body.split(`<bdi>Paging ${name}</bdi>`).length - 1, 0);
 
 describe("employees and managers", () => {
   it.each([
