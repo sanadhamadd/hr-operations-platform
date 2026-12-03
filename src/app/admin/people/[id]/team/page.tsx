@@ -5,6 +5,7 @@ import { Pager, withQuery } from "@/components/people/pager";
 import { PersonList } from "@/components/people/person-list";
 import { PersonHeader } from "@/components/people/person-header";
 import { requireHrAccess } from "@/lib/auth/session";
+import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { getPerson, listReports, PageLinkRefused } from "@/lib/data/access/people";
 
 import { firstValue, orgNames } from "../../shared";
@@ -31,7 +32,9 @@ export default async function TeamPage({
     if (error instanceof PageLinkRefused) redirect(path);
     throw error;
   }
-  const org = await orgNames(capabilities);
+  const org = orgNames(
+    await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+  );
 
   return (
     <>

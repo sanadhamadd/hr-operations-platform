@@ -5,6 +5,7 @@ import { HistoryList } from "@/components/people/history-list";
 import { Pager, withQuery } from "@/components/people/pager";
 import { PersonHeader } from "@/components/people/person-header";
 import { requireHrAccess } from "@/lib/auth/session";
+import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { listHistory, type AuditTarget } from "@/lib/data/access/audit";
 import { getPerson, getPersonAccount, PageLinkRefused } from "@/lib/data/access/people";
 
@@ -37,7 +38,9 @@ export default async function HistoryPage({
     if (error instanceof PageLinkRefused) redirect(path);
     throw error;
   }
-  const org = await orgNames(capabilities);
+  const org = orgNames(
+    await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+  );
 
   return (
     <>

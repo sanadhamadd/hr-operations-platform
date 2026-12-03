@@ -6,6 +6,7 @@ import { PersonHeader } from "@/components/people/person-header";
 import { AnonymisedBadge, PersonLink } from "@/components/people/person-list";
 import styles from "@/components/people/people.module.css";
 import { requireHrAccess } from "@/lib/auth/session";
+import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { getPerson } from "@/lib/data/access/people";
 
 import { orgNames } from "../shared";
@@ -19,7 +20,9 @@ export default async function PersonPage({ params }: PageProps<"/admin/people/[i
   const person = await getPerson(capabilities, id);
   if (!person) notFound();
   const manager = person.managerId ? await getPerson(capabilities, person.managerId) : null;
-  const org = await orgNames(capabilities);
+  const org = orgNames(
+    await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+  );
 
   return (
     <>

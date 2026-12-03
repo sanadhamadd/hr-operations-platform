@@ -6,6 +6,7 @@ import { PersonList } from "@/components/people/person-list";
 import styles from "@/components/people/people.module.css";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
+import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { listDirectory, PageLinkRefused } from "@/lib/data/access/people";
 
 import { firstValue, orgNames, validObjectId } from "./shared";
@@ -36,7 +37,9 @@ export default async function PeoplePage({ searchParams }: PageProps<"/admin/peo
     if (error instanceof PageLinkRefused) redirect(firstHref);
     throw error;
   }
-  const org = await orgNames(capabilities);
+  const org = orgNames(
+    await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+  );
   const onFirstPage = firstValue(query.after) === undefined;
 
   return (
