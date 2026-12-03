@@ -87,6 +87,9 @@ afterAll(async () => {
   await deleteTestUsers();
 });
 
+/** The HTML without the markers React puts between adjacent pieces of text. */
+const visibleText = (html: string) => html.replaceAll("<!-- -->", "");
+
 /** Every page of a paged list, following its Next links, as the browser would. */
 async function walk(browser: Browser, start: string): Promise<string[]> {
   const bodies: string[] = [];
@@ -94,7 +97,7 @@ async function walk(browser: Browser, start: string): Promise<string[]> {
   while (path) {
     const response = await browser.get(path);
     expect(response.status, path).toBe(200);
-    bodies.push(response.body);
+    bodies.push(visibleText(response.body));
     expect(bodies.length, "paging must end").toBeLessThan(40);
     const next = response.body.match(/<a href="([^"]+)" rel="noreferrer">Next page<\/a>/);
     path = next ? next[1].replaceAll("&amp;", "&") : null;
@@ -166,9 +169,9 @@ describe("HR", () => {
     expect(person.body).toContain("Paging fixture");
     expect(person.body).toContain(`href="/admin/people/${rootId}"`);
 
-    const history = await hrBrowser.get(`/admin/people/${walkerId}/history`);
-    expect(history.body).toContain("Person added");
-    expect(history.body).toContain("by Command line");
+    const history = visibleText((await hrBrowser.get(`/admin/people/${walkerId}/history`)).body);
+    expect(history).toContain("Person added");
+    expect(history).toContain("by Command line");
   });
 
   it("leaves no fixture name in the application's log after paging", () => {
