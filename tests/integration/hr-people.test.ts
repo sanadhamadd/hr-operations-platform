@@ -31,6 +31,8 @@ const letters = (count: number) =>
     .map((digit) => String.fromCharCode(97 + (parseInt(digit, 16) % 26)))
     .join("");
 const marker = `Pagewalk${letters(8)}`;
+/** The fixtures start today, so the leaver leaves today: a leaving date cannot precede the start. */
+const leftOn = new Date(new Date().toISOString().slice(0, 10));
 const walkers = Array.from({ length: 51 }, (_, index) => `${marker} ${letters(6)}${index}`);
 
 let hr: TestUser;
@@ -65,10 +67,11 @@ beforeAll(async () => {
   // terminate rules accept is the current one.
   for (let version = 1; version <= 5; version += 1) {
     try {
-      await terminatePerson(leaver, version, new Date("2026-06-30"));
+      await terminatePerson(leaver, version, leftOn);
       break;
     } catch (error) {
-      if (version === 5) throw error;
+      // Only a stale version is retried; any other refusal is the test's own failure.
+      if ((error as { code?: unknown }).code !== "conflict" || version === 5) throw error;
     }
   }
   hrBrowser = await signedInBrowser(hr);
@@ -145,7 +148,7 @@ describe("HR", () => {
     const everyone = await walk(hrBrowser, "/admin/people?include=all");
     for (const name of walkers) expect(count(everyone, name), name).toBe(1);
     expect(everyone.join("")).toContain(`${marker.toLowerCase()}-leaver`);
-    expect(everyone.join("")).toContain("Left on 2026-06-30");
+    expect(everyone.join("")).toContain(`Left on ${leftOn.toISOString().slice(0, 10)}`);
   });
 
   it("opens a person, their team and their history", async () => {
