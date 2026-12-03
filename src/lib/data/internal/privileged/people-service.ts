@@ -35,7 +35,7 @@ import {
   type MembershipState,
   type Role,
 } from "./rules";
-import { inTransaction, TransactionTimeLimit, type Tx } from "./transaction";
+import { inTransaction, TransactionTimeLimit, type PeopleTx, type Tx } from "./transaction";
 
 export { PeopleServiceError, type EmploymentStatus, type Role };
 
@@ -315,6 +315,17 @@ export type PeopleService = {
     toPersonId: string,
     versions: { currentRoot: number; newRoot: number },
   ): Promise<void>;
+  /**
+   * Uses the password expiry with deadline `expiresAt` that an authenticator reset recorded for an
+   * account, by inserting its use record. Returns true when this call used it; false when the
+   * deadline has passed or the use was already recorded. The record's unique _id is the
+   * compare-and-set: of two concurrent calls with the same values, exactly one gets true. The
+   * people service never touches the trust registry itself. It checks no actor and reads no
+   * registry, so it trusts its caller for the account and the deadline: its only caller is the
+   * password-expiry access module, which passes what the signed-in session read for its own
+   * account, and a scan (factor-trust.test.ts) keeps that module its only importer.
+   */
+  usePasswordExpiry(authUserId: string, expiresAt: Date): Promise<boolean>;
 };
 
 function accountId(value: unknown): string {
@@ -545,7 +556,7 @@ function buildPeopleService(
    * retried and the retry sees the actor's current authority. Privileged writes are therefore
    * serialised, which suits the organisation's size.
    */
-  async function transact<T>(work: (tx: Tx) => Promise<T>, write = true): Promise<T> {
+  async function transact<T>(work: (tx: PeopleTx) => Promise<T>, write = true): Promise<T> {
     try {
       return await inTransaction(
         client,
@@ -720,6 +731,24 @@ function buildPeopleService(
   }
 
   return {
+    async usePasswordExpiry(userIdInput, expiresAt) {
+      const userId = accountId(userIdInput);
+      if (!isDate(expiresAt)) {
+        return fail("invalid_input", "The password expiry is not valid.");
+      }
+      const now = new Date();
+      if (expiresAt.getTime() <= now.getTime()) return false;
+      try {
+        // No guard is touched: the unique _id alone decides, and the insert changes nothing else.
+        await transact((tx) => tx.recordPasswordExpiryUse(userId, expiresAt, now), false);
+        return true;
+      } catch (error) {
+        // The one insert in the transaction is the use record, so a conflict means already used.
+        if (error instanceof PeopleServiceError && error.code === "conflict") return false;
+        throw error;
+      }
+    },
+
     async createPerson(user, input, options = {}) {
       const person = parsePersonInput(input, {
         allowRoot: false,

@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { isAuthApiError, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, expect, it } from "vitest";
 
+import { lockedCode } from "@/lib/auth/two-factor";
+
 import { aalOf, nextCode, wrongCode, type EnrolledFactor } from "./factor-trust";
 import {
   createTestUser,
@@ -27,8 +29,6 @@ import {
  */
 
 const maxGuesses = 60;
-/** Auth's error code once the hook has locked a factor. */
-const lockedCode = "mfa_verification_rejected";
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 afterAll(async () => {

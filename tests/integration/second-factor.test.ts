@@ -101,15 +101,15 @@ describe("an HR member signed in with a password only (aal1)", () => {
     },
   );
 
-  it("is sent from the password form to the challenge first", async () => {
+  it("is sent from the password form to a fresh challenge that returns to the form", async () => {
     const { visited, final } = await redirectChain(formBrowser, "/auth/set-password");
     expect(visited).toEqual([
       "/auth/set-password",
-      "/auth/two-factor?returnTo=%2Fauth%2Fset-password",
+      "/auth/two-factor?reason=fresh&returnTo=%2Fauth%2Fset-password",
     ]);
     expect(final.status).toBe(200);
-    // Not a recovery session: the challenge does not offer to return to the password form.
-    expect(final.body).toContain('name="returnTo" value="/admin/inbox"');
+    expect(final.body).toContain('name="returnTo" value="/auth/set-password"');
+    expect(final.body).toContain('name="reason" value="fresh"');
   });
 
   it.each(apis)("is refused by %s with 403 second-factor", async (path) => {

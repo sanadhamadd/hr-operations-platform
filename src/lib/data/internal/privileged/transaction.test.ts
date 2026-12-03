@@ -53,9 +53,11 @@ const methods = [
 ];
 
 describe("the transaction context", () => {
-  it("offers exactly the bound handles and touchGuards", () => {
+  it("offers exactly the bound handles, touchGuards and the password expiry's use record", () => {
     const tx = transactionContext(fakeDatabase().db, session);
-    expect(Object.keys(tx).sort()).toEqual([...handles, "permissions", "touchGuards"].sort());
+    expect(Object.keys(tx).sort()).toEqual(
+      [...handles, "permissions", "recordPasswordExpiryUse", "touchGuards"].sort(),
+    );
     for (const name of handles) {
       expect(Object.keys(tx[name as keyof typeof tx]).sort()).toEqual(methods);
     }
@@ -79,6 +81,26 @@ describe("the transaction context", () => {
         method: "updateOne",
         options: expect.objectContaining({ session }),
       },
+    ]);
+  });
+
+  it("records a password expiry's use as one insert, in the transaction's session", async () => {
+    const calls: unknown[][] = [];
+    const db = {
+      collection: (name: string) => ({
+        insertOne: async (...args: unknown[]) => {
+          calls.push([name, ...args]);
+          return { acknowledged: true };
+        },
+      }),
+    } as unknown as Db;
+    const tx = transactionContext(db, session);
+    const expiresAt = new Date("2026-12-04T12:00:00Z");
+    const usedAt = new Date("2026-12-03T12:00:00Z");
+    const userId = "00000000-0000-4000-8000-000000000001";
+    await tx.recordPasswordExpiryUse(userId, expiresAt, usedAt);
+    expect(calls).toEqual([
+      ["passwordExpiryUses", { _id: `${userId}:${expiresAt.getTime()}`, usedAt }, { session }],
     ]);
   });
 

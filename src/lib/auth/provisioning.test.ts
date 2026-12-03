@@ -126,11 +126,17 @@ function fakeStores(
     authenticatorReset: async (
       _t: string,
       _o: string,
-      record: { stage: string; factorIds?: string[]; factorsRemoved?: number },
+      record: {
+        stage: string;
+        factorIds?: string[];
+        factorsRemoved?: number;
+        expirePassword?: boolean;
+      },
     ) =>
       step(
         record.stage === "requested"
-          ? `mongo reset-requested ${record.factorIds!.join(",")}`
+          ? `mongo reset-requested ${record.factorIds!.join(",")}` +
+              (record.expirePassword ? " expire-password" : "")
           : `mongo reset-completed ${record.factorsRemoved}`,
       ),
     movePermissions: async () => ({ moved: 1, dropped: [operatorId] }),
@@ -250,7 +256,7 @@ describe("the store order of each command (Engineer A's T7a note 2)", () => {
   });
 });
 
-describe("reset-authenticator (Engineer A's note 2, Hunter T6a4 M2)", () => {
+describe("reset-authenticator", () => {
   const reset = ["reset-authenticator", "target@example.com", "--operator", "operator@example.com"];
 
   it("records the request, ends the sessions, removes every factor, then records the outcome", async () => {
@@ -295,6 +301,45 @@ describe("reset-authenticator (Engineer A's note 2, Hunter T6a4 M2)", () => {
     failing.add("mongo");
     await expect(runCommand(stores, reset)).rejects.toThrow();
     expect(log).toEqual(["supabase list-factors", "mongo reset-requested f1,f2"]);
+  });
+
+  it("asks the request's transaction to expire the password only with --expire-password", async () => {
+    const { stores, log } = fakeStores();
+    await expect(runCommand(stores, [...reset, "--expire-password"])).resolves.toMatch(
+      /Within 24 hours they may choose a new password once from a password reset link/,
+    );
+    expect(log[1]).toBe("mongo reset-requested f1,f2 expire-password");
+    const plain = fakeStores();
+    await expect(runCommand(plain.stores, reset)).resolves.not.toMatch(/24 hours/);
+    expect(plain.log[1]).toBe("mongo reset-requested f1,f2");
+  });
+
+  it("reads --expire-password as a flag wherever it is placed", async () => {
+    const { stores, log } = fakeStores();
+    await expect(
+      runCommand(stores, [
+        "reset-authenticator",
+        "target@example.com",
+        "--expire-password",
+        "--operator",
+        "operator@example.com",
+      ]),
+    ).resolves.toEqual(expect.any(String));
+    expect(log[1]).toBe("mongo reset-requested f1,f2 expire-password");
+  });
+
+  it("has recorded the request, which empties the registry entry, before a removal fails", async () => {
+    // The provisioner writes the entry in the "requested" transaction (provisioner-reset data
+    // tests); here: that transaction comes before the sessions end and any factor is removed.
+    const { stores, log, failing } = fakeStores();
+    failing.add("supabase delete f2");
+    await expect(runCommand(stores, [...reset, "--expire-password"])).rejects.toThrow();
+    expect(log.slice(0, 4)).toEqual([
+      "supabase list-factors",
+      "mongo reset-requested f1,f2 expire-password",
+      "end-sessions",
+      "supabase delete f1",
+    ]);
   });
 
   it("needs --operator", async () => {

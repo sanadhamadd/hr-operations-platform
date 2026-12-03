@@ -203,7 +203,22 @@ npm run auth:provision -- invite <email> <employee|hr>  # sends an invitation em
 npm run auth:provision -- create <email> <employee|hr>  # creates an account with a generated password
 npm run auth:provision -- grant <email> <employee|hr>   # sets the role and re-enables the account
 npm run auth:provision -- disable <email>                     # disables the membership and blocks sign-in
+npm run auth:provision -- reset-authenticator <email> --operator <email> [--expire-password]
 ```
+
+`reset-authenticator` removes an HR member's authenticators and ends their sessions. Until they
+set one up again the application's password form refuses them, unless `--expire-password` was
+given: then, within 24 hours, the form lets them choose a new one once from a password reset link.
+On the application's password form, an HR member, or anyone with an authenticator, enters a code
+from the last five minutes before changing a password.
+
+These password rules are defence in depth for the application's own pages, not a boundary against
+someone holding a session. A session holder can call Auth's own update-user endpoint directly,
+where only Auth's checks apply: a sign-in within the last 24 hours (`secure_password_change`,
+pinned in the configuration test) and aal2 for an account with a verified factor. The one-use
+expiry and the five-minute code only govern the application's form. HR access never rests on the
+password: it needs aal2 with a trusted authenticator, so a changed password can lock a member out
+but does not open HR data.
 
 The session reads memberships from MongoDB. An account that has a PostgreSQL membership but none
 in MongoDB is refused, whatever PostgreSQL says; give it one with
@@ -285,7 +300,9 @@ the application and runs the integration tests against `next start`.
   function (`auth_hooks.mfa_verification_attempt`): Auth applies no limit of its own to two-factor
   verify, and the hook is the only bound on guessing authenticator codes. Until it is enabled there,
   nothing bounds guessing on the hosted project. The challenge page's own failure counter is per
-  server instance and only words the message.
+  server instance and only words the message. Run `tests/integration/two-factor-probe.test.ts`
+  against the hosted project too: it pins the step at which Auth stops a session raised by a
+  since-removed authenticator.
 
 ## Telemetry
 

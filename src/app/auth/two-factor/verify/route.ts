@@ -1,12 +1,12 @@
 import { isAuthApiError } from "@supabase/supabase-js";
 import type { NextRequest } from "next/server";
 
-import { twoFactorPath, unavailablePath } from "@/lib/auth/access";
+import { loginPath, twoFactorPath, unavailablePath } from "@/lib/auth/access";
 import { challengeFailures } from "@/lib/auth/challenge-limit";
 import { forbiddenRequest, seeOther } from "@/lib/auth/http";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { getViewer } from "@/lib/auth/session";
-import { challengeGate } from "@/lib/auth/two-factor";
+import { challengeGate, lockedCode } from "@/lib/auth/two-factor";
 import { createClient } from "@/lib/supabase/server";
 
 const codePattern = /^[0-9]{6}$/;
@@ -47,8 +47,9 @@ export async function POST(request: NextRequest) {
   if (!codePattern.test(code)) return retry("code");
 
   let error: unknown;
+  let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
   try {
-    const supabase = await createClient();
+    supabase = await createClient();
     ({ error } = await supabase.auth.mfa.challengeAndVerify({ factorId: gate.factorId, code }));
   } catch (thrown) {
     error = thrown;
@@ -59,7 +60,13 @@ export async function POST(request: NextRequest) {
     challengeFailures.recordFailure(gate.accountId);
     return retry("code");
   }
-  // Auth's own limit on challenge and verify: the member is told to wait, nothing is recorded.
+  // The hook locked the factor and Auth has ended every session: drop this browser's cookies too,
+  // and say why at sign-in. Nothing is recorded here; the database holds the count.
+  if (isAuthApiError(error) && error.status === 403 && error.code === lockedCode) {
+    await supabase?.auth.signOut({ scope: "local" }).catch(() => undefined);
+    return seeOther(`${loginPath}?error=second-factor-locked`);
+  }
+  // A request limit on challenge and verify: the member is told to wait, nothing is recorded.
   if (isAuthApiError(error) && error.status === 429) return retry("limited");
   console.error(`Second-factor verify failed: ${error instanceof Error ? error.name : "unknown"}`);
   return seeOther(unavailablePath);

@@ -11,12 +11,14 @@ import {
   isCapabilities,
   resolveCapabilities,
   type Capabilities,
+  type PasswordExpiry,
 } from "@/lib/data/internal/policy";
 import { createClient } from "@/lib/supabase/server";
 
 import {
   accessDeniedPath,
   decideAccess,
+  homePathFor,
   loginPath,
   recoveryAmrMethod,
   secondFactorPath,
@@ -29,9 +31,21 @@ import {
   type Refusal,
   type Viewer,
 } from "./access";
+import { freshProof, freshChallengePath } from "./two-factor";
 import { verifySession, type AuthClient, type VerifiedSession } from "./verified-session";
 
+export type { PasswordExpiry };
+
 export type AuthorizedViewer = Viewer & { membership: Membership; capabilities: Capabilities };
+
+/**
+ * The viewer as the session builds it. passwordExpiry is present only for an HR member enrolling
+ * again after a reset that expired their password: the one allowance passwordChangeGate reads.
+ */
+export type SessionViewer = Viewer & {
+  capabilities?: Capabilities;
+  passwordExpiry?: PasswordExpiry;
+};
 
 /** What the verified session says about how the user signed in (no code or secret). */
 function assuranceOf(session: VerifiedSession): Assurance {
@@ -70,7 +84,7 @@ const refusalFor: Record<AccessDenied["reason"], Exclude<Refusal, "unavailable">
  */
 export async function viewerFor(
   source: AuthClient | (() => Promise<AuthClient>),
-): Promise<(Viewer & { capabilities?: Capabilities }) | null> {
+): Promise<SessionViewer | null> {
   let email = "";
   let userId = "";
   let assurance: Assurance | undefined;
@@ -93,6 +107,7 @@ export async function viewerFor(
         refusal: "second-factor",
         reason: capabilities.state,
         registryEntry: capabilities.registryEntry,
+        ...(capabilities.passwordExpiry ? { passwordExpiry: capabilities.passwordExpiry } : {}),
         assurance,
       };
     }
@@ -135,16 +150,18 @@ export type SecondFactorStatus = {
   isHr: boolean;
   /** Present for HR: what the trust registry holds for the session's factors. */
   registryEntry?: "none" | "trusted" | "reset";
+  /** Present only while a reset's password expiry is recorded; see SessionViewer. */
+  passwordExpiry?: PasswordExpiry;
 } & Assurance;
 
 /**
  * The one source of second-factor assurance for routes outside requireAccess. It reads nothing of
  * its own: the verified session and the registry come from getViewer's read, which React caches
- * per request (B's T10a2 note 8; never a module-level cache). Null without a member's session: no
- * session, an outage, no membership or a disabled account.
+ * per request, never a module-level cache that could serve one request's answer to another. Null
+ * without a member's session: no session, an outage, no membership or a disabled account.
  */
 export async function secondFactorStatus(
-  viewer?: Viewer | null,
+  viewer?: (Viewer & { passwordExpiry?: PasswordExpiry }) | null,
 ): Promise<SecondFactorStatus | null> {
   const current = viewer === undefined ? await getViewer() : viewer;
   if (!current?.assurance) return null;
@@ -153,6 +170,7 @@ export async function secondFactorStatus(
       state: current.reason as SecondFactorState,
       isHr: true,
       registryEntry: current.registryEntry,
+      ...(current.passwordExpiry ? { passwordExpiry: current.passwordExpiry } : {}),
       ...current.assurance,
     };
   }
@@ -233,6 +251,64 @@ export async function authorizeApiRequest(
     case "second-factor":
     case "forbidden":
       return refusalResponse(decision, 403);
+    default:
+      return unhandledDecision(decision);
+  }
+}
+
+/** How recent a code must be for a change to someone's factors, role or permissions. */
+export const sensitiveChangeFreshSeconds = 300;
+
+/**
+ * The helper every HR action (a server action or a route that changes data) starts with. It
+ * returns the viewer and the capabilities the data layer needs, or the JSON response to send:
+ * 401 without a session, 503 when the records cannot be read, 403 { error: "second-factor" } for
+ * an HR member whose second factor is not in order, and 403 { error: "forbidden" } for anyone
+ * else. Capabilities come only from here, so an action that ignores a refusal has nothing to call
+ * the data layer with.
+ *
+ * With freshWithin, the session's newest code must also be at most that many seconds old;
+ * otherwise 403 { error: "reauthenticate", to } names the challenge that returns to `returnTo`.
+ * Pass freshWithin: sensitiveChangeFreshSeconds for every change to someone's factors, role or
+ * permissions: terminate, return, changeManager, setRole, invite, disable, enable, transferRoot,
+ * grant and revoke. A scan (action-scan.test.ts) checks every exported server action: one whose
+ * name starts with one of those, with or without an Action suffix and in any case, must call this
+ * with freshWithin; any other must be listed there as a plain action.
+ */
+export async function requireHrAction({
+  freshWithin,
+  returnTo = homePathFor("hr"),
+  now = Date.now() / 1000,
+}: { freshWithin?: number; returnTo?: string; now?: number } = {}): Promise<
+  | { viewer: AuthorizedViewer; capabilities: Capabilities; response?: never }
+  | { viewer?: never; capabilities?: never; response: NextResponse }
+> {
+  const viewer = await getViewer();
+  const decision = decideAccess(viewer, "hr");
+  switch (decision) {
+    case "allow": {
+      const authorized = viewer as AuthorizedViewer;
+      assertCapabilities(authorized.capabilities);
+      if (freshWithin !== undefined && !freshProof(authorized.assurance, freshWithin, now)) {
+        return {
+          response: NextResponse.json(
+            { error: "reauthenticate", to: freshChallengePath(returnTo) },
+            { status: 403, headers: noStore },
+          ),
+        };
+      }
+      return { viewer: authorized, capabilities: authorized.capabilities };
+    }
+    case "unauthenticated":
+      return refusalResponse(decision, 401);
+    case "unavailable":
+      return refusalResponse(decision, 503);
+    case "second-factor":
+      return refusalResponse(decision, 403);
+    case "no-membership":
+    case "disabled":
+    case "forbidden":
+      return refusalResponse("forbidden", 403);
     default:
       return unhandledDecision(decision);
   }

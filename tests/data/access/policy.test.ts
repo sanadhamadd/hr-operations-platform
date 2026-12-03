@@ -311,6 +311,44 @@ describe("an HR member's second factor", () => {
     ).toEqual({ authUserId, state: "enrol", registryEntry: "reset" });
   });
 
+  it("carries a reset's password expiry only while enrolling again and until it is used", async () => {
+    const { authUserId } = await trustedHr();
+    const resetAt = new Date(Math.floor(Date.now() / 1000) * 1000);
+    const expiresAt = new Date(resetAt.getTime() + 24 * 3_600_000);
+    await trustFactorsFor(root, authUserId, [], { resetAt });
+    await root
+      .collection(collections.factorTrust)
+      .updateOne({ _id: authUserId as never }, { $set: { passwordExpiresAt: expiresAt } });
+    const after = (verifiedFactors?: []) =>
+      resolveCapabilities(
+        sessionFor(authUserId, {
+          issuedAt: resetAt.getTime() / 1000 + 6,
+          ...(verifiedFactors ? { verifiedFactors } : {}),
+        }),
+      );
+    expect(await after([])).toEqual({
+      authUserId,
+      state: "enrol",
+      registryEntry: "reset",
+      passwordExpiry: { expiresAt },
+    });
+    // With a factor the session is not enrolling: no allowance, whatever the entry holds.
+    expect(await after()).not.toHaveProperty("passwordExpiry");
+
+    // A use recorded for another deadline leaves this one; a use of this one spends it.
+    const uses = root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
+    await uses.insertOne({ _id: `${authUserId}:${expiresAt.getTime() - 1}`, usedAt: new Date() });
+    expect(await after([])).toHaveProperty("passwordExpiry", { expiresAt });
+    await uses.insertOne({ _id: `${authUserId}:${expiresAt.getTime()}`, usedAt: new Date() });
+    expect(await after([])).toEqual({ authUserId, state: "enrol", registryEntry: "reset" });
+
+    // No expiry recorded: nothing is allowed.
+    await root
+      .collection(collections.factorTrust)
+      .updateOne({ _id: authUserId as never }, { $unset: { passwordExpiresAt: "" } });
+    expect(await after([])).not.toHaveProperty("passwordExpiry");
+  });
+
   it("takes a change to the registry on the next resolution", async () => {
     const { authUserId } = await trustedHr();
     expect(isCapabilities(await resolveCapabilities(sessionFor(authUserId)))).toBe(true);

@@ -5,7 +5,7 @@ import type { ObjectId } from "mongodb";
 import { assertVerifiedSession, type VerifiedSession } from "@/lib/auth/verified-session";
 
 import { getDatabase } from "./client";
-import { collections } from "./collections";
+import { collections, passwordExpiryUseId } from "./collections";
 
 /*
  * What a signed-in user may do, worked out on the server from their own records. The session
@@ -52,7 +52,31 @@ export type PendingSecondFactor = {
   readonly authUserId: string;
   readonly state: Exclude<SecondFactorState, "ok">;
   readonly registryEntry: RegistryEntry;
+  /** Present only after a reset that expired the password; see passwordExpiryOf. */
+  readonly passwordExpiry?: PasswordExpiry;
 };
+
+/**
+ * A password expiry recorded by an authenticator reset: the deadline for choosing a new password
+ * from a reset link without a second factor. It is used once: the people service records the use,
+ * and an expiry with a use record is spent.
+ */
+export type PasswordExpiry = { readonly expiresAt: Date };
+
+/**
+ * The entry's password expiry, for an account that is enrolling again after a reset and holds no
+ * verified factor; null otherwise, or when the stored value is not a date. Whether it was already
+ * used is read separately.
+ */
+export function passwordExpiryOf(
+  state: SecondFactorState,
+  trust: FactorTrust | null,
+): PasswordExpiry | null {
+  if (state !== "enrol" || !(trust?.resetAt instanceof Date)) return null;
+  const expiresAt = trust.passwordExpiresAt;
+  if (!(expiresAt instanceof Date) || Number.isNaN(expiresAt.getTime())) return null;
+  return Object.freeze({ expiresAt: new Date(expiresAt.getTime()) });
+}
 
 /**
  * What the trust registry holds for an account, as the session sees it: "trusted" when one of the
@@ -71,7 +95,11 @@ export function registryEntryOf(
 }
 
 /** The trust registry's record for one account: the factors the app trusts, and the last reset. */
-export type FactorTrust = { trustedFactorIds?: readonly unknown[]; resetAt?: Date };
+export type FactorTrust = {
+  trustedFactorIds?: readonly unknown[];
+  resetAt?: Date;
+  passwordExpiresAt?: unknown;
+};
 
 /**
  * How many seconds after an authenticator reset a token must be issued to count. resetAt comes
@@ -275,7 +303,23 @@ export async function resolveCapabilities(
     );
     const state = secondFactorState(session, trust);
     if (state !== "ok") {
-      return Object.freeze({ authUserId, state, registryEntry: registryEntryOf(session, trust) });
+      let passwordExpiry = passwordExpiryOf(state, trust);
+      // An expiry whose use is recorded is spent, so a reset link cannot use it a second time.
+      if (passwordExpiry) {
+        const useId = passwordExpiryUseId(authUserId, passwordExpiry.expiresAt);
+        const used = await read(() =>
+          db
+            .collection<{ _id: string }>(collections.passwordExpiryUses)
+            .findOne({ _id: useId }, { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs }),
+        );
+        if (used) passwordExpiry = null;
+      }
+      return Object.freeze({
+        authUserId,
+        state,
+        registryEntry: registryEntryOf(session, trust),
+        ...(passwordExpiry ? { passwordExpiry } : {}),
+      });
     }
   }
   let reports: Promise<readonly string[]> | undefined;

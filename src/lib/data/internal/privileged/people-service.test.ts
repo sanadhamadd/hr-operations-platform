@@ -129,6 +129,7 @@ describe("the people admin check (Hunter M4)", () => {
         "terminate",
         "transferRoot",
         "updatePerson",
+        "usePasswordExpiry",
       ].sort(),
     );
   });
