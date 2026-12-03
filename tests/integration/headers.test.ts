@@ -236,7 +236,7 @@ describe("prefetch requests", () => {
   it("still get no protected page data without a session", async () => {
     const response = await prefetchOf("/admin/people");
 
-    expect(response.body).not.toContain("Manage who can use the platform");
+    expect(response.body).not.toContain("Everyone in the organisation");
     expect(response.headers.get("cache-control")).toMatch(/no-store/);
   });
 });
