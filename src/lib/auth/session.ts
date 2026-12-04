@@ -195,11 +195,17 @@ export function viewerAfterSignIn(supabase: AuthClient) {
 
 /**
  * The page being opened, as the proxy named it, when it is one to come back to after the
- * challenge: a path alone (a query would carry a page link, so the member returns to the first
- * page), and one safeReturnTo accepts. Null otherwise, and the challenge returns home.
+ * challenge (never on a prefetch, which the proxy does not see): a path alone (a query would carry
+ * a page link, so the member returns to the first page), and one safeReturnTo accepts. Null
+ * otherwise, and the challenge returns home.
  */
 async function pageToReturnTo(): Promise<string | null> {
-  const path = (await headers()).get(requestPathHeader);
+  const requestHeaders = await headers();
+  // A prefetch skips the proxy, so its path header was never replaced: it is not read.
+  const prefetch =
+    requestHeaders.has("next-router-prefetch") || requestHeaders.get("purpose") === "prefetch";
+  if (prefetch) return null;
+  const path = requestHeaders.get(requestPathHeader);
   if (!path || /[?#]/.test(path)) return null;
   return safeReturnTo(path, "") || null;
 }

@@ -326,6 +326,22 @@ describe("the entry points", () => {
       expect(await challengeTarget(path)).toBe("/auth/two-factor");
     });
 
+    it.each([
+      ["next-router-prefetch", "1"],
+      ["purpose", "prefetch"],
+    ])(
+      "is home on a prefetch (%s), whose path header the proxy never replaced",
+      async (name, value) => {
+        requestHeaders = new Headers({
+          "x-request-path": "/admin/people/64b7f0c2a1b2c3d4e5f60710",
+          [name]: value,
+        });
+        resolveCapabilities.mockResolvedValue(pending("challenge"));
+        const error = await requireHrAccess().catch((thrown) => thrown);
+        expect(String(error.digest).split(";")[2]).toBe("/auth/two-factor");
+      },
+    );
+
     it("never changes where enrol and reset-needed go", async () => {
       requestHeaders = new Headers({ "x-request-path": "/admin/people" });
       for (const state of ["enrol", "reset-needed"]) {
