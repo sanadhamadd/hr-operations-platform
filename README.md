@@ -1,5 +1,7 @@
 # HR Operations Platform
 
+**[Watch the short explainer film](#watch-the-film)**
+
 HR Operations Platform is an independently developed full-stack application that aims to bring
 employee HR support and HR administration into one connected system.
 
@@ -16,6 +18,16 @@ approvals, request tracking, analytics and hosted deployment are planned and not
 
 All demonstration content refers to Larkspur Works, a fictional organization, and uses synthetic
 data only.
+
+## Watch the film
+
+https://github.com/user-attachments/assets/fd79ea2b-7536-4b6d-b059-20dcc641d17b
+
+A 1:35 narrated explainer of how the platform is designed to work: why repeated questions cost HR
+hours, how questions with the same meaning are matched to one answer, why HR data lives in MongoDB
+while PostgreSQL only serves sign-in, and how forms and requests move through their approvals. The
+assistant, forms and automations it shows are planned and not implemented yet; the status table
+below says what exists today. Everything shown is synthetic example data.
 
 ## Planned product experience
 
