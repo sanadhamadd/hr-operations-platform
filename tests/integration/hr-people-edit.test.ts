@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import { ensurePersonCommand } from "@/lib/auth/provisioning";
-import { getDatabase } from "@/lib/data/internal/client";
 
 import {
   appUrl,
@@ -71,9 +70,16 @@ async function post(
   return { status: response.status, kind: (result?.kind as string) ?? null, result };
 }
 
-const auditEvents = () => getDatabase().collection("auditEvents");
-const eventsBy = (user: TestUser) =>
-  auditEvents().countDocuments({ "actor.authUserId": user.userId });
+/**
+ * How many events a person's history page lists, as a member who manages people sees it. The
+ * tests read the record and its history through the application's own pages.
+ */
+async function eventCount(id: string): Promise<number> {
+  const page = await managerBrowser.get(`/admin/people/${id}/history`);
+  expect(page.status).toBe(200);
+  // Each event is a list item that starts with its action; the lines inside it have no class.
+  return (page.body.match(/<li class="[^"]*"><span/g) ?? []).length;
+}
 const visibleText = (html: string) => html.replaceAll("<!-- -->", "");
 
 /** A hidden field's value on a page, as the form would send it. */
@@ -138,11 +144,13 @@ describe("a member who manages people", () => {
   it("changes details, and the person page says Saved. with the new name", async () => {
     const page = `/admin/people/${personId}/edit/details`;
     const family = `Renamed${unique()}`;
+    const before = await eventCount(personId);
     const saved = await post(managerBrowser, "updateDetailsAction", page, {
       ...details(personId, await versionOf(personId), family),
     });
     expect(saved.kind).toBe("ok");
-    expect(await auditEvents().countDocuments({ requestId: saved.result!.requestId })).toBe(1);
+    expect(saved.result!.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await eventCount(personId)).toBe(before + 1);
     const shown = await managerBrowser.get(`/admin/people/${personId}?saved=1`);
     expect(visibleText(shown.body)).toContain("Saved.");
     expect(visibleText(shown.body)).toContain(family);
@@ -230,7 +238,7 @@ describe("a member who manages people", () => {
     );
     expect(created.kind).toBe("ok");
     expect(created.result!.personId).toMatch(/^[0-9a-f]{24}$/);
-    expect(await auditEvents().countDocuments({ requestId: created.result!.requestId })).toBe(1);
+    expect(await eventCount(String(created.result!.personId))).toBe(1);
 
     const again = await post(
       managerBrowser,
@@ -240,7 +248,9 @@ describe("a member who manages people", () => {
     );
     expect(again.kind).toBe("conflict");
     expect(String(again.result!.message)).toContain("employeeNumber");
-    expect(await getDatabase().collection("people").countDocuments({ employeeNumber })).toBe(1);
+    expect((await stores.provisioner.findPerson({ employeeNumber }))?.personId).toBe(
+      created.result!.personId,
+    );
   });
 });
 
@@ -255,7 +265,7 @@ describe("a member without people.manage", () => {
     expect((await plainBrowser.get(`/admin/people/new?manager=${rootId}`)).body).not.toContain(
       "<form",
     );
-    const before = await eventsBy(plain);
+    const before = await eventCount(personId);
     const forged = await post(
       plainBrowser,
       "updateDetailsAction",
@@ -263,7 +273,7 @@ describe("a member without people.manage", () => {
       details(personId, await versionOf(personId), "Forged"),
     );
     expect(forged.kind).toBe("forbidden");
-    expect(await eventsBy(plain)).toBe(before);
+    expect(await eventCount(personId)).toBe(before);
   });
 });
 
@@ -276,7 +286,7 @@ describe("a session without its second factor", () => {
     expect(opened.status).toBe(307);
     expect(opened.location).toBe(`/auth/two-factor?${new URLSearchParams({ returnTo: page })}`);
 
-    const before = await eventsBy(manager);
+    const before = await eventCount(personId);
     const refused = await post(
       aal1,
       "updateDetailsAction",
@@ -284,7 +294,7 @@ describe("a session without its second factor", () => {
       details(personId, await versionOf(personId), "Aalone"),
     );
     expect(refused.kind).toBe("second-factor");
-    expect(await eventsBy(manager)).toBe(before);
+    expect(await eventCount(personId)).toBe(before);
   });
 });
 
@@ -296,7 +306,7 @@ describe("a post from outside the application", () => {
   ])("with %s reaches no change", async (_case, options) => {
     const page = `/admin/people/${personId}/edit/details`;
     const version = await versionOf(personId);
-    const before = await eventsBy(manager);
+    const before = await eventCount(personId);
     const posted = await post(
       managerBrowser,
       "updateDetailsAction",
@@ -307,7 +317,7 @@ describe("a post from outside the application", () => {
     expect(posted.kind).not.toBe("ok");
     expect(posted.status === 200 ? posted.kind : "refused").toMatch(/^(forbidden|refused)$/);
     expect(await versionOf(personId)).toBe(version);
-    expect(await eventsBy(manager)).toBe(before);
+    expect(await eventCount(personId)).toBe(before);
   });
 });
 
