@@ -48,6 +48,13 @@ export const collections = {
    * lets an expiry be used once. Future shard key: { _id: "hashed" }, like memberships.
    */
   passwordExpiryUses: "passwordExpiryUses",
+  /**
+   * The provisioner's enrolment grants: one document per grant, holding only the hash of its
+   * one-time code. Only inserted, never changed or removed, and only by the provisioner, so a grant
+   * the access rule reads can come from the command line alone. Future shard key:
+   * { authUserId: "hashed" }, since every read is one account's newest grant.
+   */
+  enrolmentGrants: "enrolmentGrants",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -64,6 +71,7 @@ export const applicationCollections: readonly string[] = [
   collections.permissions,
   collections.factorTrust,
   collections.passwordExpiryUses,
+  collections.enrolmentGrants,
 ];
 
 /**

@@ -106,12 +106,14 @@ export type PeopleTx = Tx & {
 
 /**
  * The provisioner's transaction context: the same handles, except that permissions is writable,
- * plus the factor trust registry. Only the command-line provisioner receives it (a scan in
- * transaction.test.ts), so grants and trusted factors change only from the command line.
+ * plus the factor trust registry and the enrolment grants. Only the command-line provisioner
+ * receives it (a scan in transaction.test.ts), so grants and trusted factors change only from the
+ * command line.
  */
 export type ProvisionerTx = Omit<Tx, "permissions"> & {
   permissions: Handle;
   factorTrust: Handle;
+  enrolmentGrants: Handle;
 };
 
 function bind(
@@ -232,6 +234,11 @@ export function provisionerContext(
     ...(shared as Tx),
     permissions: bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),
     factorTrust: bind(db.collection<StoredDocument>(collections.factorTrust), session, assertOpen),
+    enrolmentGrants: bind(
+      db.collection<StoredDocument>(collections.enrolmentGrants),
+      session,
+      assertOpen,
+    ),
   });
 }
 
