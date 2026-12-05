@@ -98,15 +98,21 @@ describe("the grants' validator", () => {
     await expect(insert(grant())).resolves.toMatchObject({ acknowledged: true });
   });
 
-  it.each([
-    ["a createdAt in the future", hour],
-    ["a createdAt in the past", -hour],
-    ["a createdAt just outside the clock tolerance", 30_000],
-  ])("refuses %s", async (_case, shift) => {
+  const dated = (shift: number) => {
     const createdAt = new Date(Date.now() + shift);
-    await expect(
-      insert(grant({ createdAt, allowedUntil: new Date(createdAt.getTime() + 4 * hour) })),
-    ).rejects.toMatchObject(validationFailed);
+    return grant({ createdAt, allowedUntil: new Date(createdAt.getTime() + 4 * hour) });
+  };
+
+  it.each([
+    ["an hour in the past", -hour],
+    ["just past the clock tolerance", -30_000],
+  ])("refuses a createdAt %s, so no grant is dated back past a reset", async (_case, shift) => {
+    await expect(insert(dated(shift))).rejects.toMatchObject(validationFailed);
+  });
+
+  it("leaves a createdAt ahead of the clock to the read side", async () => {
+    // A transaction's $$NOW can trail the clock, so the validator bounds createdAt only from below.
+    await expect(insert(dated(hour))).resolves.toMatchObject({ acknowledged: true });
   });
 
   it.each([
@@ -177,6 +183,21 @@ describe("a new hr membership", () => {
       .findOne({ action: "membership.create", "target.id": userId });
     expect(created!.requestId).toBe(event.requestId);
   });
+
+  it(
+    "is issued after the database has been idle, when a transaction's $$NOW trails the clock",
+    {
+      timeout: 60_000,
+    },
+    async () => {
+      const idle = await world("idle");
+      opened.push(idle.db);
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      const { userId, code } = await idle.member("hr");
+      expect(code).toMatch(/^[0-9a-f]{32}$/);
+      expect(await grantsOf(userId, idle.root)).toHaveLength(1);
+    },
+  );
 
   it.each(["manager", "employee"] as const)("as %s comes with none", async (role) => {
     const { userId, code } = await main.member(role);

@@ -7,7 +7,10 @@ import type { Migration } from "./types";
 /** How long an enrolment grant's code can be used, in milliseconds. */
 export const enrolmentGrantWindowMs = 4 * 60 * 60 * 1000;
 
-/** How far an inserted grant's createdAt may be from the database clock, in milliseconds. */
+/**
+ * How far an inserted grant's createdAt may trail the database clock, and how far a read may let
+ * it run ahead of its own clock, in milliseconds.
+ */
 export const grantClockToleranceMs = 5_000;
 
 /** The reasons the provisioner issues a grant for. None of them comes from the application. */
@@ -35,13 +38,17 @@ export const enrolmentGrantSchema: Document = {
 };
 
 /**
- * Checked at each insert: createdAt is the database's own time, within a few seconds, so no writer
- * can date a grant into the future (to stay "newest") or back past a reset; and the window is
- * exactly four hours from it.
+ * Checked at each insert: createdAt is no earlier than a few seconds before the database's own
+ * time, so no writer can date a grant back past a reset; and the window is exactly four hours from
+ * createdAt. Inside a transaction $$NOW is the transaction's read time, which on an idle database
+ * trails the clock by up to the replica set's no-op write interval (about ten seconds), so it can
+ * bound createdAt only from below: an upper bound would refuse honest grants. A grant dated ahead
+ * of the clock is therefore refused on the read side, which ignores any grant whose createdAt is
+ * later than its own now plus the tolerance.
  */
 export const enrolmentGrantInsertExpr: Document = {
   $and: [
-    { $lte: [{ $abs: { $subtract: ["$$NOW", "$createdAt"] } }, grantClockToleranceMs] },
+    { $gte: ["$createdAt", { $subtract: ["$$NOW", grantClockToleranceMs] }] },
     { $eq: [{ $subtract: ["$allowedUntil", "$createdAt"] }, enrolmentGrantWindowMs] },
   ],
 };
