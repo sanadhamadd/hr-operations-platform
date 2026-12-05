@@ -315,6 +315,12 @@ the application and runs the integration tests against `next start`.
   server instance and only words the message. Run `tests/integration/two-factor-probe.test.ts`
   against the hosted project too: it pins the step at which Auth stops a session raised by a
   since-removed authenticator.
+- The HR people actions refuse a post whose Origin is missing or another site's, and
+  `serverActions.allowedOrigins` in `next.config.ts` is left unset (a test keeps it so). Do not
+  widen it for a hosted deployment; serve the application from one origin instead. The web process
+  then holds the people-admin MongoDB connection string and the Supabase secret key: in hosting,
+  keep them in the platform's secret store, never in a build variable. `docs/runbook.md` says how
+  to finish an invitation or a disable that stopped part way.
 
 ## Telemetry
 
