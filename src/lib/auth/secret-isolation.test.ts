@@ -95,6 +95,65 @@ describe("privileged credential isolation", () => {
     ]);
   });
 
+  it("lets only the people service read the people admin connection string", () => {
+    // run-setup.ts writes it into .env.local for the server; nothing else names it.
+    const readers = allFiles.filter((path) =>
+      readFileSync(path, "utf8").includes("MONGODB_PEOPLE_ADMIN_URL"),
+    );
+    expect(readers.sort()).toEqual(
+      [
+        join("src", "lib", "data", "internal", "privileged", "people-service.ts"),
+        join("src", "lib", "data", "internal", "run-setup.ts"),
+      ].sort(),
+    );
+  });
+
+  const peopleServiceModule = "src/lib/data/internal/privileged/people-service";
+  const peopleChangesModule = "src/lib/data/access/people-changes";
+  /** Files outside the data layer's internals that load `module`. */
+  const loadersOf = (module: string, files: Record<string, string>) =>
+    Object.entries(files)
+      .filter(([path, source]) => loads(path, source, module))
+      .map(([path]) => toPosix(path))
+      .filter((path) => !path.startsWith("src/lib/data/internal/"))
+      .sort();
+  const sources = () =>
+    Object.fromEntries(allFiles.map((path) => [path, readFileSync(path, "utf8")]));
+
+  it("lets only three access modules load the people service", () => {
+    expect(loadersOf(peopleServiceModule, sources())).toEqual([
+      "src/lib/data/access/acting-user.ts",
+      "src/lib/data/access/password-expiry.ts",
+      "src/lib/data/access/people-changes.ts",
+    ]);
+  });
+
+  it("lets only the HR people actions load the people changes", () => {
+    expect(loadersOf(peopleChangesModule, sources())).toEqual(["src/app/admin/people/actions.ts"]);
+  });
+
+  it("catches a page loading the people changes or the people service (fixture)", () => {
+    const fixture = {
+      "src/app/admin/people/page.tsx":
+        'import { terminate } from "@/lib/data/access/people-changes";',
+      "src/lib/data/access/reports.ts":
+        'import { peopleService } from "../internal/privileged/people-service";',
+    };
+    expect(loadersOf(peopleChangesModule, fixture)).toEqual(["src/app/admin/people/page.tsx"]);
+    expect(loadersOf(peopleServiceModule, fixture)).toEqual(["src/lib/data/access/reports.ts"]);
+  });
+
+  it("keeps both write credentials' names out of the actions and their results", () => {
+    for (const path of [
+      "src/app/admin/people/actions.ts",
+      "src/app/admin/people/action-results.ts",
+    ]) {
+      const source = readFileSync(path, "utf8");
+      expect(source, path).not.toContain("MONGODB_PEOPLE_ADMIN_URL");
+      expect(source, path).not.toContain("SUPABASE_SECRET_KEY");
+    }
+  });
+
   it("exposes no Supabase settings to browser code through NEXT_PUBLIC variables", () => {
     for (const path of applicationFiles) {
       expect(readFileSync(path, "utf8")).not.toContain("NEXT_PUBLIC_");

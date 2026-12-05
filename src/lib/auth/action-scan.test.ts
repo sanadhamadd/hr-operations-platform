@@ -17,7 +17,11 @@ import { describe, expect, it } from "vitest";
  * - every action a "use server" file exports (declarations, `export { x }`, aliases and default
  *   exports alike) is classified: one whose name starts with a fresh-action prefix, in any case and
  *   with or without an Action suffix, must call requireHrAction with freshWithin set; any other
- *   must be listed in plainActionNames. An unclassified action fails.
+ *   must be listed in plainActionNames. An unclassified action fails;
+ * - an action that calls a sensitive change (people-changes.ts's freshChanges) must ask for a code
+ *   no older than that change allows, whatever its name: the change checks it again at run time;
+ * - an action under src/app checks the post's origin in its first statement and awaits
+ *   requireHrAction in its second, before it reads anything else.
  * The import boundary (src/lib/data/import-boundary.test.ts) still decides which data modules a
  * file may import at all.
  */
@@ -60,7 +64,12 @@ export const freshActionPrefixes = [
  * Exported server actions that change nothing about anyone's factors, role or permissions, so
  * need no recent code. A new action is added here or matches a prefix above; otherwise it fails.
  */
-export const plainActionNames: readonly string[] = [];
+export const plainActionNames: readonly string[] = [
+  "createPersonAction",
+  "updateDetailsAction",
+  "updateOrganisationAction",
+  "setLeaveAction",
+];
 
 const dataAccess = /^(?:@\/lib\/data\/access|(?:\.\.\/)+(?:lib\/)?data\/access)(?:\/|$)/;
 const passwordExpiryModule = /data\/access\/password-expiry$/;
@@ -228,11 +237,86 @@ function moduleReferences(sf: ts.SourceFile) {
   return { statics, reExports, dynamics };
 }
 
+/** The windows of the sensitive changes, read from people-changes.ts's freshChanges table. */
+export function freshWindowsIn(source: string): Map<string, number> {
+  const windows = new Map<string, number>();
+  const sf = parse("src/lib/data/access/people-changes.ts", source);
+  for (const node of descendants(sf)) {
+    if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name)) continue;
+    if (node.name.text !== "freshChanges") continue;
+    const table = descendants(node).find(ts.isObjectLiteralExpression);
+    for (const property of table?.properties ?? []) {
+      if (
+        ts.isPropertyAssignment(property) &&
+        ts.isIdentifier(property.name) &&
+        ts.isNumericLiteral(property.initializer)
+      ) {
+        windows.set(property.name.text, Number(property.initializer.text));
+      }
+    }
+  }
+  return windows;
+}
+
+const freshWindows = freshWindowsIn(
+  readFileSync(join(root, "src/lib/data/access/people-changes.ts"), "utf8"),
+);
+
+/** The freshWithin an action asks requireHrAction for, in seconds, when the scan can tell. */
+function askedWindow(node: ts.Node, windows: Map<string, number>): number | null {
+  for (const child of descendants(node)) {
+    if (!ts.isCallExpression(child) || !ts.isIdentifier(child.expression)) continue;
+    if (child.expression.text !== "requireHrAction") continue;
+    const [options] = child.arguments;
+    if (!options || !ts.isObjectLiteralExpression(options)) continue;
+    for (const property of options.properties) {
+      if (!ts.isPropertyAssignment(property) || !ts.isIdentifier(property.name)) continue;
+      if (property.name.text !== "freshWithin") continue;
+      const value = property.initializer;
+      if (ts.isNumericLiteral(value)) return Number(value.text);
+      if (ts.isIdentifier(value) && value.text === "sensitiveChangeFreshSeconds") return 300;
+      if (
+        ts.isPropertyAccessExpression(value) &&
+        ts.isIdentifier(value.expression) &&
+        value.expression.text === "freshChanges"
+      ) {
+        return windows.get(value.name.text) ?? null;
+      }
+    }
+  }
+  return null;
+}
+
+/** The statements of a function's body, when `node` is a function with a block body. */
+function bodyStatements(node: ts.Node | undefined): readonly ts.Statement[] | null {
+  if (!node) return null;
+  if (
+    (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) &&
+    node.body &&
+    ts.isBlock(node.body)
+  ) {
+    return node.body.statements;
+  }
+  return null;
+}
+
+/** Whether `statement` awaits a call of `name` anywhere in it. */
+const awaitsCall = (statement: ts.Statement | undefined, name: string) =>
+  statement !== undefined &&
+  descendants(statement).some(
+    (child) =>
+      ts.isAwaitExpression(child) &&
+      ts.isCallExpression(child.expression) &&
+      ts.isIdentifier(child.expression.expression) &&
+      child.expression.expression.text === name,
+  );
+
 /** What is wrong with one file, if anything. */
 export function actionViolations(
   file: string,
   source: string,
   plain: readonly string[] = plainActionNames,
+  windows: Map<string, number> = freshWindows,
 ): string[] {
   const sf = parse(file, source);
   const action = isServerActionFile(sf);
@@ -280,6 +364,31 @@ export function actionViolations(
       } else if (kind === "fresh" && !(body && asksForFreshCode(body))) {
         found.push(`${file}: ${name} does not ask requireHrAction for a fresh code`);
       }
+      const sensitive = body ? [...calledNames(body)].filter((call) => windows.has(call)) : [];
+      if (sensitive.length > 0 && body) {
+        const needed = Math.min(...sensitive.map((call) => windows.get(call)!));
+        const asked = askedWindow(body, windows);
+        if (asked === null || asked > needed) {
+          found.push(
+            `${file}: ${name} asks for no code as recent as ${sensitive.join(", ")} needs`,
+          );
+        }
+      }
+      if (file.startsWith("src/app/")) {
+        const statements = bodyStatements(body);
+        const [first, second] = statements ?? [];
+        if (
+          !statements ||
+          !first ||
+          !ts.isIfStatement(first) ||
+          !awaitsCall(first, "sameOriginAction") ||
+          !second ||
+          !ts.isVariableStatement(second) ||
+          !awaitsCall(second, "requireHrAction")
+        ) {
+          found.push(`${file}: ${name} does not check the origin, then the session, first`);
+        }
+      }
     }
   }
   return found;
@@ -312,7 +421,8 @@ describe("the action scan (fixtures)", () => {
   const actions = (body: string) =>
     `"use server";\n\nimport { requireHrAction, sensitiveChangeFreshSeconds } from "@/lib/auth/session";\n\n${body}`;
   const fresh = "await requireHrAction({ freshWithin: sensitiveChangeFreshSeconds });";
-  const file = "src/app/admin/people/actions.ts";
+  // Outside src/app, so these fixtures check naming alone; the statement order has its own below.
+  const file = "src/lib/people/actions.ts";
 
   it.each([
     [
@@ -361,7 +471,7 @@ describe("the action scan (fixtures)", () => {
     expect(actionViolations(path, source)).toEqual(expected);
   });
 
-  // The names T8b's actions use, in each export form the compiler allows.
+  // The names the HR people actions use, in each export form the compiler allows.
   it.each([
     "terminateAction",
     "setRoleAction",
@@ -432,6 +542,95 @@ describe("the action scan (fixtures)", () => {
     expect(actionViolations(file, source)).toEqual([
       `${file}: terminateAction does not ask requireHrAction for a fresh code`,
     ]);
+  });
+
+  const appFile = "src/app/admin/people/actions.ts";
+  const ordered = (name: string, gate: string, call: string) =>
+    actions(
+      `export async function ${name}(_p: unknown, form: FormData) {\n` +
+        "  if (!(await sameOriginAction())) return refused;\n" +
+        `  const gate = await requireHrAction(${gate});\n` +
+        `  return ${call};\n}\n`,
+    );
+  const windows = new Map([
+    ["terminate", 300],
+    ["transferRoot", 60],
+  ]);
+
+  it("reads the windows of the sensitive changes from their module", () => {
+    const table = freshWindowsIn(
+      readFileSync(join(root, "src/lib/data/access/people-changes.ts"), "utf8"),
+    );
+    expect(Object.fromEntries(table)).toEqual({
+      changeManager: 300,
+      terminate: 300,
+      returnPerson: 300,
+      transferRoot: 60,
+      setRole: 300,
+      invite: 300,
+      disable: 300,
+      enable: 60,
+    });
+  });
+
+  it("accepts an action that checks the origin, then the session, then changes", () => {
+    const source = ordered(
+      "terminateAction",
+      "{ freshWithin: freshChanges.terminate }",
+      "terminate(gate.proof, gate.capabilities)",
+    );
+    expect(actionViolations(appFile, source, [], windows)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "the session before the origin",
+      actions(
+        "export async function setLeaveAction() {\n" +
+          "  const gate = await requireHrAction();\n" +
+          "  if (!(await sameOriginAction())) return refused;\n}\n",
+      ),
+    ],
+    [
+      "no origin check",
+      actions(
+        "export async function setLeaveAction() {\n  const gate = await requireHrAction();\n}\n",
+      ),
+    ],
+    [
+      "the form read before the session",
+      actions(
+        "export async function setLeaveAction(_p: unknown, form: FormData) {\n" +
+          "  if (!(await sameOriginAction())) return refused;\n" +
+          '  const id = form.get("id");\n' +
+          "  const gate = await requireHrAction();\n}\n",
+      ),
+    ],
+  ])("refuses an action with %s", (_case, source) => {
+    expect(actionViolations(appFile, source, ["setLeaveAction"], windows)).toEqual([
+      `${appFile}: setLeaveAction does not check the origin, then the session, first`,
+    ]);
+  });
+
+  it.each([
+    ["a plain name calling a sensitive change", "renameAction", "{}", "terminate(gate)"],
+    [
+      "a window longer than the change allows",
+      "transferRootAction",
+      "{ freshWithin: freshChanges.terminate }",
+      "transferRoot(gate.proof)",
+    ],
+    [
+      "a numeric window longer than the change allows",
+      "transferRootAction",
+      "{ freshWithin: 300 }",
+      "transferRoot(gate.proof)",
+    ],
+  ])("refuses %s", (_case, name, gate, call) => {
+    const found = actionViolations(appFile, ordered(name, gate, call), ["renameAction"], windows);
+    expect(found).toContain(
+      `${appFile}: ${name} asks for no code as recent as ${call.split("(")[0]} needs`,
+    );
   });
 
   it("covers every sensitive name the session documents", () => {

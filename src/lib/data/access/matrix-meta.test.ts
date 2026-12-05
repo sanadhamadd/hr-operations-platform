@@ -37,10 +37,26 @@ const constantModules = ["read-limits"];
 /**
  * Modules outside the read matrix, with exactly the functions they may export. password-expiry
  * reads nothing and takes no capabilities: it uses up a reset's password expiry for the account
- * the session verified, and tests/data/provisioner-reset.test.ts covers it.
+ * the session verified, and tests/data/provisioner-reset.test.ts covers it. people-changes makes
+ * HR's changes, each through the people service, and tests/data/access/people-changes.test.ts
+ * checks each one for every viewer kind.
  */
 const writeModules: Record<string, readonly string[]> = {
   "password-expiry": ["consumePasswordExpiry"],
+  "people-changes": [
+    "createPerson",
+    "updateDetails",
+    "updateOrganisation",
+    "setLeave",
+    "changeManager",
+    "terminate",
+    "returnPerson",
+    "transferRoot",
+    "setRole",
+    "invite",
+    "disable",
+    "enable",
+  ],
 };
 const moduleNames = readdirSync(accessDirectory)
   .filter((file) => /\.ts$/.test(file) && !/\.test\.ts$/.test(file))

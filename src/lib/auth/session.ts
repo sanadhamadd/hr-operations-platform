@@ -278,6 +278,75 @@ export async function authorizeApiRequest(
 /** How recent a code must be for a change to someone's factors, role or permissions. */
 export const sensitiveChangeFreshSeconds = 300;
 
+declare const freshProofBrand: unique symbol;
+
+/**
+ * Proof that the acting member entered a code at `at` (seconds since the epoch). Only
+ * requireHrAction makes one, when freshWithin was asked for and met, and every sensitive change in
+ * the data layer requires it and checks it again with its own window, so a change is never made
+ * fresh-free because its caller forgot to ask for a code.
+ */
+export type FreshProof = {
+  readonly authUserId: string;
+  readonly at: number;
+  readonly [freshProofBrand]: true;
+};
+
+// One registry per process, as for capabilities: Next.js may bundle this module more than once,
+// and a proof made by one copy must pass the other's check. The property is locked and the WeakSet
+// methods are captured at load, so a look-alike registry or a patched prototype is never used.
+const proofHas = WeakSet.prototype.has;
+const proofAdd = WeakSet.prototype.add;
+const proofRegistryKey = Symbol.for("hr-operations-platform.fresh-proofs");
+
+function openProofRegistry(): WeakSet<object> {
+  const existing = Object.getOwnPropertyDescriptor(globalThis, proofRegistryKey);
+  if (existing) {
+    if (existing.writable || existing.configurable || "get" in existing) {
+      throw new Error("The fresh-proof registry is not locked; refusing to start.");
+    }
+    try {
+      proofHas.call(existing.value, {});
+    } catch {
+      throw new Error("The fresh-proof registry is not a WeakSet; refusing to start.");
+    }
+    return existing.value as WeakSet<object>;
+  }
+  const created = new WeakSet<object>();
+  Object.defineProperty(globalThis, proofRegistryKey, { value: created });
+  return created;
+}
+
+const freshProofs = openProofRegistry();
+
+function mintFreshProof(authUserId: string, at: number): FreshProof {
+  const proof = Object.freeze({ authUserId, at }) as FreshProof;
+  proofAdd.call(freshProofs, proof);
+  return proof;
+}
+
+/**
+ * Throws TypeError unless `proof` came from requireHrAction for the same account as `caps` and
+ * its code is at most `maxAgeSeconds` old. A sensitive change calls this before anything else.
+ */
+export function assertFreshProof(
+  proof: FreshProof,
+  caps: Capabilities,
+  maxAgeSeconds: number,
+  now: number = Date.now() / 1000,
+): void {
+  if (typeof proof !== "object" || proof === null || !proofHas.call(freshProofs, proof)) {
+    throw new TypeError("A fresh proof from requireHrAction is required.");
+  }
+  assertCapabilities(caps);
+  if (proof.authUserId !== caps.authUserId) {
+    throw new TypeError("The fresh proof belongs to another account.");
+  }
+  if (!(now - proof.at <= maxAgeSeconds)) {
+    throw new TypeError("The fresh proof is older than this change allows.");
+  }
+}
+
 /**
  * The helper every HR action (a server action or a route that changes data) starts with. It
  * returns the viewer and the capabilities the data layer needs, or the JSON response to send:
@@ -288,19 +357,26 @@ export const sensitiveChangeFreshSeconds = 300;
  *
  * With freshWithin, the session's newest code must also be at most that many seconds old;
  * otherwise 403 { error: "reauthenticate", to } names the challenge that returns to `returnTo`.
- * Pass freshWithin: sensitiveChangeFreshSeconds for every change to someone's factors, role or
- * permissions: terminate, return, changeManager, setRole, invite, disable, enable, transferRoot,
- * grant and revoke. A scan (action-scan.test.ts) checks every exported server action: one whose
- * name starts with one of those, with or without an Action suffix and in any case, must call this
- * with freshWithin; any other must be listed there as a plain action.
+ * Pass freshWithin for every change to someone's factors, role or permissions: terminate,
+ * return, changeManager, setRole, invite, disable, enable, transferRoot, grant and revoke. When it
+ * is met, the result carries a FreshProof, which the data layer's sensitive changes require and
+ * check against their own windows. A scan (action-scan.test.ts) checks every exported server
+ * action: one whose name starts with one of those, with or without an Action suffix and in any
+ * case, or that calls a sensitive change, must call this with freshWithin; any other must be
+ * listed there as a plain action.
  */
 export async function requireHrAction({
   freshWithin,
   returnTo = homePathFor("hr"),
   now = Date.now() / 1000,
 }: { freshWithin?: number; returnTo?: string; now?: number } = {}): Promise<
-  | { viewer: AuthorizedViewer; capabilities: Capabilities; response?: never }
-  | { viewer?: never; capabilities?: never; response: NextResponse }
+  | {
+      viewer: AuthorizedViewer;
+      capabilities: Capabilities;
+      proof?: FreshProof;
+      response?: never;
+    }
+  | { viewer?: never; capabilities?: never; proof?: never; response: NextResponse }
 > {
   const viewer = await getViewer();
   const decision = decideAccess(viewer, "hr");
@@ -308,7 +384,11 @@ export async function requireHrAction({
     case "allow": {
       const authorized = viewer as AuthorizedViewer;
       assertCapabilities(authorized.capabilities);
-      if (freshWithin !== undefined && !freshProof(authorized.assurance, freshWithin, now)) {
+      if (freshWithin === undefined) {
+        return { viewer: authorized, capabilities: authorized.capabilities };
+      }
+      const at = authorized.assurance?.freshTotpAt;
+      if (!freshProof(authorized.assurance, freshWithin, now) || typeof at !== "number") {
         return {
           response: NextResponse.json(
             { error: "reauthenticate", to: freshChallengePath(returnTo) },
@@ -316,7 +396,11 @@ export async function requireHrAction({
           ),
         };
       }
-      return { viewer: authorized, capabilities: authorized.capabilities };
+      return {
+        viewer: authorized,
+        capabilities: authorized.capabilities,
+        proof: mintFreshProof(authorized.capabilities.authUserId, at),
+      };
     }
     case "unauthenticated":
       return refusalResponse(decision, 401);
