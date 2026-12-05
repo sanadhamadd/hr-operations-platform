@@ -29,9 +29,11 @@ import {
 import {
   collectionRules,
   inProvisionerTransaction,
+  maxFindManyLimit,
   TransactionTimeLimit,
   type ProvisionerTx,
 } from "../privileged/transaction";
+import { issueEnrolmentGrant } from "../enrolment-grants";
 
 /*
  * The command-line provisioner: the only writer of permissions, and the only module that reads
@@ -71,11 +73,14 @@ export type MembershipInput = {
 export type Provisioner = {
   /** Creates a person if none has this employee number. An existing one is left unchanged. */
   ensurePerson(input: PersonInput): Promise<{ personId: string; created: boolean }>;
-  /** Creates or changes an account's membership, linking the person to the account. */
+  /**
+   * Creates or changes an account's membership, linking the person to the account. A new hr
+   * membership comes with a provision grant, whose code is returned once as enrolmentCode.
+   */
   setMembership(
     userId: string,
     input: MembershipInput,
-  ): Promise<{ version: number; created: boolean; changed: boolean }>;
+  ): Promise<{ version: number; created: boolean; changed: boolean; enrolmentCode?: string }>;
   /** Grants people.manage to an active hr member whose person is current. */
   grant(userId: string): Promise<{ changed: boolean }>;
   /** Revokes people.manage, unless the account is the last one that can manage people. */
@@ -99,16 +104,21 @@ export type Provisioner = {
   /**
    * Re-checks an authenticator reset and records one step of it, in one transaction: the target
    * and the operator must be different accounts, both active hr members whose people are current.
+   * The operator may be null only when the target is the sole such member; the reset is then
+   * recorded as a bootstrap with operator "none". A disabled member, including one whose enable is
+   * still in progress, is refused here, so a reset never races an enable.
    * "requested" is written before anything is removed and lists the factors found; in the same
    * transaction the account's trust registry entry is emptied and resetAt set, so from then on no
    * factor counts and no earlier token is accepted, even if the reset stops part way. With
-   * expirePassword the entry also records passwordExpiresAt. "completed" records the outcome. Both share the reset's request id, and every run writes its own events.
+   * expirePassword the entry also records passwordExpiresAt. "completed" records the outcome and
+   * issues a reset grant, whose code is returned once. Both share the reset's request id, and
+   * every run writes its own events.
    * The operator is named on the command line, so events record it as declared: attribution,
    * not proof.
    */
   authenticatorReset(
     targetUserId: string,
-    operatorUserId: string,
+    operatorUserId: string | null,
     step:
       | {
           stage: "requested";
@@ -118,7 +128,19 @@ export type Provisioner = {
           expirePassword?: boolean;
         }
       | { stage: "completed"; requestId: string; factorsRemoved: number },
-  ): Promise<void>;
+  ): Promise<{ enrolmentCode?: string }>;
+  /**
+   * Issues a bootstrap grant to an active hr member who has no trusted authenticator, and returns
+   * its code once. `verifiedFactorIds` are the member's verified factors as Auth lists them: one
+   * of them in the registry is a trusted authenticator, and the grant is refused. A registry id
+   * with no verified factor behind it counts for nothing. The operator may be null only when no
+   * other active hr member exists; the grant is then issued by "none".
+   */
+  enrolmentGrant(
+    targetUserId: string,
+    operatorUserId: string | null,
+    verifiedFactorIds: readonly string[],
+  ): Promise<{ enrolmentCode: string }>;
   /**
    * Sets the authenticators the app trusts for an hr account, in one audited transaction: the
    * trusted ids become exactly these, and the version moves on every write. resetAt is kept when
@@ -247,6 +269,47 @@ function cliEvent(
 async function personIsCurrent(tx: ProvisionerTx, personId: unknown): Promise<boolean> {
   const person = await tx.people.findOne({ _id: personId, ...currentPeople });
   return person !== null;
+}
+
+/** Refuses unless the account is an active hr member whose person is current. */
+async function assertActiveHr(tx: ProvisionerTx, userId: string, who: string): Promise<void> {
+  const membership = await tx.memberships.findOne({ _id: userId });
+  const current =
+    membership?.role === "hr" &&
+    membership.status === "active" &&
+    (await personIsCurrent(tx, membership.personId));
+  if (!current) fail("not_authorized", `The ${who} must be an active HR member.`);
+}
+
+/**
+ * Checks who acts for an operator-optional command: a named operator must be another active hr
+ * member; with none named, the target must be the only active hr member with a current person,
+ * so the command is the organisation's bootstrap. Returns the id recorded as the issuer.
+ */
+async function checkOperator(
+  tx: ProvisionerTx,
+  target: string,
+  operator: string | null,
+): Promise<string> {
+  if (operator !== null) {
+    await assertActiveHr(tx, operator, "operator");
+    return operator;
+  }
+  const others = await tx.memberships.findMany(
+    { _id: { $ne: target }, role: "hr", status: "active" },
+    { limit: maxFindManyLimit, projection: { personId: 1 } },
+  );
+  const current =
+    others.length === 0
+      ? 0
+      : await tx.people.countDocuments({
+          _id: { $in: others.map((other) => other.personId) },
+          ...currentPeople,
+        });
+  if (current > 0) {
+    fail("not_authorized", "Another HR member exists; name them with --operator.");
+  }
+  return "none";
 }
 
 /**
@@ -444,7 +507,11 @@ function buildProvisioner(
         version: 1,
       }),
     );
-    return { version: 1, created: true, changed: true };
+    // A new HR member enrols with this code. Only a provision grant lets an account with no
+    // registry entry change its first password at aal1.
+    if (state.role !== "hr") return { version: 1, created: true, changed: true };
+    const { code } = await issueEnrolmentGrant(tx, userId, "provision", "none", requestId);
+    return { version: 1, created: true, changed: true, enrolmentCode: code };
   }
 
   return {
@@ -654,7 +721,7 @@ function buildProvisioner(
 
     async authenticatorReset(targetInput, operatorInput, step) {
       const target = accountId(targetInput);
-      const operator = accountId(operatorInput);
+      const operator = operatorInput === null ? null : accountId(operatorInput);
       if (target === operator) {
         fail("self_change", "An HR member cannot reset their own authenticator.");
       }
@@ -675,18 +742,9 @@ function buildProvisioner(
         fail("invalid_input", "expirePassword must be true or false.");
       }
       const expirePassword = step.stage === "requested" && step.expirePassword === true;
-      await transact("migrated", async (tx) => {
-        for (const [userId, who] of [
-          [target, "target"],
-          [operator, "operator"],
-        ] as const) {
-          const membership = await tx.memberships.findOne({ _id: userId });
-          const current =
-            membership?.role === "hr" &&
-            membership.status === "active" &&
-            (await personIsCurrent(tx, membership.personId));
-          if (!current) fail("not_authorized", `The ${who} must be an active HR member.`);
-        }
+      return transact("migrated", async (tx) => {
+        await assertActiveHr(tx, target, "target");
+        const issuedBy = await checkOperator(tx, target, operator);
         // The request empties the registry entry before the command ends any session or removes
         // any factor (see the type's comment); its event records the entry's change.
         const now = new Date();
@@ -711,13 +769,45 @@ function buildProvisioner(
             null,
             // Declared on the command line: anyone running it can name any HR member.
             {
-              operator,
-              operatorDeclared: true,
+              operator: issuedBy,
+              operatorDeclared: operator !== null,
+              ...(operator === null ? { bootstrap: true } : {}),
               ...details,
               ...(factorTrust ? { expirePassword, factorTrust } : {}),
             },
           ),
         );
+        if (step.stage === "requested") return {};
+        // Issued once the factors are gone and the ban is restored, so the code is the member's
+        // only way back to an authenticator.
+        const { code } = await issueEnrolmentGrant(tx, target, "reset", issuedBy, requestId);
+        return { enrolmentCode: code };
+      });
+    },
+
+    async enrolmentGrant(targetInput, operatorInput, verifiedInput) {
+      const target = accountId(targetInput);
+      const operator = operatorInput === null ? null : accountId(operatorInput);
+      if (target === operator) {
+        fail("self_change", "An HR member cannot issue their own enrolment code.");
+      }
+      const verified =
+        Array.isArray(verifiedInput) && verifiedInput.every((id) => typeof id === "string")
+          ? new Set(verifiedInput)
+          : fail("invalid_input", "verifiedFactorIds must be a list of ids.");
+      const requestId = randomUUID();
+      return transact("migrated", async (tx) => {
+        await assertActiveHr(tx, target, "target");
+        const issuedBy = await checkOperator(tx, target, operator);
+        const entry = await tx.factorTrust.findOne({ _id: target });
+        const trusted = Array.isArray(entry?.trustedFactorIds)
+          ? (entry.trustedFactorIds as unknown[]).some((id) => verified.has(String(id)))
+          : false;
+        if (trusted) {
+          fail("conflict", "This member has a trusted authenticator; reset it instead.");
+        }
+        const { code } = await issueEnrolmentGrant(tx, target, "bootstrap", issuedBy, requestId);
+        return { enrolmentCode: code };
       });
     },
 
