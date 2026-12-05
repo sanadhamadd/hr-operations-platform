@@ -13,9 +13,18 @@ const enforcement = { validationLevel: "strict", validationAction: "error" } as 
  * already exists, the new validator is applied first, so no further invalid writes can land, and
  * the existing documents are then checked. If any violate it, the previous validator is restored
  * and the migration fails, naming up to five of the documents.
+ *
+ * `insertExpr` adds an $expr condition for collections that are only ever inserted into, such as
+ * one that compares a field with the server clock ($$NOW). It holds at the moment of the insert, so
+ * it is left out when existing documents are checked: an old document is not invalid for being old.
  */
-export async function ensureCollection(db: Db, name: string, schema: Document): Promise<void> {
-  const validator = { $jsonSchema: schema };
+export async function ensureCollection(
+  db: Db,
+  name: string,
+  schema: Document,
+  { insertExpr }: { insertExpr?: Document } = {},
+): Promise<void> {
+  const validator = { $jsonSchema: schema, ...(insertExpr ? { $expr: insertExpr } : {}) };
 
   const [existing] = await db.listCollections({ name }).toArray();
   if (!existing) {
@@ -31,7 +40,7 @@ export async function ensureCollection(db: Db, name: string, schema: Document): 
   const previous = await collectionOptions(db, name);
   await db.command({ collMod: name, validator, ...enforcement });
 
-  const violating = { $nor: [validator] };
+  const violating = { $nor: [{ $jsonSchema: schema }] };
   const sample = await db
     .collection(name)
     .find(violating, { projection: { _id: 1 }, limit: 5 })

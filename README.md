@@ -215,12 +215,20 @@ npm run auth:provision -- invite <email> <employee|hr>  # sends an invitation em
 npm run auth:provision -- create <email> <employee|hr>  # creates an account with a generated password
 npm run auth:provision -- grant <email> <employee|hr>   # sets the role and re-enables the account
 npm run auth:provision -- disable <email>                     # disables the membership and blocks sign-in
-npm run auth:provision -- reset-authenticator <email> --operator <email> [--expire-password]
+npm run auth:provision -- reset-authenticator <email> [--operator <email>] [--expire-password]
+npm run auth:provision -- enrolment-grant <email> [--operator <email>]
 ```
 
-`reset-authenticator` removes an HR member's authenticators and ends their sessions. Until they
-set one up again the application's password form refuses them, unless `--expire-password` was
-given: then, within 24 hours, the form lets them choose a new one once from a password reset link.
+`reset-authenticator` removes an HR member's authenticators and ends their sessions, keeping the
+account banned while it does. Until they set one up again the application's password form refuses
+them, unless `--expire-password` was given: then, within 24 hours, the form lets them choose a new
+one once from a password reset link.
+
+Creating or inviting an HR member, a reset, and `enrolment-grant` each print a one-time enrolment
+code, valid for four hours and shown only then: only its hash is stored. A newer code replaces the
+older one. `enrolment-grant` is for an HR member with no trusted authenticator, such as one
+promoted to hr. `--operator` names the HR member who asked; it may be left out only when the
+member is the sole active HR member, and the change is then recorded as a bootstrap.
 On the application's password form, an HR member, or anyone with an authenticator, enters a code
 from the last five minutes before changing a password.
 
@@ -304,6 +312,10 @@ the application and runs the integration tests against `next start`.
 - The only application data is account memberships. The HR data model has not been built; the
   broader authorization approach has been tested only on a temporary synthetic schema.
 - Accounts are managed with a command-line tool, not through the interface.
+- Enrolment codes are issued but not yet accepted: the page that takes one comes next. Only an HR
+  account the command line created as hr, which holds its first code, may set a first password
+  before enrolling. An HR account created before codes existed, with no authenticator, now has to
+  enrol first.
 - No AI model, retrieval system or external automation is integrated.
 - The application runs only locally. There is no hosted deployment.
 - Before HR members use a hosted project, review its Auth rate limits: sign-in, link verification

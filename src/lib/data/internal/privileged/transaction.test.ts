@@ -69,10 +69,11 @@ describe("the transaction context", () => {
     const { db, calls } = fakeDatabase();
     const tx = provisionerContext(db, session);
     expect(Object.keys(tx).sort()).toEqual(
-      [...handles, "permissions", "factorTrust", "touchGuards"].sort(),
+      [...handles, "permissions", "factorTrust", "enrolmentGrants", "touchGuards"].sort(),
     );
     expect(Object.keys(tx.permissions).sort()).toEqual(methods);
     expect(Object.keys(tx.factorTrust).sort()).toEqual(methods);
+    expect(Object.keys(tx.enrolmentGrants).sort()).toEqual(methods);
     expect(Object.isFrozen(tx)).toBe(true);
     await tx.permissions.updateOne({}, { $set: {} }, { session: { id: "other" } } as never);
     expect(calls).toEqual([

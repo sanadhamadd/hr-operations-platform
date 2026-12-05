@@ -147,6 +147,12 @@ describe("the authenticator reset record (owner default 1, Engineer A's note 2)"
         action: "membership.authenticator_reset",
         after: { operator, operatorDeclared: true, factorsRemoved: 1 },
       },
+      // The outcome comes with the reset grant, in the same transaction.
+      {
+        action: "membership.enrolment_grant",
+        target: { type: "membership", id: target },
+        after: { reason: "reset", issuedBy: operator },
+      },
     ]);
   });
 

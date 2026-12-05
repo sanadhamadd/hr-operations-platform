@@ -48,6 +48,9 @@ describe("provisioning input checks", () => {
 
 const userId = "00000000-0000-4000-8000-000000000001";
 const operatorId = "00000000-0000-4000-8000-000000000002";
+const provisionCode = "0123456789abcdef0123456789abcdef";
+const resetCode = "fedcba9876543210fedcba9876543210";
+const bootstrapCode = "00112233445566778899aabbccddeeff";
 
 /**
  * Fake stores that record every write in order: Supabase calls, MongoDB membership changes and
@@ -102,7 +105,10 @@ function fakeStores(
         mfa: {
           listFactors: async () => {
             const listed = result("supabase list-factors", {
-              factors: state.factors.map((id) => ({ id })),
+              factors: state.factors.map((id) => ({
+                id,
+                status: id.startsWith("u") ? "unverified" : "verified",
+              })),
             });
             state.onList?.();
             return listed;
@@ -119,26 +125,35 @@ function fakeStores(
   const provisioner = {
     findMembership: async () => membership,
     findPerson: async () => ({ personId: "64b7f0c2a1b2c3d4e5f60718", authUserId: userId }),
-    setMembership: async (_id: string, change: object) => {
+    setMembership: async (_id: string, change: { role?: string }) => {
       step(`mongo ${JSON.stringify(change)}`);
-      return { version: 2, created: false, changed: true };
+      return change.role === "hr" && !membership
+        ? { version: 1, created: true, changed: true, enrolmentCode: provisionCode }
+        : { version: 2, created: false, changed: true };
     },
     authenticatorReset: async (
       _t: string,
-      _o: string,
+      operator: string | null,
       record: {
         stage: string;
         factorIds?: string[];
         factorsRemoved?: number;
         expirePassword?: boolean;
       },
-    ) =>
+    ) => {
       step(
         record.stage === "requested"
           ? `mongo reset-requested ${record.factorIds!.join(",")}` +
-              (record.expirePassword ? " expire-password" : "")
+              (record.expirePassword ? " expire-password" : "") +
+              (operator ? "" : " no-operator")
           : `mongo reset-completed ${record.factorsRemoved}`,
-      ),
+      );
+      return record.stage === "requested" ? {} : { enrolmentCode: resetCode };
+    },
+    enrolmentGrant: async (_t: string, operator: string | null, verified: string[]) => {
+      step(`mongo enrolment-grant ${operator ?? "none"} ${verified.join(",")}`);
+      return { enrolmentCode: bootstrapCode };
+    },
     movePermissions: async () => ({ moved: 1, dropped: [operatorId] }),
     grant: async () => {
       step("mongo grant");
@@ -265,12 +280,49 @@ describe("reset-authenticator", () => {
     expect(log).toEqual([
       "supabase list-factors",
       "mongo reset-requested f1,f2",
+      "supabase ban",
       "end-sessions",
       "supabase delete f1",
       "supabase delete f2",
       "supabase list-factors",
+      "supabase unban",
       "mongo reset-completed 2",
     ]);
+  });
+
+  it("prints the reset's enrolment code once, in its output", async () => {
+    const { stores } = fakeStores();
+    const output = await runCommand(stores, reset);
+    expect(output).toContain(resetCode);
+    expect(output.split(resetCode)).toHaveLength(2);
+    expect(output).toMatch(/valid for 4 hours and shown only now/);
+  });
+
+  it("keeps a member banned whose membership is disabled when the ban is restored", async () => {
+    const { stores, log } = fakeStores({ role: "hr", status: "disabled" });
+    await runCommand(stores, reset);
+    expect(log.filter((entry) => entry.startsWith("supabase ") && entry.endsWith("ban"))).toEqual([
+      "supabase ban",
+      "supabase ban",
+    ]);
+  });
+
+  it("restores the ban again on a rerun after a failure past the ban", async () => {
+    const first = fakeStores();
+    first.failing.add("supabase delete f2");
+    await expect(runCommand(first.stores, reset)).rejects.toThrow(/run the reset again/);
+    expect(first.log).toContain("supabase ban");
+    expect(first.log).not.toContain("supabase unban");
+    const rerun = fakeStores();
+    await runCommand(rerun.stores, reset);
+    expect(rerun.log.slice(-2)).toEqual(["supabase unban", "mongo reset-completed 2"]);
+  });
+
+  it("records nothing as completed when restoring the ban fails", async () => {
+    const { stores, log, failing } = fakeStores();
+    failing.add("supabase unban");
+    await expect(runCommand(stores, reset)).rejects.toThrow(/run the reset again/);
+    expect(log.at(-1)).toBe("supabase unban");
   });
 
   it("removes a factor enrolled during the reset, by listing again", async () => {
@@ -281,9 +333,10 @@ describe("reset-authenticator", () => {
       if (lists === 1) state.factors.push("f3");
     };
     await expect(runCommand(stores, reset)).resolves.toMatch(/Removed 3/);
-    expect(log.slice(-3)).toEqual([
+    expect(log.slice(-4)).toEqual([
       "supabase delete f3",
       "supabase list-factors",
+      "supabase unban",
       "mongo reset-completed 3",
     ]);
   });
@@ -334,19 +387,61 @@ describe("reset-authenticator", () => {
     const { stores, log, failing } = fakeStores();
     failing.add("supabase delete f2");
     await expect(runCommand(stores, [...reset, "--expire-password"])).rejects.toThrow();
-    expect(log.slice(0, 4)).toEqual([
+    expect(log.slice(0, 5)).toEqual([
       "supabase list-factors",
       "mongo reset-requested f1,f2 expire-password",
+      "supabase ban",
       "end-sessions",
       "supabase delete f1",
     ]);
   });
 
-  it("needs --operator", async () => {
+  it("leaves the operator to the provisioner when none is named, which allows it only for a sole HR member", async () => {
+    const { stores, log } = fakeStores();
+    await runCommand(stores, ["reset-authenticator", "target@example.com"]);
+    expect(log[1]).toBe("mongo reset-requested f1,f2 no-operator");
+  });
+});
+
+describe("enrolment-grant", () => {
+  it("passes Auth's verified factors only, and prints the code once", async () => {
+    const { stores, log, state } = fakeStores();
+    state.factors = ["f1", "u2"];
+    const output = await runCommand(stores, [
+      "enrolment-grant",
+      "target@example.com",
+      "--operator",
+      "operator@example.com",
+    ]);
+    expect(log).toEqual(["supabase list-factors", `mongo enrolment-grant ${operatorId} f1`]);
+    expect(output.split(bootstrapCode)).toHaveLength(2);
+    expect(output).toMatch(/any earlier code no longer works/);
+  });
+
+  it("runs without --operator, leaving the check to the provisioner", async () => {
+    const { stores, log } = fakeStores();
+    await runCommand(stores, ["enrolment-grant", "target@example.com"]);
+    expect(log.at(-1)).toBe("mongo enrolment-grant none f1,f2");
+  });
+
+  it("refuses an option it does not take", async () => {
     const { stores } = fakeStores();
-    await expect(runCommand(stores, ["reset-authenticator", "target@example.com"])).rejects.toThrow(
-      "--operator is required.",
+    await expect(
+      runCommand(stores, ["enrolment-grant", "target@example.com", "--expire-password"]),
+    ).rejects.toThrow(/Unknown option/);
+  });
+});
+
+describe("create with role hr", () => {
+  it("prints the member's first enrolment code, and other roles print none", async () => {
+    const hr = fakeStores(null);
+    await expect(runCommand(hr.stores, ["create", "target@example.com", "hr"])).resolves.toContain(
+      provisionCode,
     );
+    const employee = fakeStores(null);
+    await expect(
+      runCommand(employee.stores, ["create", "target@example.com", "employee"]),
+    ).resolves.not.toMatch(/enrolment code/);
   });
 });
 
