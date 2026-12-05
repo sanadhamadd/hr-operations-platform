@@ -12,15 +12,24 @@
  *   npm run auth:provision -- disable <email> [--reassign-to <number>]
  *   npm run auth:provision -- enable <email>
  *   npm run auth:provision -- move-permissions
- *   npm run auth:provision -- reset-authenticator <email> --operator <email> [--expire-password]
+ *   npm run auth:provision -- reset-authenticator <email> [--operator <email>] [--expire-password]
+ *   npm run auth:provision -- enrolment-grant <email> [--operator <email>]
  *
  * reset-authenticator first empties the member's trust registry entry and records the reset, so
- * no factor and no earlier token counts for HR access from then on; then it ends their sessions
- * (their refresh tokens go with them) and removes their MFA factors until none remain, so they
- * enrol again at the next sign-in. Until they do, they cannot change their password, unless
- * --expire-password was given: then, within 24 hours, they may choose one once from a password
- * reset link. --operator names the HR member who asked for the reset; anyone running the command
- * can name anyone, so the audit event records it as declared, for attribution only.
+ * no factor and no earlier token counts for HR access from then on; then it bans the account, ends
+ * their sessions (their refresh tokens go with them), removes their MFA factors until none remain,
+ * and lifts the ban again unless the membership is disabled by then. It prints a one-time
+ * enrolment code, valid for four hours, with which they enrol again. Until they do, they cannot
+ * change their password, unless --expire-password was given: then, within 24 hours, they may
+ * choose one once from a password reset link. --operator names the HR member who asked for the
+ * reset; anyone running the command can name anyone, so the audit event records it as declared,
+ * for attribution only. It may be left out only when the member is the sole active HR member, and
+ * the reset is then recorded as a bootstrap with operator "none".
+ *
+ * enrolment-grant prints a new enrolment code for an active HR member who has no trusted
+ * authenticator, replacing any earlier code; --operator is needed as for the reset. create and
+ * invite with role hr print the member's first code. A code is printed once and stored nowhere:
+ * the database keeps only its hash.
  *
  * The first HR member of a freshly seeded database: the seed has a root person and no accounts, so
  * attach the account to that person and grant it, `create <email> hr --person <root's number>`
@@ -34,7 +43,8 @@
  * - disable: MongoDB, then the Supabase ban, then every session ended;
  * - enable: MongoDB is checked first, then the Supabase ban is lifted, then MongoDB re-activated;
  * - reset-authenticator: MongoDB records the request and empties the trust registry entry,
- *   Supabase ends the sessions and removes the factors, MongoDB records the outcome.
+ *   Supabase bans the account, ends the sessions, removes the factors and restores the ban from
+ *   the membership's status at that moment, then MongoDB records the outcome and the new code.
  * - role: promoting a member to hr also empties their trust registry entry, so they enrol before
  *   any password change; only a freshly invited HR member sets a first password without one.
  * PostgreSQL's old membership rows are no longer written or read; they are stale until the next
@@ -196,7 +206,7 @@ export async function ensurePersonCommand({ provisioner }: Stores, input: Person
 export async function provisionAccount(
   { admin, provisioner }: Stores,
   input: { email: string; role: MembershipRole; person?: string; invite: boolean },
-): Promise<{ userId: string; password?: string }> {
+): Promise<{ userId: string; password?: string; enrolmentCode?: string }> {
   const email = assertSyntheticEmail(input.email);
   const person = input.person
     ? await provisioner.findPerson({ employeeNumber: input.person })
@@ -222,19 +232,24 @@ export async function provisionAccount(
       ({ userId, password } = await createAccount(admin, email));
     }
   }
+  let enrolmentCode: string | undefined;
   try {
-    await provisioner.setMembership(userId, {
+    ({ enrolmentCode } = await provisioner.setMembership(userId, {
       personId: person.personId,
       role: input.role,
       status: "active",
-    });
+    }));
   } catch (error) {
     if (named(error)) throw error;
     throw new Error("MongoDB did not confirm the membership. Run the command again.", {
       cause: error,
     });
   }
-  return { userId, ...(password ? { password } : {}) };
+  return {
+    userId,
+    ...(password ? { password } : {}),
+    ...(enrolmentCode ? { enrolmentCode } : {}),
+  };
 }
 
 /** Refusals the people rules name: MongoDB wrote nothing, so the command changed nothing. */
@@ -369,10 +384,20 @@ async function endSessions(admin: SupabaseClient, userId: string): Promise<void>
 /** How many times the reset lists and removes factors before it gives up. */
 const maxFactorRounds = 5;
 
-async function listFactorIds(admin: SupabaseClient, userId: string): Promise<string[]> {
+async function listFactors(admin: SupabaseClient, userId: string) {
   const { data, error } = await admin.auth.admin.mfa.listFactors({ userId });
   if (error) throw new Error(`Could not list the authenticators: ${error.message}`);
-  return data.factors.map((factor) => factor.id);
+  return data.factors;
+}
+
+async function listFactorIds(admin: SupabaseClient, userId: string): Promise<string[]> {
+  return (await listFactors(admin, userId)).map((factor) => factor.id);
+}
+
+async function setBan(admin: SupabaseClient, userId: string, duration: string): Promise<void> {
+  const { error } = await admin.auth.admin.updateUserById(userId, { ban_duration: duration });
+  if (error)
+    throw new Error(`Could not change the sign-in ban; run the reset again: ${error.message}`);
 }
 
 /**
@@ -381,21 +406,25 @@ async function listFactorIds(admin: SupabaseClient, userId: string): Promise<str
  *   listing the factors found, before anything is removed, so a reset that fails part way is
  *   still on record; that transaction also empties the trust registry entry and sets resetAt,
  *   plus a password expiry with expirePassword, so a reset that stops part way already counts;
+ * - the account is banned, so it cannot sign in again while its factors go;
  * - their sessions end, so nobody signed in can enrol a new factor during the reset;
  * - their factors are removed, then listed again and removed until none remain (Hunter T6a4 M2);
- * - a "completed" event with the number removed.
+ * - the ban is set from the membership's status at that moment: a disabled membership stays
+ *   banned as disable leaves it, any other is unbanned. Reading the status now, not a snapshot,
+ *   means a rerun after a failure restores the same way, and an enable that lands meanwhile only
+ *   unbans an account that has no factor and an empty registry entry;
+ * - a "completed" event with the number removed, and a reset grant whose code is returned once.
  * A rerun writes its own events. The operator is declared on the command line, for attribution
- * only. Afterwards the member enrols again at the next sign-in; controlling that first enrolment
- * belongs to T10.
+ * only; null is accepted only for the sole active HR member.
  */
 export async function resetAuthenticator(
   stores: Stores,
   targetEmail: string,
-  operatorEmail: string,
+  operatorEmail: string | undefined,
   { expirePassword = false }: { expirePassword?: boolean } = {},
-): Promise<{ factorsRemoved: number }> {
+): Promise<{ factorsRemoved: number; enrolmentCode?: string }> {
   const target = await requireAccount(stores.admin, targetEmail);
-  const operator = await requireAccount(stores.admin, operatorEmail);
+  const operator = operatorEmail ? await requireAccount(stores.admin, operatorEmail) : null;
   const requestId = randomUUID();
   let factorIds = await listFactorIds(stores.admin, target);
   // The registry entry is emptied in this same transaction, before anything below can fail.
@@ -406,6 +435,7 @@ export async function resetAuthenticator(
     expirePassword,
   });
 
+  await setBan(stores.admin, target, disabledBanDuration);
   await (stores.endSessions ?? ((id) => endSessions(stores.admin, id)))(target);
   let factorsRemoved = 0;
   for (let round = 0; factorIds.length > 0; round += 1) {
@@ -421,13 +451,37 @@ export async function resetAuthenticator(
     }
     factorIds = await listFactorIds(stores.admin, target);
   }
-  await stores.provisioner.authenticatorReset(target, operator, {
+  const status = (await stores.provisioner.findMembership(target))?.status;
+  await setBan(stores.admin, target, status === "disabled" ? disabledBanDuration : "none");
+  const { enrolmentCode } = await stores.provisioner.authenticatorReset(target, operator, {
     stage: "completed",
     requestId,
     factorsRemoved,
   });
-  return { factorsRemoved };
+  return { factorsRemoved, ...(enrolmentCode ? { enrolmentCode } : {}) };
 }
+
+/**
+ * Issues a bootstrap enrolment code to an active HR member with no trusted authenticator. Auth's
+ * verified factors are passed to the provisioner, which refuses when one of them is in the trust
+ * registry; a registry id whose factor is gone does not block the code.
+ */
+export async function issueBootstrapGrant(
+  stores: Stores,
+  targetEmail: string,
+  operatorEmail: string | undefined,
+): Promise<{ enrolmentCode: string }> {
+  const target = await requireAccount(stores.admin, targetEmail);
+  const operator = operatorEmail ? await requireAccount(stores.admin, operatorEmail) : null;
+  const verified = (await listFactors(stores.admin, target))
+    .filter((factor) => factor.status === "verified")
+    .map((factor) => factor.id);
+  return stores.provisioner.enrolmentGrant(target, operator, verified);
+}
+
+/** How a printed code reads; the command's output is its only copy. */
+const showCode = (code: string) =>
+  ` Their enrolment code, valid for 4 hours and shown only now: ${code}`;
 
 /** Reads positional arguments and --name value options. --root and --expire-password are flags. */
 export function parseArguments(args: string[]) {
@@ -451,7 +505,7 @@ export function parseArguments(args: string[]) {
 
 const usage =
   "Usage: ensure-person, invite, create, role, grant, revoke, disable, enable, " +
-  "move-permissions or reset-authenticator; see the comment at the top of provisioning.ts.";
+  "move-permissions, reset-authenticator or enrolment-grant; see the comment at the top of provisioning.ts.";
 
 /** The options each command accepts; any other is refused, so a typo is never dropped silently. */
 const commandOptions: Record<string, readonly string[]> = {
@@ -461,6 +515,7 @@ const commandOptions: Record<string, readonly string[]> = {
   role: ["reassign-to"],
   disable: ["reassign-to"],
   "reset-authenticator": ["operator", "expire-password"],
+  "enrolment-grant": ["operator"],
 };
 
 export async function runCommand(stores: Stores, args: string[]): Promise<string> {
@@ -498,15 +553,17 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
     }
     case "invite":
     case "create": {
-      const { password } = await provisionAccount(stores, {
+      const { password, enrolmentCode } = await provisionAccount(stores, {
         email: first,
         role: assertMembershipRole(second),
         person: option("person"),
         invite: command === "invite",
       });
-      return command === "invite"
-        ? `Invited ${first} as ${second}. The invitation is in the local email inbox.`
-        : `Created ${first} as ${second}.${password ? ` Local password: ${password}` : ""}`;
+      const made =
+        command === "invite"
+          ? `Invited ${first} as ${second}. The invitation is in the local email inbox.`
+          : `Created ${first} as ${second}.${password ? ` Local password: ${password}` : ""}`;
+      return made + (enrolmentCode ? showCode(enrolmentCode) : "");
     }
     case "role":
       await changeRole(stores, first, assertMembershipRole(second), option("reassign-to"));
@@ -533,17 +590,25 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
     }
     case "reset-authenticator": {
       const expirePassword = options["expire-password"] === true;
-      const { factorsRemoved } = await resetAuthenticator(stores, first, required("operator"), {
-        expirePassword,
-      });
+      const { factorsRemoved, enrolmentCode } = await resetAuthenticator(
+        stores,
+        first,
+        option("operator"),
+        { expirePassword },
+      );
       return (
         `Removed ${factorsRemoved} authenticator(s) of ${first} and ended their sessions; ` +
-        "they enrol again at the next sign-in. " +
+        "they enrol again with the code below. " +
         (expirePassword
           ? "Within 24 hours they may choose a new password once from a password reset link. "
           : "") +
-        "The operator is recorded as declared, for attribution only."
+        "The operator is recorded as declared, for attribution only." +
+        (enrolmentCode ? showCode(enrolmentCode) : "")
       );
+    }
+    case "enrolment-grant": {
+      const { enrolmentCode } = await issueBootstrapGrant(stores, first, option("operator"));
+      return `Issued a new enrolment code for ${first}; any earlier code no longer works.${showCode(enrolmentCode)}`;
     }
     default:
       throw new Error(usage);
