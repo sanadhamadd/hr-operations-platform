@@ -245,6 +245,52 @@ describe("a person", () => {
   });
 });
 
+describe("the change links", () => {
+  const manages = { isHr: true, managesPeople: true };
+
+  it("are shown on a person and the directory only to a member who manages people", async () => {
+    const plain = await html(personModule.default as Page, props());
+    expect(plain).not.toContain("/edit/");
+    expect(await html(directoryModule.default as Page, props())).not.toContain("Add a person");
+
+    mocks.requireHrAccess.mockResolvedValue({ capabilities: manages });
+    const shown = await html(personModule.default as Page, props());
+    for (const path of ["details", "organisation", "leave"]) {
+      expect(shown).toContain(`/admin/people/${personId}/edit/${path}`);
+    }
+    expect(shown).toContain("Put on leave");
+    expect(await html(directoryModule.default as Page, props())).toContain("/admin/people/new");
+  });
+
+  it("are not shown for a leaver or an anonymised record", async () => {
+    mocks.requireHrAccess.mockResolvedValue({ capabilities: manages });
+    for (const record of [
+      { ...person, employmentStatus: "terminated", leftOn: new Date("2026-06-30") },
+      { ...person, anonymisedAt: new Date() },
+    ]) {
+      mocks.getPerson.mockImplementation(async (_caps, id) => (id === personId ? record : null));
+      expect(await html(personModule.default as Page, props())).not.toContain("/edit/");
+    }
+  });
+
+  it("offer a return from leave for a person on leave", async () => {
+    mocks.requireHrAccess.mockResolvedValue({ capabilities: manages });
+    mocks.getPerson.mockImplementation(async (_caps, id) =>
+      id === personId ? { ...person, employmentStatus: "on_leave" } : null,
+    );
+    expect(await html(personModule.default as Page, props())).toContain("Return from leave");
+  });
+
+  it("say Saved. once after a change, and only for saved=1", async () => {
+    expect(await html(personModule.default as Page, props(personId, { saved: "1" }))).toContain(
+      '<p role="status">Saved.</p>',
+    );
+    expect(
+      await html(personModule.default as Page, props(personId, { saved: "yes" })),
+    ).not.toContain("Saved.");
+  });
+});
+
 describe("a team", () => {
   it("lists the reports, an anonymised one by the label", async () => {
     const page = await html(teamModule.default as Page, props());
