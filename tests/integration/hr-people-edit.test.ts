@@ -58,8 +58,10 @@ async function post(
   const id = actionIds.get(action);
   if (!id) throw new Error(`The build has no ${action}.`);
   const body = new FormData();
+  // React's reply encoding: the root lists the arguments, and "$K1" is the form whose entries
+  // follow under the "_1_" prefix.
   body.set("0", JSON.stringify([null, "$K1"]));
-  for (const [name, value] of Object.entries(fields)) body.set(`1_${name}`, value);
+  for (const [name, value] of Object.entries(fields)) body.set(`_1_${name}`, value);
   const headers: Record<string, string> = { "next-action": id, accept: "text/x-component" };
   if (origin) headers.origin = origin;
   const sameSite = origin === new URL(appUrl).origin ? "same-origin" : "cross-site";
@@ -81,6 +83,11 @@ async function eventCount(id: string): Promise<number> {
   return (page.body.match(/<li class="[^"]*"><span/g) ?? []).length;
 }
 const visibleText = (html: string) => html.replaceAll("<!-- -->", "");
+
+/*
+ * A people form carries data-action; the layout's sign-out form does not, so it is never mistaken
+ * for one.
+ */
 
 /** A hidden field's value on a page, as the form would send it. */
 const fieldOn = (html: string, name: string) =>
@@ -148,7 +155,7 @@ describe("a member who manages people", () => {
     const saved = await post(managerBrowser, "updateDetailsAction", page, {
       ...details(personId, await versionOf(personId), family),
     });
-    expect(saved.kind).toBe("ok");
+    expect(saved.kind, JSON.stringify(saved.result)).toBe("ok");
     expect(saved.result!.requestId).toMatch(/^[0-9a-f-]{36}$/);
     expect(await eventCount(personId)).toBe(before + 1);
     const shown = await managerBrowser.get(`/admin/people/${personId}?saved=1`);
@@ -169,7 +176,7 @@ describe("a member who manages people", () => {
       locationId: locationId!,
       startDate: new Date().toISOString().slice(0, 10),
     });
-    expect(moved.kind).toBe("ok");
+    expect(moved.kind, JSON.stringify(moved.result)).toBe("ok");
     expect(visibleText((await managerBrowser.get(`/admin/people/${personId}`)).body)).toContain(
       "Engineering",
     );
@@ -184,7 +191,7 @@ describe("a member who manages people", () => {
         version: await versionOf(personId),
         leave: field,
       });
-      expect(result.kind).toBe("ok");
+      expect(result.kind, JSON.stringify(result.result)).toBe("ok");
       expect(visibleText((await managerBrowser.get(`/admin/people/${personId}`)).body)).toContain(
         `<dd>${status}</dd>`,
       );
@@ -205,7 +212,7 @@ describe("a member who manages people", () => {
       page,
       details(personId, version, `Second${unique()}`),
     );
-    expect(second.kind).toBe("conflict");
+    expect(second.kind, JSON.stringify(second.result)).toBe("conflict");
     expect(visibleText((await managerBrowser.get(`/admin/people/${personId}`)).body)).toContain(
       first,
     );
@@ -236,7 +243,7 @@ describe("a member who manages people", () => {
       page,
       fields(`newly.added.${unique()}@example.com`),
     );
-    expect(created.kind).toBe("ok");
+    expect(created.kind, JSON.stringify(created.result)).toBe("ok");
     expect(created.result!.personId).toMatch(/^[0-9a-f]{24}$/);
     expect(await eventCount(String(created.result!.personId))).toBe(1);
 
@@ -246,7 +253,7 @@ describe("a member who manages people", () => {
       page,
       fields(`newly.again.${unique()}@example.com`),
     );
-    expect(again.kind).toBe("conflict");
+    expect(again.kind, JSON.stringify(again.result)).toBe("conflict");
     expect(String(again.result!.message)).toContain("employeeNumber");
     expect((await stores.provisioner.findPerson({ employeeNumber }))?.personId).toBe(
       created.result!.personId,
@@ -260,10 +267,10 @@ describe("a member without people.manage", () => {
     for (const path of ["details", "organisation", "leave"]) {
       const page = await plainBrowser.get(`/admin/people/${personId}/edit/${path}`);
       expect(page.status).toBe(200);
-      expect(page.body).not.toContain("<form");
+      expect(page.body).not.toContain("data-action=");
     }
     expect((await plainBrowser.get(`/admin/people/new?manager=${rootId}`)).body).not.toContain(
-      "<form",
+      "data-action=",
     );
     const before = await eventCount(personId);
     const forged = await post(
@@ -272,7 +279,7 @@ describe("a member without people.manage", () => {
       `/admin/people/${personId}/edit/details`,
       details(personId, await versionOf(personId), "Forged"),
     );
-    expect(forged.kind).toBe("forbidden");
+    expect(forged.kind, JSON.stringify(forged.result)).toBe("forbidden");
     expect(await eventCount(personId)).toBe(before);
   });
 });
@@ -293,7 +300,7 @@ describe("a session without its second factor", () => {
       page,
       details(personId, await versionOf(personId), "Aalone"),
     );
-    expect(refused.kind).toBe("second-factor");
+    expect(refused.kind, JSON.stringify(refused.result)).toBe("second-factor");
     expect(await eventCount(personId)).toBe(before);
   });
 });
