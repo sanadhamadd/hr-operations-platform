@@ -55,7 +55,10 @@ describe("the challenge", () => {
     const page = await browser.get("/auth/two-factor");
     expect(page.status).toBe(200);
     expect(page.body).toMatch(/<input[^>]*name="code"/);
-    expect((await browser.get("/admin/inbox")).location).toBe("/auth/two-factor");
+    // The page sends the member to the challenge with its own path to come back to.
+    expect((await browser.get("/admin/inbox")).location).toBe(
+      "/auth/two-factor?returnTo=%2Fadmin%2Finbox",
+    );
 
     const verified = await browser.postForm("/auth/two-factor/verify", {
       code: await nextCode(enrolledFactorOf(hr)),

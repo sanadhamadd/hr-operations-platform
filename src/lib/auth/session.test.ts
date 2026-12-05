@@ -9,6 +9,10 @@ const userId = "00000000-0000-4000-8000-0000000000e1";
 let client: unknown;
 vi.mock("@/lib/supabase/server", () => ({ createClient: async () => client }));
 
+// The request's headers, as the proxy left them; only the page path header is read.
+let requestHeaders = new Headers();
+vi.mock("next/headers", () => ({ headers: async () => requestHeaders }));
+
 // Stand-ins for the policy module, which only session.ts may import: the same error classes the
 // session checks for, and a resolver each test controls.
 const { AccessDenied, DataUnavailable, resolveCapabilities, assertCapabilities, issued } =
@@ -40,6 +44,7 @@ vi.mock("@/lib/data/internal/policy", () => ({
 const {
   authorizeApiRequest,
   requireEmployeeAccess,
+  requireHrAccess,
   requireHrAction,
   secondFactorStatus,
   sensitiveChangeFreshSeconds,
@@ -288,6 +293,63 @@ describe("the entry points", () => {
     resolveCapabilities.mockResolvedValue(pending(state));
     await expect(requireEmployeeAccess()).rejects.toMatchObject({
       digest: expect.stringContaining(`;${path};`),
+    });
+  });
+
+  describe("the page a challenge returns to", () => {
+    afterEach(() => {
+      requestHeaders = new Headers();
+    });
+
+    const challengeTarget = async (path: string | null) => {
+      requestHeaders = new Headers(path === null ? {} : { "x-request-path": path });
+      resolveCapabilities.mockResolvedValue(pending("challenge"));
+      const error = await requireHrAccess().catch((thrown) => thrown);
+      return String(error.digest).split(";")[2];
+    };
+
+    it("is the page being opened, by its path", async () => {
+      expect(await challengeTarget("/admin/people/64b7f0c2a1b2c3d4e5f60710/history")).toBe(
+        "/auth/two-factor?returnTo=%2Fadmin%2Fpeople%2F64b7f0c2a1b2c3d4e5f60710%2Fhistory",
+      );
+    });
+
+    it.each([
+      ["no header", null],
+      ["another site", "//evil.example/admin"],
+      ["a backslash path", "/\\evil.example/admin"],
+      ["a path with a page link", "/admin/people?after=eyJpZCI6IngifQ"],
+      ["a path with a fragment", "/admin/people#x"],
+      ["an auth page", "/auth/two-factor"],
+      ["a page outside the portals", "/login"],
+    ])("is home for %s", async (_case, path) => {
+      expect(await challengeTarget(path)).toBe("/auth/two-factor");
+    });
+
+    it.each([
+      ["next-router-prefetch", "1"],
+      ["purpose", "prefetch"],
+    ])(
+      "is home on a prefetch (%s), whose path header the proxy never replaced",
+      async (name, value) => {
+        requestHeaders = new Headers({
+          "x-request-path": "/admin/people/64b7f0c2a1b2c3d4e5f60710",
+          [name]: value,
+        });
+        resolveCapabilities.mockResolvedValue(pending("challenge"));
+        const error = await requireHrAccess().catch((thrown) => thrown);
+        expect(String(error.digest).split(";")[2]).toBe("/auth/two-factor");
+      },
+    );
+
+    it("never changes where enrol and reset-needed go", async () => {
+      requestHeaders = new Headers({ "x-request-path": "/admin/people" });
+      for (const state of ["enrol", "reset-needed"]) {
+        resolveCapabilities.mockResolvedValue(pending(state));
+        await expect(requireHrAccess()).rejects.toMatchObject({
+          digest: expect.stringContaining(";/access-denied;"),
+        });
+      }
     });
   });
 });

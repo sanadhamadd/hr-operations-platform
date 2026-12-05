@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { isProtectedPath, loginPath, unavailablePath } from "@/lib/auth/access";
+import { requestPathHeader } from "@/lib/auth/redirect";
 import { updateSession } from "@/lib/supabase/proxy";
 
 /**
@@ -39,9 +40,12 @@ export async function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const csp = contentSecurityPolicy(nonce, process.env.NODE_ENV === "development");
 
+  // The page's path alone, for the challenge to return to; set (never appended), so a value the
+  // browser sent is replaced, and without the query, so no page link travels with it.
   const { response, userId, outage } = await updateSession(request, {
     "content-security-policy": csp,
     "x-nonce": nonce,
+    [requestPathHeader]: request.nextUrl.pathname,
   });
   response.headers.set("Content-Security-Policy", csp);
   const { pathname, search } = request.nextUrl;
