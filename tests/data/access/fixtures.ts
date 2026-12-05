@@ -145,4 +145,21 @@ export async function addMember(
   return { authUserId, person: record };
 }
 
+/** An enrolment grant for the account, as the provisioner writes one; its code is not kept. */
+export async function addEnrolmentGrant(
+  root: Db,
+  authUserId: string,
+  reason: "provision" | "bootstrap" | "reset",
+): Promise<void> {
+  const createdAt = new Date();
+  await root.collection<Document>(collections.enrolmentGrants).insertOne({
+    authUserId,
+    codeHash: "0".repeat(64),
+    reason,
+    issuedBy: "none",
+    createdAt,
+    allowedUntil: new Date(createdAt.getTime() + 4 * 3_600_000),
+  });
+}
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

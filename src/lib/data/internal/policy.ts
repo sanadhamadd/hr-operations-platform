@@ -81,17 +81,23 @@ export function passwordExpiryOf(
 /**
  * What the trust registry holds for an account, as the session sees it: "trusted" when one of the
  * session's verified factors is trusted, "reset" when a reset is recorded and none is, "none"
- * otherwise. Later routing tells an account that never enrolled from one after a reset by it.
+ * when there is no reset and the account was made as an HR member by the provisioner (it holds a
+ * provision grant), and "reset" otherwise. Later routing tells an account that never enrolled
+ * from one after a reset by it: only "none" may set a first password at aal1. An HR account made
+ * before grants existed has no provision grant, so it reads "reset" and enrols first. Bootstrap
+ * and reset grants change nothing here, and grants the application can write are never read.
  */
 export type RegistryEntry = "none" | "trusted" | "reset";
 
 export function registryEntryOf(
   session: Pick<VerifiedSession, "verifiedFactors">,
   trust: FactorTrust | null,
+  provisioned: boolean,
 ): RegistryEntry {
   const trusted = new Set(trust?.trustedFactorIds ?? []);
   if (session.verifiedFactors.some((factor) => trusted.has(factor.id))) return "trusted";
-  return trust?.resetAt instanceof Date ? "reset" : "none";
+  if (trust?.resetAt instanceof Date) return "reset";
+  return provisioned ? "none" : "reset";
 }
 
 /** The trust registry's record for one account: the factors the app trusts, and the last reset. */
@@ -314,10 +320,22 @@ export async function resolveCapabilities(
         );
         if (used) passwordExpiry = null;
       }
+      // Only a grant the provisioner issued when it made the account counts; the code's hash is
+      // never read here.
+      const provisioned =
+        registryEntryOf(session, trust, true) === "none" &&
+        (await read(() =>
+          db
+            .collection<{ _id: unknown }>(collections.enrolmentGrants)
+            .findOne(
+              { authUserId, reason: "provision" },
+              { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs },
+            ),
+        )) !== null;
       return Object.freeze({
         authUserId,
         state,
-        registryEntry: registryEntryOf(session, trust),
+        registryEntry: registryEntryOf(session, trust, provisioned),
         ...(passwordExpiry ? { passwordExpiry } : {}),
       });
     }
