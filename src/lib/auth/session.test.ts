@@ -42,6 +42,7 @@ vi.mock("@/lib/data/internal/policy", () => ({
 }));
 
 const {
+  assertFreshProof,
   authorizeApiRequest,
   requireEmployeeAccess,
   requireHrAccess,
@@ -484,6 +485,62 @@ describe("secondFactorStatus", () => {
     await expect(requireEmployeeAccess()).rejects.toMatchObject({
       digest: expect.stringContaining("/unavailable"),
     });
+  });
+});
+
+describe("the fresh proof", () => {
+  const now = 1_800_000_000;
+  const hrCaps = { role: "hr", managesPeople: true, authUserId: userId } as never;
+  issued.add(hrCaps);
+  const otherCaps = {
+    role: "hr",
+    managesPeople: true,
+    authUserId: "00000000-0000-4000-8000-0000000000e2",
+  } as never;
+  issued.add(otherCaps);
+
+  /** An HR session at aal2 whose newest code is `age` seconds old, with `caps`. */
+  const hrAt = (age: number, caps: never = hrCaps) => {
+    client = authClient(undefined, {
+      aal: "aal2",
+      amr: [{ method: "totp", timestamp: now - age }],
+      factors: [
+        { id: "f0000000-0000-4000-8000-000000000001", factor_type: "totp", status: "verified" },
+      ],
+    });
+    resolveCapabilities.mockResolvedValue(caps);
+  };
+
+  it("is made only when a fresh code was asked for and met, carrying the account and its time", async () => {
+    hrAt(30);
+    expect((await requireHrAction({ now })).proof).toBeUndefined();
+    const { proof } = await requireHrAction({ freshWithin: 300, now });
+    expect(proof).toEqual({ authUserId: userId, at: now - 30 });
+    expect(Object.isFrozen(proof)).toBe(true);
+    hrAt(301);
+    const stale = await requireHrAction({ freshWithin: 300, now });
+    expect(stale.proof).toBeUndefined();
+    expect(stale.response!.status).toBe(403);
+  });
+
+  it("passes for the same account within the change's own window", async () => {
+    hrAt(30);
+    const { proof } = await requireHrAction({ freshWithin: 300, now });
+    expect(() => assertFreshProof(proof!, hrCaps, 60, now)).not.toThrow();
+    expect(() => assertFreshProof(proof!, hrCaps, 60, now + 31)).toThrow(TypeError);
+    expect(() => assertFreshProof(proof!, hrCaps, 300, now + 31)).not.toThrow();
+  });
+
+  it("refuses a look-alike and another account's proof, and asserts the capabilities", async () => {
+    hrAt(10);
+    const { proof } = await requireHrAction({ freshWithin: 300, now });
+    const lookAlike = Object.freeze({ authUserId: userId, at: now - 10 }) as never;
+    expect(() => assertFreshProof(lookAlike, hrCaps, 300, now)).toThrow(/fresh proof/);
+    expect(() => assertFreshProof(undefined as never, hrCaps, 300, now)).toThrow(TypeError);
+    expect(() => assertFreshProof(proof!, otherCaps, 300, now)).toThrow(/another account/);
+    // The capabilities are asserted too; the policy module's own tests cover a forged object.
+    assertFreshProof(proof!, hrCaps, 300, now);
+    expect(assertCapabilities).toHaveBeenCalledWith(hrCaps);
   });
 });
 

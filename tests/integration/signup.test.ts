@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 
 import { admin, Browser, publicClient, publishableKey, supabaseUrl, uniqueEmail } from "./support";
 
@@ -84,6 +84,17 @@ describe("browser bundles", () => {
     expect(text).not.toContain(["provision", "membership"].join("_"));
     expect(text).not.toContain(publishableKey);
     expect(text).not.toContain("SUPABASE_PUBLISHABLE_KEY");
+  });
+
+  it("contain neither server credential, by name or by the values the server runs with", () => {
+    const text = bundleText();
+    const peopleAdmin = new URL(inject("peopleAdminUrl"));
+
+    expect(text).not.toContain("MONGODB_PEOPLE_ADMIN_URL");
+    expect(text).not.toContain("SUPABASE_SECRET_KEY");
+    expect(peopleAdmin.password.length).toBeGreaterThan(8);
+    expect(text).not.toContain(decodeURIComponent(peopleAdmin.password));
+    expect(text).not.toContain(inject("secretKey"));
   });
 });
 
