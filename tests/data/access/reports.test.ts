@@ -8,6 +8,7 @@ import {
   getPersonAccount,
   listMyTeam,
   listReports,
+  pageAnchorComment,
   PageLinkRefused,
   ReadRefused,
 } from "@/lib/data/access/people";
@@ -109,6 +110,8 @@ afterAll(async () => {
   await db?.drop();
 });
 
+const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+
 async function everyPage(caps: Capabilities, personId: string, limit: number) {
   const people: { id: string; keys: string[] }[] = [];
   let after: string | undefined;
@@ -205,21 +208,59 @@ describe("listReports", () => {
     );
     const other = (await listReports(v.hr, ids.otherManager, { limit: 1 })).next;
     expect(other).toBeNull(); // otherManager has one report: no second page
-    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const forged = encode({
-      personId: ids.otherManager,
-      family: "A",
-      given: "B",
-      id: "0".repeat(24),
-    });
+    const forged = encode({ personId: ids.otherManager, id: "0".repeat(24) });
     await expect(listReports(v.manager, ids.manager, { after: forged })).rejects.toBeInstanceOf(
       PageLinkRefused,
     );
-    for (const after of ["%%%", encode({}), encode({ personId: ids.manager, tier: "full" })]) {
+    for (const after of [
+      "%%%",
+      encode({}),
+      encode({ personId: ids.manager, tier: "full" }),
+      // An older link with sort values, or any extra key, is not one this module makes now.
+      encode({ personId: ids.manager, family: "A", given: "B", id: "0".repeat(24) }),
+      encode({ personId: ids.manager, id: "0".repeat(24), family: "A" }),
+    ]) {
       await expect(listReports(v.manager, ids.manager, { after })).rejects.toBeInstanceOf(
         PageLinkRefused,
       );
     }
+  });
+
+  it("holds whose team and the last report's id only, with no name", async () => {
+    const link = (await listReports(v.hr, ids.manager, { limit: 5 })).next!;
+    const decoded = Buffer.from(link, "base64url").toString();
+    expect(Object.keys(JSON.parse(decoded)).sort()).toEqual(["id", "personId"]);
+    for (const family of families) expect(decoded).not.toContain(family);
+  });
+
+  it("gives listChanged, with no record, for an id from another manager's team", async () => {
+    // A link for this manager's own team that names someone who reports to another manager: the
+    // re-read finds no such report here, so nothing about that person is read for the viewer.
+    const foreign = encode({ personId: ids.manager, id: ids.employee });
+    await expect(listReports(v.manager, ids.manager, { after: foreign })).resolves.toEqual({
+      people: [],
+      next: null,
+      listChanged: true,
+    });
+  });
+
+  it("gives listChanged when the report a page ended on has left the team", async () => {
+    const people = root.collection<Document>(collections.people);
+    const lead = await addMember(root, org, { role: "manager" });
+    for (const family of ["Adams", "Baker", "Clark"]) {
+      await addPerson(root, org, { managerId: lead.person._id, name: { given: "Ana", family } });
+    }
+    const leadId = String(lead.person._id);
+    const first = await listReports(v.hr, leadId, { limit: 1 });
+    await people.updateOne(
+      { managerId: lead.person._id, "name.family": "Adams" },
+      { $set: { managerId: org.newId() } },
+    );
+    await expect(listReports(v.hr, leadId, { after: first.next! })).resolves.toEqual({
+      people: [],
+      next: null,
+      listChanged: true,
+    });
   });
 
   it("refuses forged capabilities before anything else", async () => {
@@ -243,10 +284,17 @@ describe("listReports", () => {
       } finally {
         await root.command({ profile: 0 });
       }
-      const plans = await root
+      const all = await root
         .collection<Document>("system.profile")
         .find({ ns: `${db.name}.${collections.people}`, op: "query" })
         .toArray();
+      // The resume read of one report by _id is checked on its own: it uses the _id index.
+      const anchors = all.filter((plan) => plan.command?.comment === pageAnchorComment);
+      expect(anchors).toHaveLength(after ? 1 : 0);
+      for (const anchor of anchors) {
+        expect(anchor.planSummary).toMatch(/IDHACK|IXSCAN \{ _id: 1 \}/);
+      }
+      const plans = all.filter((plan) => plan.command?.comment !== pageAnchorComment);
       expect(plans.length).toBeGreaterThan(0);
       for (const plan of plans) {
         expect(plan.planSummary).toMatch(

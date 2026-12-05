@@ -29,6 +29,14 @@ export function safeRedirectPath<T extends string | null>(
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
+/**
+ * The request header in which the proxy names the page being opened, as its path alone (no query,
+ * so no page link). The proxy sets it on every request it handles, replacing any value the browser
+ * sent. Prefetch requests skip the proxy (its matcher), so on those the header is the browser's
+ * own and is not read.
+ */
+export const requestPathHeader = "x-request-path";
+
 /** The application pages a sign-in or a second-factor challenge may return to. */
 const returnablePages = ["/chat", "/forms", "/requests", "/admin"];
 

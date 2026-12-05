@@ -93,10 +93,13 @@ describe("an HR member signed in with a password only (aal1)", () => {
 
   // B's T10a1c note 4: one loop over the routes the kept session can and cannot reach.
   it.each([...portalPages, ...adminPages])(
-    "is sent from %s to the challenge, with no redirect loop",
+    "is sent from %s to the challenge, which returns there, with no redirect loop",
     async (path) => {
       const { visited, final } = await redirectChain(formBrowser, path);
-      expect(visited).toEqual([path, "/auth/two-factor"]);
+      expect(visited).toEqual([
+        path,
+        `/auth/two-factor?${new URLSearchParams({ returnTo: path })}`,
+      ]);
       expect(final.status).toBe(200);
     },
   );

@@ -46,11 +46,11 @@ async function recoverySession(user: TestUser) {
 }
 
 /** Every HR page sends the session to `to`, and the HR API refuses it as second-factor. */
-async function expectNoHrReach(browser: Browser, to: string) {
+async function expectNoHrReach(browser: Browser, to: string | ((path: string) => string)) {
   for (const path of hrPages) {
     const page = await browser.get(path);
     expect(page.status, path).toBe(307);
-    expect(page.location, path).toBe(to);
+    expect(page.location, path).toBe(typeof to === "function" ? to(path) : to);
   }
   const api = await browser.get("/api/admin/access");
   expect(api.status).toBe(403);
@@ -89,7 +89,11 @@ describe("a reset link's session reaches no HR data", () => {
     const member = await createTestUser("hr", "reach-d");
     const { browser, landing } = await recoverySession(member);
     expect(landing).toBe(freshChallenge);
-    await expectNoHrReach(browser, "/auth/two-factor");
+    // The challenge names each page to come back to after the code.
+    await expectNoHrReach(
+      browser,
+      (path) => `/auth/two-factor?${new URLSearchParams({ returnTo: path })}`,
+    );
 
     // Positive control: the same recovery session, after the code, reaches the HR pages and API.
     const verified = await browser.postForm("/auth/two-factor/verify", {

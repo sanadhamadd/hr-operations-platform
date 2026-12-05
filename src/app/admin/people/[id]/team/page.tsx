@@ -9,6 +9,7 @@ import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { getPerson, listReports, PageLinkRefused } from "@/lib/data/access/people";
 
 import { firstValue, orgNames } from "../../shared";
+import { ListChangedNotice, listChangedQuery } from "../../list-changed";
 
 export const metadata: Metadata = { title: "Team" };
 export const dynamic = "force-dynamic";
@@ -23,7 +24,8 @@ export default async function TeamPage({
   const person = await getPerson(capabilities, id);
   if (!person) notFound();
   const path = `/admin/people/${person.id}/team`;
-  const after = firstValue((await searchParams).after);
+  const query = await searchParams;
+  const after = firstValue(query.after);
 
   let page;
   try {
@@ -32,6 +34,8 @@ export default async function TeamPage({
     if (error instanceof PageLinkRefused) redirect(path);
     throw error;
   }
+  // The record the last page ended on has left this list: start again, and say so.
+  if (page.listChanged) redirect(withQuery(path, listChangedQuery));
   const org = orgNames(
     await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
   );
@@ -43,6 +47,7 @@ export default async function TeamPage({
         person={person}
         description="The people who report directly to this person."
       />
+      <ListChangedNotice shown={after === undefined && firstValue(query.changed) === "1"} />
       <PersonList people={page.people} org={org} />
       <Pager
         firstHref={after === undefined ? null : path}
