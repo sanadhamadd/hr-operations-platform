@@ -34,9 +34,10 @@ vi.mock("@/lib/data/access/org", () => ({
 }));
 // The forms are client components tested on their own; here each renders what it was given.
 vi.mock("@/components/people/forms/forms", () => {
-  const form = (name: string) => (props: object) => (
-    <form data-form={name}>{JSON.stringify(props)}</form>
-  );
+  const form = (name: string) =>
+    function MockForm(props: object) {
+      return <form data-form={name}>{JSON.stringify(props)}</form>;
+    };
   return {
     DetailsForm: form("details"),
     OrganisationForm: form("organisation"),

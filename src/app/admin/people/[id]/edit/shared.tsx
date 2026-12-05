@@ -1,17 +1,24 @@
-import { displayName } from "@/components/people/format";
-import type { PersonView } from "@/lib/data/access/people";
+import { displayName, type PersonName } from "@/components/people/format";
 
 /*
  * What the edit pages share: when a record may be changed from a form, and the message shown in
  * place of the form when it may not. Nothing here reads data; each page reads after its own HR
- * check and passes the record in.
+ * check and passes the record in, so this module imports nothing from the data layer.
  */
+
+/** The parts of a person record the edit pages decide on. */
+type EditedRecord = {
+  name?: PersonName;
+  anonymisedAt?: Date;
+  employmentStatus?: string;
+  version?: number;
+};
 
 export const noPermission =
   "Changing people needs the people.manage permission, which is granted from the command line.";
 
 /** Why the record cannot be changed from a form, or null when it can. */
-export function blockedReason(managesPeople: boolean, person: PersonView): string | null {
+export function blockedReason(managesPeople: boolean, person: EditedRecord): string | null {
   if (!managesPeople) return noPermission;
   if (person.anonymisedAt) return "Anonymised records cannot be changed.";
   if (person.employmentStatus === "terminated") return "This person has left. Return them first.";
@@ -33,7 +40,7 @@ export function NoForm({ reason, back }: { reason: string; back: string }) {
   );
 }
 
-export const editTitle = (what: string, person: PersonView) => `${what}: ${displayName(person)}`;
+export const editTitle = (what: string, person: EditedRecord) => `${what}: ${displayName(person)}`;
 
 /** A stored calendar date (UTC midnight) as a date input's value. */
 export function dateValue(value: unknown): string {

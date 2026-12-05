@@ -1,0 +1,314 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+
+import { ensurePersonCommand } from "@/lib/auth/provisioning";
+import { getDatabase } from "@/lib/data/internal/client";
+
+import {
+  appUrl,
+  Browser,
+  deleteTestUsers,
+  expectNoCredentialLeaks,
+  seedHrAccount,
+  signedInBrowser,
+  signIn,
+  stores,
+  type TestUser,
+} from "./support";
+
+/*
+ * The HR People forms over HTTP: a member who manages people changes a record through the pages'
+ * own actions, and every other caller is refused before anything is written: a member without
+ * people.manage, a session without its second factor, and a post from another site or with no
+ * Origin. Each action is posted as the browser's form would post it, to the built application.
+ */
+
+const fixtureManager = inject("fixtureManager");
+const unique = () => randomUUID().slice(0, 8);
+
+/** The built application's id for each server action, by its exported name. */
+const actionIds = (() => {
+  const manifest = JSON.parse(
+    readFileSync(join(process.cwd(), ".next/server/server-reference-manifest.json"), "utf8"),
+  ) as { node: Record<string, { filename?: string; exportedName?: string }> };
+  const ids = new Map<string, string>();
+  for (const [id, entry] of Object.entries(manifest.node)) {
+    if (entry.filename === "src/app/admin/people/actions.ts" && entry.exportedName) {
+      ids.set(entry.exportedName, id);
+    }
+  }
+  return ids;
+})();
+
+type Posted = { status: number; kind: string | null; result: Record<string, unknown> | null };
+
+/**
+ * Posts an action as useActionState does: the previous state and the form, encoded as a React
+ * reply, to the page the form is on. `origin` null sends no Origin; `site` sets Sec-Fetch-Site.
+ */
+async function post(
+  browser: Browser,
+  action: string,
+  page: string,
+  fields: Record<string, string>,
+  { origin = new URL(appUrl).origin, site }: { origin?: string | null; site?: string } = {},
+): Promise<Posted> {
+  const id = actionIds.get(action);
+  if (!id) throw new Error(`The build has no ${action}.`);
+  const body = new FormData();
+  body.set("0", JSON.stringify([null, "$K1"]));
+  for (const [name, value] of Object.entries(fields)) body.set(`1_${name}`, value);
+  const headers: Record<string, string> = { "next-action": id, accept: "text/x-component" };
+  if (origin) headers.origin = origin;
+  const sameSite = origin === new URL(appUrl).origin ? "same-origin" : "cross-site";
+  if (site ?? origin) headers["sec-fetch-site"] = site ?? sameSite;
+  const response = await browser.request(page, { method: "POST", headers, body });
+  const match = response.body.match(/\{"kind":"[a-z_-]+"[^{}]*\}/);
+  const result = match ? (JSON.parse(match[0]) as Record<string, unknown>) : null;
+  return { status: response.status, kind: (result?.kind as string) ?? null, result };
+}
+
+const auditEvents = () => getDatabase().collection("auditEvents");
+const eventsBy = (user: TestUser) =>
+  auditEvents().countDocuments({ "actor.authUserId": user.userId });
+const visibleText = (html: string) => html.replaceAll("<!-- -->", "");
+
+/** A hidden field's value on a page, as the form would send it. */
+const fieldOn = (html: string, name: string) =>
+  html.match(new RegExp(`name="${name}" value="([^"]*)"`))?.[1] ?? null;
+
+let manager: TestUser;
+let plain: TestUser;
+let managerBrowser: Browser;
+let plainBrowser: Browser;
+let personId: string;
+let rootId: string;
+
+async function newPerson(label: string): Promise<string> {
+  const { personId: id } = await ensurePersonCommand(stores, {
+    employeeNumber: `ED-${unique().toUpperCase()}`,
+    email: `edit.${label}.${unique()}@example.com`,
+    given: "Edit",
+    family: `Fixture${label}`,
+    title: "Analyst",
+    department: "EXE",
+    location: "DUB",
+    manager: fixtureManager,
+  });
+  return id;
+}
+
+/** The record's current version, read from its details page. */
+async function versionOf(id: string): Promise<string> {
+  const page = await managerBrowser.get(`/admin/people/${id}/edit/details`);
+  expect(page.status).toBe(200);
+  const version = fieldOn(page.body, "version");
+  expect(version).toMatch(/^\d+$/);
+  return version!;
+}
+
+const details = (id: string, version: string, family: string) => ({
+  id,
+  version,
+  givenName: "Edit",
+  familyName: family,
+  jobTitle: "Senior analyst",
+});
+
+beforeAll(async () => {
+  manager = await seedHrAccount("people-editor", true);
+  plain = await seedHrAccount("people-viewer", false);
+  managerBrowser = await signedInBrowser(manager);
+  plainBrowser = await signedInBrowser(plain);
+  personId = await newPerson("main");
+  const root = await stores.provisioner.findPerson({ employeeNumber: fixtureManager });
+  if (!root) throw new Error("The seeded root is missing.");
+  rootId = root.personId;
+}, 180_000);
+
+afterAll(async () => {
+  expectNoCredentialLeaks();
+  await deleteTestUsers();
+});
+
+describe("a member who manages people", () => {
+  it("changes details, and the person page says Saved. with the new name", async () => {
+    const page = `/admin/people/${personId}/edit/details`;
+    const family = `Renamed${unique()}`;
+    const saved = await post(managerBrowser, "updateDetailsAction", page, {
+      ...details(personId, await versionOf(personId), family),
+    });
+    expect(saved.kind).toBe("ok");
+    expect(await auditEvents().countDocuments({ requestId: saved.result!.requestId })).toBe(1);
+    const shown = await managerBrowser.get(`/admin/people/${personId}?saved=1`);
+    expect(visibleText(shown.body)).toContain("Saved.");
+    expect(visibleText(shown.body)).toContain(family);
+  });
+
+  it("moves department and location, and puts on leave and back", async () => {
+    const page = `/admin/people/${personId}/edit/organisation`;
+    const form = (await managerBrowser.get(page)).body;
+    const departmentId = form.match(/<option value="([0-9a-f]{24})">Engineering<\/option>/)?.[1];
+    const locationId = form.match(/<option value="([0-9a-f]{24})">Madrid<\/option>/)?.[1];
+    expect(departmentId && locationId).toBeTruthy();
+    const moved = await post(managerBrowser, "updateOrganisationAction", page, {
+      id: personId,
+      version: fieldOn(form, "version")!,
+      departmentId: departmentId!,
+      locationId: locationId!,
+      startDate: new Date().toISOString().slice(0, 10),
+    });
+    expect(moved.kind).toBe("ok");
+    expect(visibleText((await managerBrowser.get(`/admin/people/${personId}`)).body)).toContain(
+      "Engineering",
+    );
+
+    const leave = `/admin/people/${personId}/edit/leave`;
+    for (const [field, status] of [
+      ["start", "On leave"],
+      ["end", "Active"],
+    ]) {
+      const result = await post(managerBrowser, "setLeaveAction", leave, {
+        id: personId,
+        version: await versionOf(personId),
+        leave: field,
+      });
+      expect(result.kind).toBe("ok");
+      expect(visibleText((await managerBrowser.get(`/admin/people/${personId}`)).body)).toContain(
+        `<dd>${status}</dd>`,
+      );
+    }
+  });
+
+  it("gets a conflict for a stale form, and the first change stays", async () => {
+    const page = `/admin/people/${personId}/edit/details`;
+    const version = await versionOf(personId);
+    const first = `First${unique()}`;
+    expect(
+      (await post(managerBrowser, "updateDetailsAction", page, details(personId, version, first)))
+        .kind,
+    ).toBe("ok");
+    const second = await post(
+      managerBrowser,
+      "updateDetailsAction",
+      page,
+      details(personId, version, `Second${unique()}`),
+    );
+    expect(second.kind).toBe("conflict");
+    expect(visibleText((await managerBrowser.get(`/admin/people/${personId}`)).body)).toContain(
+      first,
+    );
+  });
+
+  it("adds a person under a chosen manager, and refuses a duplicate employee number", async () => {
+    const page = `/admin/people/new?manager=${rootId}`;
+    const form = (await managerBrowser.get(page)).body;
+    expect(form).toContain('name="employeeNumber"');
+    const option = (name: string) =>
+      form.match(new RegExp(`<option value="([0-9a-f]{24})">${name}</option>`))?.[1] ?? "";
+    const employeeNumber = `NEW-${unique().toUpperCase()}`;
+    const fields = (email: string) => ({
+      employeeNumber,
+      workEmail: email,
+      givenName: "Newly",
+      familyName: `Added${unique()}`,
+      jobTitle: "Analyst",
+      departmentId: option("Finance"),
+      locationId: option("Dublin"),
+      startDate: new Date().toISOString().slice(0, 10),
+      managerId: rootId,
+      employmentStatus: "active",
+    });
+    const created = await post(
+      managerBrowser,
+      "createPersonAction",
+      page,
+      fields(`newly.added.${unique()}@example.com`),
+    );
+    expect(created.kind).toBe("ok");
+    expect(created.result!.personId).toMatch(/^[0-9a-f]{24}$/);
+    expect(await auditEvents().countDocuments({ requestId: created.result!.requestId })).toBe(1);
+
+    const again = await post(
+      managerBrowser,
+      "createPersonAction",
+      page,
+      fields(`newly.again.${unique()}@example.com`),
+    );
+    expect(again.kind).toBe("conflict");
+    expect(String(again.result!.message)).toContain("employeeNumber");
+    expect(await getDatabase().collection("people").countDocuments({ employeeNumber })).toBe(1);
+  });
+});
+
+describe("a member without people.manage", () => {
+  it("sees no edit links and no forms, and a forged post is forbidden", async () => {
+    expect((await plainBrowser.get(`/admin/people/${personId}`)).body).not.toContain("/edit/");
+    for (const path of ["details", "organisation", "leave"]) {
+      const page = await plainBrowser.get(`/admin/people/${personId}/edit/${path}`);
+      expect(page.status).toBe(200);
+      expect(page.body).not.toContain("<form");
+    }
+    expect((await plainBrowser.get(`/admin/people/new?manager=${rootId}`)).body).not.toContain(
+      "<form",
+    );
+    const before = await eventsBy(plain);
+    const forged = await post(
+      plainBrowser,
+      "updateDetailsAction",
+      `/admin/people/${personId}/edit/details`,
+      details(personId, await versionOf(personId), "Forged"),
+    );
+    expect(forged.kind).toBe("forbidden");
+    expect(await eventsBy(plain)).toBe(before);
+  });
+});
+
+describe("a session without its second factor", () => {
+  it("is sent to the challenge from an edit page, and its post is refused", async () => {
+    const aal1 = new Browser();
+    expect((await signIn(aal1, manager)).location).toBe("/auth/two-factor");
+    const page = `/admin/people/${personId}/edit/details`;
+    const opened = await aal1.get(page);
+    expect(opened.status).toBe(307);
+    expect(opened.location).toBe(`/auth/two-factor?${new URLSearchParams({ returnTo: page })}`);
+
+    const before = await eventsBy(manager);
+    const refused = await post(
+      aal1,
+      "updateDetailsAction",
+      page,
+      details(personId, await versionOf(personId), "Aalone"),
+    );
+    expect(refused.kind).toBe("second-factor");
+    expect(await eventsBy(manager)).toBe(before);
+  });
+});
+
+describe("a post from outside the application", () => {
+  it.each([
+    ["no Origin", { origin: null }],
+    ["a foreign Origin", { origin: "https://elsewhere.example.com" }],
+    ["a cross-site fetch", { site: "cross-site" }],
+  ])("with %s reaches no change", async (_case, options) => {
+    const page = `/admin/people/${personId}/edit/details`;
+    const version = await versionOf(personId);
+    const before = await eventsBy(manager);
+    const posted = await post(
+      managerBrowser,
+      "updateDetailsAction",
+      page,
+      details(personId, version, `Outside${unique()}`),
+      options,
+    );
+    expect(posted.kind).not.toBe("ok");
+    expect(posted.status === 200 ? posted.kind : "refused").toMatch(/^(forbidden|refused)$/);
+    expect(await versionOf(personId)).toBe(version);
+    expect(await eventsBy(manager)).toBe(before);
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

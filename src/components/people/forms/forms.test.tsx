@@ -149,8 +149,8 @@ describe("the forms' imports", () => {
       const imports = [...readFileSync(join(folder, file), "utf8").matchAll(/from "([^"]+)"/g)].map(
         (match) => match[1],
       );
-      for (const module of imports) {
-        expect(module, `${file} imports ${module}`).toMatch(
+      for (const source of imports) {
+        expect(source, `${file} imports ${source}`).toMatch(
           /^(react|next\/navigation|next\/link|@\/app\/admin\/people\/(action-results|actions)|\.\/[\w.-]+)$/,
         );
       }
