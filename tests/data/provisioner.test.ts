@@ -209,18 +209,23 @@ describe("ensure-person", () => {
 });
 
 describe("membership", () => {
-  it("creates a membership and links the account, with two events of one request", async () => {
+  it("creates a membership and links the account, with the events of one request", async () => {
     const person = await addPerson();
     const userId = uuid();
     await expect(
       provisioner.setMembership(userId, { personId: String(person._id), role: "hr" }),
-    ).resolves.toEqual({ version: 1, created: true, changed: true });
+    ).resolves.toEqual({
+      version: 1,
+      created: true,
+      changed: true,
+      enrolmentCode: expect.stringMatching(/^[0-9a-f]{32}$/),
+    });
 
     expect(await membershipOf(userId)).toMatchObject({ role: "hr", status: "active", version: 1 });
     expect((await peopleOf().findOne({ _id: person._id }))?.authUserId).toBe(userId);
     // A new hr membership holds no grant: only grant gives one.
     expect(await grantsOf(userId)).toBeUndefined();
-    const [link, create] = await events();
+    const [link, create, issued] = await events();
     expect(link).toMatchObject({ action: "person.update", actor: { kind: "cli" } });
     expect(create).toMatchObject({
       action: "membership.create",
@@ -228,7 +233,12 @@ describe("membership", () => {
       target: { type: "membership", id: userId },
       after: { role: "hr", status: "active", version: 1 },
     });
+    expect(issued).toMatchObject({
+      action: "membership.enrolment_grant",
+      after: { reason: "provision" },
+    });
     expect(link.requestId).toBe(create.requestId);
+    expect(issued.requestId).toBe(create.requestId);
   });
 
   it("refuses a person linked to another account, or one who has left", async () => {

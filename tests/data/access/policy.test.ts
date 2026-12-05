@@ -20,6 +20,7 @@ import { userNames } from "@/lib/data/internal/setup";
 import { trustFactorsFor, type TestDatabase } from "../support";
 import {
   accountId,
+  addEnrolmentGrant,
   addMember,
   addOrg,
   addPerson,
@@ -240,13 +241,13 @@ describe("an HR member's second factor", () => {
     ],
     [
       "enrol",
-      "none",
+      "reset",
       "no verified factor",
       (id: string) => sessionFor(id, { verifiedFactors: [] }),
     ],
     [
       "reset-needed",
-      "none",
+      "reset",
       "a verified factor the registry does not trust",
       (id: string) =>
         sessionFor(id, {
@@ -278,17 +279,47 @@ describe("an HR member's second factor", () => {
     },
   );
 
-  it("is pending as enrol for an HR member with no registry entry and no factor", async () => {
+  it("reads never enrolled only for an HR member the provisioner made, with a provision grant", async () => {
     const { authUserId } = await addMember(root, org, { role: "hr" }, {}, { trusted: false });
-    expect(await resolveCapabilities(sessionFor(authUserId, { verifiedFactors: [] }))).toEqual({
-      authUserId,
-      state: "enrol",
-      registryEntry: "none",
-    });
+    await addEnrolmentGrant(root, authUserId, "provision");
+    // A later bootstrap grant does not take the first password away from an invited member.
+    await addEnrolmentGrant(root, authUserId, "bootstrap");
+    const pending = await resolveCapabilities(sessionFor(authUserId, { verifiedFactors: [] }));
+    expect(pending).toEqual({ authUserId, state: "enrol", registryEntry: "none" });
     expect(await resolveCapabilities(sessionFor(authUserId))).toEqual({
       authUserId,
       state: "reset-needed",
       registryEntry: "none",
+    });
+  });
+
+  it.each([
+    ["no grant (an account made before grants existed)", [] as const],
+    ["only a bootstrap grant", ["bootstrap"] as const],
+    ["only a reset grant", ["reset"] as const],
+  ])("reads reset for an HR member with no registry entry and %s", async (_case, reasons) => {
+    const { authUserId } = await addMember(root, org, { role: "hr" }, {}, { trusted: false });
+    for (const reason of reasons) await addEnrolmentGrant(root, authUserId, reason);
+    expect(await resolveCapabilities(sessionFor(authUserId, { verifiedFactors: [] }))).toEqual({
+      authUserId,
+      state: "enrol",
+      registryEntry: "reset",
+    });
+  });
+
+  it("reads reset after a reset, even with a provision grant", async () => {
+    const { authUserId } = await addMember(root, org, { role: "hr" }, {}, { trusted: false });
+    await addEnrolmentGrant(root, authUserId, "provision");
+    const resetAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+    await trustFactorsFor(root, authUserId, [], { resetAt });
+    const session = sessionFor(authUserId, {
+      verifiedFactors: [],
+      issuedAt: Math.floor(Date.now() / 1000),
+    });
+    expect(await resolveCapabilities(session)).toEqual({
+      authUserId,
+      state: "enrol",
+      registryEntry: "reset",
     });
   });
 
@@ -353,10 +384,11 @@ describe("an HR member's second factor", () => {
     const { authUserId } = await trustedHr();
     expect(isCapabilities(await resolveCapabilities(sessionFor(authUserId)))).toBe(true);
     await trustFactorsFor(root, authUserId, ["f0000000-0000-4000-8000-0000000000fd"]);
+    // No reset and no provision grant: the fixture's account was not made by the provisioner.
     expect(await resolveCapabilities(sessionFor(authUserId))).toEqual({
       authUserId,
       state: "reset-needed",
-      registryEntry: "none",
+      registryEntry: "reset",
     });
   });
 

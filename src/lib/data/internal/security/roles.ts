@@ -41,6 +41,7 @@ export const appRole: RoleSpec = {
       collections.permissions,
       collections.factorTrust,
       collections.passwordExpiryUses,
+      collections.enrolmentGrants,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
@@ -86,6 +87,8 @@ export const provisionerRole: RoleSpec = {
     { collection: collections.locations, actions: ["find"] },
     { collection: collections.orgGuards, actions: ["find", "update"] },
     { collection: collections.factorTrust, actions: ["find", "insert", "update"] },
+    // Enrolment grants are only ever inserted: a grant is superseded by a newer one, never changed.
+    { collection: collections.enrolmentGrants, actions: ["find", "insert"] },
     { collection: null, actions: ["listCollections"] },
   ],
 };
