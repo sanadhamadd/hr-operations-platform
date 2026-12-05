@@ -10,6 +10,7 @@ import { listHistory, type AuditTarget } from "@/lib/data/access/audit";
 import { getPerson, getPersonAccount, PageLinkRefused } from "@/lib/data/access/people";
 
 import { firstValue, orgNames } from "../../shared";
+import { ListChangedNotice, listChangedQuery } from "../../list-changed";
 
 export const metadata: Metadata = { title: "History" };
 export const dynamic = "force-dynamic";
@@ -23,7 +24,8 @@ export default async function HistoryPage({
   const person = await getPerson(capabilities, id);
   if (!person) notFound();
   const path = `/admin/people/${person.id}/history`;
-  const before = firstValue((await searchParams).before);
+  const query = await searchParams;
+  const before = firstValue(query.before);
 
   // The account id is used here, on the server, to read the account's events; it is never shown.
   const account = await getPersonAccount(capabilities, person.id);
@@ -38,6 +40,8 @@ export default async function HistoryPage({
     if (error instanceof PageLinkRefused) redirect(path);
     throw error;
   }
+  // The record the last page ended on has left this list: start again, and say so.
+  if (page.listChanged) redirect(withQuery(path, listChangedQuery));
   const org = orgNames(
     await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
   );
@@ -52,6 +56,7 @@ export default async function HistoryPage({
           "changes appear here although the person's page does not show the current ones yet."
         }
       />
+      <ListChangedNotice shown={before === undefined && firstValue(query.changed) === "1"} />
       <HistoryList events={page.events} org={org} />
       <Pager
         firstHref={before === undefined ? null : path}

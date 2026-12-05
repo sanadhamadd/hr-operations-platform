@@ -61,13 +61,23 @@ async function visit(browser: Browser) {
   return results;
 }
 
+/** The challenge a page sends a member to, naming that page to return to after the code. */
+const challengeFor = (path: string) =>
+  `/auth/two-factor?${new URLSearchParams({ returnTo: path })}`;
+
 /** Every page sends `browser` to `to`, and both APIs answer `status` with `error`. */
-async function expectRefused(browser: Browser, to: RegExp | string, status: number, error: string) {
+async function expectRefused(
+  browser: Browser,
+  to: RegExp | string | ((path: string) => string),
+  status: number,
+  error: string,
+) {
   const results = await visit(browser);
   for (const path of pages) {
     const result = results.get(path)!;
     expect(result.status, path).toBe(307);
-    if (typeof to === "string") expect(result.location, path).toBe(to);
+    if (typeof to === "function") expect(result.location, path).toBe(to(path));
+    else if (typeof to === "string") expect(result.location, path).toBe(to);
     else expect(result.location, path).toMatch(to);
   }
   for (const path of apis) {
@@ -214,7 +224,7 @@ describe("a session cookie edited by hand", () => {
     // Positive control: the untouched cookie, with the same unusable refresh token, is accepted.
     await expectRefused(
       forged((session) => session),
-      "/auth/two-factor",
+      challengeFor,
       403,
       "second-factor",
     );
@@ -230,7 +240,7 @@ describe("a session cookie edited by hand", () => {
         ],
       },
     }));
-    await expectRefused(edited, "/auth/two-factor", 403, "second-factor");
+    await expectRefused(edited, challengeFor, 403, "second-factor");
     // Positive control: an untouched aal2 session of the same member gets in.
     await expectAllowed(sessionBrowserFor(await signInOnce(hr)));
   });

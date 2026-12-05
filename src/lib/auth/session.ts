@@ -1,5 +1,6 @@
 import "server-only";
 
+import { headers } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 import { cache } from "react";
@@ -31,6 +32,7 @@ import {
   type Refusal,
   type Viewer,
 } from "./access";
+import { requestPathHeader, safeReturnTo } from "./redirect";
 import { freshProof, freshChallengePath } from "./two-factor";
 import { verifySession, type AuthClient, type VerifiedSession } from "./verified-session";
 
@@ -191,6 +193,23 @@ export function viewerAfterSignIn(supabase: AuthClient) {
   return viewerFor(supabase);
 }
 
+/**
+ * The page being opened, as the proxy named it, when it is one to come back to after the
+ * challenge (never on a prefetch, which the proxy does not see): a path alone (a query would carry
+ * a page link, so the member returns to the first page), and one safeReturnTo accepts. Null
+ * otherwise, and the challenge returns home.
+ */
+async function pageToReturnTo(): Promise<string | null> {
+  const requestHeaders = await headers();
+  // A prefetch skips the proxy, so its path header was never replaced: it is not read.
+  const prefetch =
+    requestHeaders.has("next-router-prefetch") || requestHeaders.get("purpose") === "prefetch";
+  if (prefetch) return null;
+  const path = requestHeaders.get(requestPathHeader);
+  if (!path || /[?#]/.test(path)) return null;
+  return safeReturnTo(path, "") || null;
+}
+
 async function requireAccess(area: AccessArea): Promise<AuthorizedViewer> {
   const viewer = await getViewer();
   const decision = decideAccess(viewer, area);
@@ -204,7 +223,7 @@ async function requireAccess(area: AccessArea): Promise<AuthorizedViewer> {
     case "unavailable":
       return redirect(unavailablePath);
     case "second-factor":
-      return redirect(secondFactorPath(viewer?.reason));
+      return redirect(secondFactorPath(viewer?.reason, await pageToReturnTo()));
     case "no-membership":
     case "disabled":
     case "forbidden":

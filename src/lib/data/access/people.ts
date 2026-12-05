@@ -132,36 +132,43 @@ export async function getPerson(caps: Capabilities, personId: string): Promise<P
 }
 
 export type DirectoryInclude = "current" | "all";
-export type DirectoryPage = { people: PersonView[]; next: string | null };
 
 /**
- * Where a directory page ended: the last record's sort values and id, and the list it belongs to.
- * The names are ones this viewer was just shown, so the link reveals nothing new; it carries no
- * version or other field, so it cannot be used to learn whether a record changed.
+ * One page of a list. `listChanged` is set, with no people and no next link, when the record the
+ * previous page ended on has left this list since: removed, anonymised, or no longer matching the
+ * filter. It is an outcome, not a refusal: the caller starts again from the first page.
  */
-type DirectoryLink =
-  | {
-      phase: 1;
-      family: string;
-      given: string;
-      id: string;
-      departmentId: string | null;
-      include: DirectoryInclude;
-    }
-  | { phase: 2; id: string; departmentId: string | null; include: "all" };
+export type DirectoryPage = { people: PersonView[]; next: string | null; listChanged?: true };
+
+const listChanged = (): DirectoryPage => ({ people: [], next: null, listChanged: true });
+
+/**
+ * Where a directory page ended: the phase, the last record's id, and the list it belongs to. It
+ * holds no name or other field of the record; the next page reads that record again for its
+ * current sort values, so a URL, a log line or a history entry never carries a name.
+ */
+type DirectoryLink = {
+  phase: 1 | 2;
+  id: string;
+  departmentId: string | null;
+  include: DirectoryInclude;
+};
 
 const isShortText = (value: unknown) => typeof value === "string" && value.length <= 240;
 
-/** The link's fields, or null when it is not one this module made. */
-function decodeLink(value: unknown): Record<string, unknown> | null {
+/**
+ * The link's fields when it is one this module made with exactly these keys, else null. Any other
+ * key, such as a sort value from an older link, makes it invalid.
+ */
+function decodeLink(value: unknown, keys: readonly string[]): Record<string, unknown> | null {
   if (typeof value !== "string" || value.length > maxLinkLength || !/^[\w-]+$/.test(value)) {
     return null;
   }
   try {
     const parsed: unknown = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    return Object.keys(record).sort().join() === [...keys].sort().join() ? record : null;
   } catch {
     return null;
   }
@@ -169,44 +176,79 @@ function decodeLink(value: unknown): Record<string, unknown> | null {
 
 const encodeLink = (link: object) => Buffer.from(JSON.stringify(link)).toString("base64url");
 
-function isDirectoryLink(link: Record<string, unknown>): link is DirectoryLink {
-  const keys = Object.keys(link).sort().join();
-  const common =
-    typeof link.id === "string" &&
-    objectIdPattern.test(link.id) &&
-    (link.departmentId === null || isShortText(link.departmentId));
-  if (link.phase === 1) {
-    return (
-      common &&
-      keys === "departmentId,family,given,id,include,phase" &&
-      isShortText(link.family) &&
-      isShortText(link.given) &&
-      (link.include === "current" || link.include === "all")
-    );
-  }
-  return (
-    link.phase === 2 && common && keys === "departmentId,id,include,phase" && link.include === "all"
-  );
-}
+/**
+ * The page link encoding, shared with the history read. An object, not exported functions: it
+ * reads no data, so it has no place in the access matrix.
+ */
+export const pageLinks = Object.freeze({ decode: decodeLink, encode: encodeLink });
+
+const isObjectIdText = (value: unknown): value is string =>
+  typeof value === "string" && objectIdPattern.test(value);
 
 /** The link in `after`, checked against the list being asked for; null on the first page. */
 function directoryLink(
   after: unknown,
-  departmentId: unknown,
+  departmentId: string | null,
   include: DirectoryInclude,
 ): DirectoryLink | null {
   if (after === undefined) return null;
-  const link = decodeLink(after);
-  if (!link || !isDirectoryLink(link)) {
+  const link = decodeLink(after, ["departmentId", "id", "include", "phase"]);
+  if (
+    !link ||
+    !(link.phase === 1 || (link.phase === 2 && link.include === "all")) ||
+    !isObjectIdText(link.id) ||
+    !(link.departmentId === null || isShortText(link.departmentId)) ||
+    !(link.include === "current" || link.include === "all")
+  ) {
     throw new PageLinkRefused("This page link is not valid; start from the first page.");
   }
   if (link.departmentId !== departmentId || link.include !== include) {
     throw new PageLinkRefused("This page link belongs to another list; start from the first page.");
   }
-  return link;
+  return link as DirectoryLink;
 }
 
 const nameSort = { "name.family": 1, "name.given": 1, _id: 1 } as const;
+
+/** A named record's current sort values, or null when it has none. */
+function nameOf(row: Document | null): { family: string; given: string } | null {
+  const name = row?.name as { family?: unknown; given?: unknown } | undefined;
+  return typeof name?.family === "string" && typeof name.given === "string"
+    ? { family: name.family, given: name.given }
+    : null;
+}
+
+/** The keyset condition for the records after one with these sort values. */
+const afterName = (name: { family: string; given: string }, id: string): Document => ({
+  "name.family": { $gte: name.family },
+  $or: [
+    { "name.family": { $gt: name.family } },
+    { "name.family": name.family, "name.given": { $gt: name.given } },
+    { "name.family": name.family, "name.given": name.given, _id: { $gt: new ObjectId(id) } },
+  ],
+});
+
+/** Marks the one-record read that resumes a page, so a profile can tell it from the page read. */
+export const pageAnchorComment = "page anchor";
+
+/**
+ * The record a link ended on, read again under the list's own filter: its name and whether it is
+ * anonymised, nothing else, by _id. Null when it is no longer in the list.
+ */
+function readAnchor(filter: Document, id: string): Promise<Document | null> {
+  return readAccessData(() =>
+    getDatabase()
+      .collection(collections.people)
+      .findOne(
+        { ...filter, _id: new ObjectId(id) },
+        {
+          projection: { "name.family": 1, "name.given": 1, anonymisedAt: 1 },
+          comment: pageAnchorComment,
+          maxTimeMS: readTimeLimitMs,
+        },
+      ),
+  );
+}
 
 /**
  * One page of the directory, sorted by family name, given name and id under one collation (case
@@ -222,11 +264,12 @@ const nameSort = { "name.family": 1, "name.given": 1, _id: 1 } as const;
  * "all". Phase 2 reads the null-name range of the same index, so its cost grows with the number of
  * anonymised records in the list, never with the whole collection.
  *
- * Paging is not a snapshot. The next page continues after the last record's sort values, so a
- * record renamed between pages appears at its new place (once, earlier or later), a record added
- * before that point is not shown, and a removed one simply drops out; nothing here claims a
- * complete list across pages. A malformed link, or one made for another department or include
- * option, is PageLinkRefused.
+ * The link holds the phase and the last record's id only. The next page reads that record again
+ * under the same filter: a renamed record continues from its new place, and one that has been
+ * removed, anonymised (or is no longer anonymised) or no longer matches the filter gives
+ * listChanged. Paging is not a snapshot: a record added or renamed between pages can be shown
+ * once at its new place or not at all, and nothing here claims a complete list across pages. A
+ * malformed link, or one made for another department or include option, is PageLinkRefused.
  */
 export async function listDirectory(
   caps: Capabilities,
@@ -259,6 +302,21 @@ export async function listDirectory(
     if (!departmentId) return { people: [], next: null };
     filter.departmentId = departmentId;
   }
+
+  // The record the previous page ended on, as it is now.
+  let anchorName: { family: string; given: string } | null = null;
+  if (link) {
+    const anchor = await readAnchor(filter, link.id);
+    if (!anchor) return listChanged();
+    const anonymised = anchor.anonymisedAt !== undefined;
+    if (link.phase === 1) {
+      anchorName = nameOf(anchor);
+      if (anonymised || !anchorName) return listChanged();
+    } else if (!anonymised || nameOf(anchor)) {
+      return listChanged();
+    }
+  }
+
   const tier: Tier = caps.isHr ? "listing" : "directory";
   const read = (query: Document, count: number) =>
     readAccessData(() =>
@@ -282,19 +340,8 @@ export async function listDirectory(
       {
         ...filter,
         anonymisedAt: { $exists: false },
-        ...(link
-          ? {
-              "name.family": { $gte: link.family },
-              $or: [
-                { "name.family": { $gt: link.family } },
-                { "name.family": link.family, "name.given": { $gt: link.given } },
-                {
-                  "name.family": link.family,
-                  "name.given": link.given,
-                  _id: { $gt: new ObjectId(link.id) },
-                },
-              ],
-            }
+        ...(link && anchorName
+          ? afterName(anchorName, link.id)
           : { "name.family": { $type: "string" } }),
       },
       limit + 1,
@@ -316,22 +363,15 @@ export async function listDirectory(
 
   const page = rows.slice(0, limit);
   const last = page.at(-1);
-  let next: string | null = null;
-  if (rows.length > limit && last) {
-    const id = String(last.row._id);
-    next = encodeLink(
-      last.phase === 1
-        ? {
-            phase: 1,
-            family: String(last.row.name.family),
-            given: String(last.row.name.given),
-            id,
-            departmentId: departmentKey,
-            include,
-          }
-        : { phase: 2, id, departmentId: departmentKey, include },
-    );
-  }
+  const next =
+    rows.length > limit && last
+      ? encodeLink({
+          phase: last.phase,
+          id: String(last.row._id),
+          departmentId: departmentKey,
+          include,
+        })
+      : null;
   return { people: page.map(({ row }) => view(row, tier)), next };
 }
 
@@ -368,24 +408,17 @@ export async function listMyTeam(caps: Capabilities): Promise<PersonView[]> {
 }
 
 /**
- * Where a team page ended: the last report's sort values and id, and whose team it is. It carries
- * no tier: the tier is decided again from the viewer's capabilities on every page, so a link can
- * never widen what a viewer reads, and a changed role applies from the next page.
+ * Where a team page ended: whose team it is and the last report's id, nothing else. It carries no
+ * name and no tier: the next page reads that report again for its current sort values, and the
+ * tier is decided again from the viewer's capabilities, so a link can never widen what a viewer
+ * reads, and a changed role applies from the next page.
  */
-type ReportsLink = { personId: string; family: string; given: string; id: string };
+type ReportsLink = { personId: string; id: string };
 
 function reportsLink(after: unknown, personId: string): ReportsLink | null {
   if (after === undefined) return null;
-  const link = decodeLink(after);
-  if (
-    !link ||
-    Object.keys(link).sort().join() !== "family,given,id,personId" ||
-    !isShortText(link.personId) ||
-    !isShortText(link.family) ||
-    !isShortText(link.given) ||
-    typeof link.id !== "string" ||
-    !objectIdPattern.test(link.id)
-  ) {
+  const link = decodeLink(after, ["id", "personId"]);
+  if (!link || !isShortText(link.personId) || !isObjectIdText(link.id)) {
     throw new PageLinkRefused("This page link is not valid; start from the first page.");
   }
   if (link.personId !== personId) {
@@ -404,9 +437,10 @@ function reportsLink(after: unknown, personId: string): ReportsLink | null {
  * - Anyone else, or a manager asking about another person, is refused before any read, so the
  *   refusal is the same whether that person exists or not.
  * The reports are the people whose managerId is that person, the relation getPerson uses for the
- * related fields. Leavers are not listed; HR finds them in the directory under "all". Paging is
- * not a snapshot, as for the directory. A malformed link, or one made for another person's team,
- * is PageLinkRefused.
+ * related fields. Leavers are not listed; HR finds them in the directory under "all". The link
+ * holds the last report's id only and is resumed as the directory's is: a report who has left
+ * this team (or whose id is from another team) gives listChanged, with no record read for the
+ * viewer. A malformed link, or one made for another person's team, is PageLinkRefused.
  */
 export async function listReports(
   caps: Capabilities,
@@ -426,30 +460,23 @@ export async function listReports(
   const managerId = toObjectId(personId);
   if (!managerId) return { people: [], next: null };
 
+  const filter: Document = {
+    managerId,
+    employmentStatus: { $in: ["active", "on_leave"] },
+    anonymisedAt: { $exists: false },
+  };
+  let anchorName: { family: string; given: string } | null = null;
+  if (link) {
+    anchorName = nameOf(await readAnchor(filter, link.id));
+    if (!anchorName) return listChanged();
+  }
+
   const tier: Tier = caps.isHr ? "full" : "related";
   const rows = await readAccessData(() =>
     getDatabase()
       .collection(collections.people)
       .find(
-        {
-          managerId,
-          employmentStatus: { $in: ["active", "on_leave"] },
-          anonymisedAt: { $exists: false },
-          ...(link
-            ? {
-                "name.family": { $gte: link.family },
-                $or: [
-                  { "name.family": { $gt: link.family } },
-                  { "name.family": link.family, "name.given": { $gt: link.given } },
-                  {
-                    "name.family": link.family,
-                    "name.given": link.given,
-                    _id: { $gt: new ObjectId(link.id) },
-                  },
-                ],
-              }
-            : {}),
-        },
+        { ...filter, ...(link && anchorName ? afterName(anchorName, link.id) : {}) },
         {
           projection: projectionOf(tier),
           sort: nameSort,
@@ -463,15 +490,7 @@ export async function listReports(
   );
   const page = rows.slice(0, limit);
   const last = page.at(-1);
-  const next =
-    rows.length > limit && last
-      ? encodeLink({
-          personId,
-          family: String(last.name.family),
-          given: String(last.name.given),
-          id: String(last._id),
-        })
-      : null;
+  const next = rows.length > limit && last ? encodeLink({ personId, id: String(last._id) }) : null;
   return { people: page.map((row) => view(row, tier)), next };
 }
 

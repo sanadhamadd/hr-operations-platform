@@ -7,6 +7,7 @@ vi.mock("server-only", () => ({}));
 import { listHistory, type AuditTarget } from "@/lib/data/access/audit";
 import {
   listDirectory,
+  pageAnchorComment,
   PageLinkRefused,
   ReadRefused,
   type DirectoryInclude,
@@ -29,9 +30,10 @@ import {
 } from "./fixtures";
 
 /*
- * Paging the directory and history past one page (D3, Hunter T8a M1 and M2): every record once, in
- * the order an unpaged query under the same collation gives, with links that belong to one list
- * only, and each page read in order from an index.
+ * Paging the directory and history past one page: every record once, in the order an unpaged
+ * query under the same collation gives, with links that belong to one list only, hold no name or
+ * account id, and resume from the record they ended on as it is now; each page is read in order
+ * from an index.
  */
 
 let db: TestDatabase;
@@ -43,6 +45,7 @@ const departments = {} as Record<"d200" | "d201" | "d400" | "renames", string>;
 const departmentIds = {} as Record<keyof typeof departments, unknown>;
 let personTarget: AuditTarget;
 let membershipTarget: AuditTarget;
+let otherTarget: AuditTarget;
 
 // Case, accents, a combining accent, "ß" and particles, so the collation decides the order.
 const families = [
@@ -130,6 +133,7 @@ beforeAll(async () => {
   const subject = await addMember(root, org);
   const other = await addPerson(root, org);
   personTarget = { type: "person", id: String(subject.person._id) };
+  otherTarget = { type: "person", id: String(other._id) };
   membershipTarget = { type: "membership", id: subject.authUserId };
   const start = Date.parse("2026-01-01T09:00:00Z");
   const events: Document[] = [];
@@ -286,6 +290,100 @@ describe("directory paging", () => {
   });
 });
 
+const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+
+/** A department of its own with these families, given name "Ana", for one test to change. */
+async function freshDepartment(familyNames: string[]) {
+  const departmentId = org.newId();
+  const people: Document[] = [];
+  for (const family of familyNames) {
+    people.push(await addPerson(root, org, { departmentId, name: { given: "Ana", family } }));
+  }
+  const byFamily = (family: string) => people.find((person) => person.name.family === family)!;
+  return { departmentId: String(departmentId), raw: departmentId, byFamily };
+}
+
+describe("a page link whose record has left the list", () => {
+  const people = () => root.collection<Document>(collections.people);
+  const changed = { people: [], next: null, listChanged: true };
+
+  it.each([
+    ["removed", (person: Document) => people().deleteOne({ _id: person._id })],
+    ["anonymised", (person: Document) => anonymise(person)],
+    [
+      "a leaver, under current",
+      (person: Document) =>
+        people().updateOne(
+          { _id: person._id },
+          { $set: { employmentStatus: "terminated", leftOn: new Date("2026-06-30") } },
+        ),
+    ],
+    [
+      "moved to another department",
+      (person: Document) =>
+        people().updateOne({ _id: person._id }, { $set: { departmentId: org.newId() } }),
+    ],
+  ])("gives listChanged, with no record, when it was %s", async (_case, change) => {
+    const list = await freshDepartment(["Adams", "Baker", "Clark", "Davis"]);
+    const first = await listDirectory(v.hr, { departmentId: list.departmentId, limit: 2 });
+    await change(list.byFamily("Baker"));
+    await expect(
+      listDirectory(v.hr, { departmentId: list.departmentId, limit: 2, after: first.next! }),
+    ).resolves.toEqual(changed);
+  });
+
+  it("gives listChanged when a phase-2 record a page ended on is gone", async () => {
+    const list = await freshDepartment(["Adams"]);
+    const anonymised: Document[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const person = await addPerson(root, org, { departmentId: list.raw });
+      await anonymise(person);
+      anonymised.push(person);
+    }
+    const options = { departmentId: list.departmentId, include: "all" as const, limit: 2 };
+    const first = await listDirectory(v.hr, options);
+    const anchor = first.people.at(-1)!;
+    expect(anchor.anonymisedAt).toBeInstanceOf(Date);
+    expect(JSON.parse(Buffer.from(first.next!, "base64url").toString()).phase).toBe(2);
+    await people().deleteOne({
+      _id: anonymised.find((person) => String(person._id) === anchor.id)!._id,
+    });
+    await expect(listDirectory(v.hr, { ...options, after: first.next! })).resolves.toEqual(changed);
+  });
+
+  it("continues from a renamed record's new place, without repeating it", async () => {
+    const list = await freshDepartment(["Adams", "Baker", "Clark", "Davis", "Evans"]);
+    const first = await listDirectory(v.hr, { departmentId: list.departmentId, limit: 2 });
+    // Baker, where the page ended, becomes Cooper: the next page starts after Cooper.
+    await people().updateOne(
+      { _id: list.byFamily("Baker")._id },
+      { $set: { "name.family": "Cooper" } },
+    );
+    const next = await listDirectory(v.hr, {
+      departmentId: list.departmentId,
+      limit: 10,
+      after: first.next!,
+    });
+    expect(next.listChanged).toBeUndefined();
+    expect(next.people.map((person) => person.name?.family)).toEqual(["Davis", "Evans"]);
+  });
+
+  it("keeps the two outcomes apart: a changed list resolves, an invalid link is refused", async () => {
+    const list = await freshDepartment(["Adams", "Baker", "Clark"]);
+    const first = await listDirectory(v.hr, { departmentId: list.departmentId, limit: 1 });
+    await people().deleteOne({ _id: list.byFamily("Adams")._id });
+    const after = first.next!;
+    const result = await listDirectory(v.hr, { departmentId: list.departmentId, after });
+    expect(result.listChanged).toBe(true);
+
+    const refused = await listDirectory(v.hr, {
+      departmentId: list.departmentId,
+      after: encode({ phase: 1, family: "A", given: "B", id: "0".repeat(24) }),
+    }).catch((error) => error);
+    expect(refused).toBeInstanceOf(PageLinkRefused);
+  });
+});
+
 describe("directory page links", () => {
   async function linkFor(caps: Capabilities, options: Parameters<typeof listDirectory>[1]) {
     const { next } = await listDirectory(caps, { limit: 2, ...options });
@@ -322,7 +420,6 @@ describe("directory page links", () => {
     );
   });
 
-  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const id = "0123456789abcdef01234567";
   it.each([
     ["not base64url", "%%%"],
@@ -333,41 +430,17 @@ describe("directory page links", () => {
       "a phase 2 link under current",
       encode({ phase: 2, id, departmentId: null, include: "current" }),
     ],
+    ["an extra field", encode({ phase: 1, id, departmentId: null, include: "current", v: 1 })],
     [
-      "an extra field",
-      encode({
-        phase: 1,
-        family: "A",
-        given: "B",
-        id,
-        departmentId: null,
-        include: "current",
-        v: 1,
-      }),
+      "an older link with sort values",
+      encode({ phase: 1, family: "A", given: "B", id, departmentId: null, include: "current" }),
     ],
     [
       "a malformed id",
-      encode({
-        phase: 1,
-        family: "A",
-        given: "B",
-        id: { $gt: "" },
-        departmentId: null,
-        include: "current",
-      }),
+      encode({ phase: 1, id: { $gt: "" }, departmentId: null, include: "current" }),
     ],
-    [
-      "an operator for a name",
-      encode({
-        phase: 1,
-        family: { $gt: "" },
-        given: "B",
-        id,
-        departmentId: null,
-        include: "current",
-      }),
-    ],
-    ["a history link", encode({ at: 1, id, targets: [] })],
+    ["a phase 3", encode({ phase: 3, id, departmentId: null, include: "all" })],
+    ["a history link", encode({ id })],
     ["an overlong value", "A".repeat(2000)],
     ["a non-string", 42],
   ])("refuses %s", async (_case, after) => {
@@ -384,16 +457,33 @@ describe("directory page links", () => {
     expect(error).not.toBeInstanceOf(PageLinkRefused);
   });
 
-  it("carries no version or other field beyond the sort values, id and list", async () => {
-    const link = await linkFor(v.hr, { departmentId: departments.d200 });
-    expect(Object.keys(JSON.parse(Buffer.from(link, "base64url").toString())).sort()).toEqual([
-      "departmentId",
-      "family",
-      "given",
-      "id",
-      "include",
-      "phase",
-    ]);
+  it("carries the phase, the id and the list only: no name or other field", async () => {
+    // 140 at a time over d400's 442 records: the third link ends in the anonymised phase.
+    const links: string[] = [await linkFor(v.hr, { departmentId: departments.d200 })];
+    let after: string | undefined;
+    do {
+      const page = await listDirectory(v.hr, {
+        departmentId: departments.d400,
+        include: "all",
+        limit: 140,
+        after,
+      });
+      after = page.next ?? undefined;
+      if (after) links.push(after);
+    } while (after);
+    const phases = links.map((link) => JSON.parse(Buffer.from(link, "base64url").toString()).phase);
+    expect(phases).toContain(1);
+    expect(phases).toContain(2);
+    for (const link of links) {
+      const decoded = Buffer.from(link, "base64url").toString();
+      expect(Object.keys(JSON.parse(decoded)).sort()).toEqual([
+        "departmentId",
+        "id",
+        "include",
+        "phase",
+      ]);
+      for (const family of families) expect(decoded).not.toContain(family);
+    }
   });
 });
 
@@ -436,23 +526,56 @@ describe("history paging", () => {
     expect(ids).toEqual(await unpagedHistory([membershipTarget]));
   });
 
-  it("refuses a link made for other targets, in either direction, or malformed", async () => {
-    const both = (await listHistory(v.hr, [personTarget, membershipTarget], { limit: 5 })).next!;
-    const one = (await listHistory(v.hr, [personTarget], { limit: 5 })).next!;
-    for (const [targets, before] of [
-      [[personTarget], both],
-      [[membershipTarget, personTarget], both],
-      [[personTarget, membershipTarget], one],
-      [[personTarget], "%%%"],
-      [
-        [personTarget],
-        Buffer.from(JSON.stringify({ at: "x", id: "y", targets: [] })).toString("base64url"),
-      ],
-    ] as const) {
-      await expect(listHistory(v.hr, [...targets], { before })).rejects.toBeInstanceOf(
-        PageLinkRefused,
-      );
-    }
+  it("holds the last event's id only: no target and no account id", async () => {
+    const link = (await listHistory(v.hr, [personTarget, membershipTarget], { limit: 5 })).next!;
+    const decoded = Buffer.from(link, "base64url").toString();
+    expect(Object.keys(JSON.parse(decoded))).toEqual(["id"]);
+    expect(decoded).not.toContain(membershipTarget.id);
+    expect(decoded).not.toContain(personTarget.id);
+  });
+
+  it.each([
+    ["not base64url", "%%%"],
+    ["an older link with targets", encode({ at: 1, id: "0".repeat(24), targets: [] })],
+    ["an extra field", encode({ id: "0".repeat(24), at: 1 })],
+    ["a malformed id", encode({ id: { $gt: "" } })],
+  ])("refuses %s", async (_case, before) => {
+    await expect(listHistory(v.hr, [personTarget], { before })).rejects.toBeInstanceOf(
+      PageLinkRefused,
+    );
+  });
+
+  it("gives listChanged, with no event, for another person's event id", async () => {
+    const foreign = (await listHistory(v.hr, [otherTarget], { limit: 2 })).next!;
+    const page = await listHistory(v.hr, [personTarget, membershipTarget], { before: foreign });
+    expect(page).toEqual({ events: [], next: null, listChanged: true });
+  });
+
+  it("gives listChanged when the event a page ended on is gone", async () => {
+    const subject = await addPerson(root, org);
+    const target: AuditTarget = { type: "person", id: String(subject._id) };
+    const auditEvents = root.collection<Document>(collections.auditEvents);
+    const inserted = await auditEvents.insertMany(
+      [1, 2, 3, 4, 5].map((i) => ({
+        at: new Date(Date.parse("2026-02-01T09:00:00Z") + i * 60_000),
+        actor: { kind: "cli" },
+        action: "person.update",
+        target: { type: "person", id: subject._id },
+        before: null,
+        after: { sequence: i },
+        requestId: `req-anchor-${i}`,
+      })),
+    );
+    const first = await listHistory(v.hr, [target], { limit: 2 });
+    const anchorId = Object.values(inserted.insertedIds).find(
+      (id) => String(id) === first.events.at(-1)!.id,
+    );
+    await auditEvents.deleteOne({ _id: anchorId });
+    expect(await listHistory(v.hr, [target], { before: first.next! })).toEqual({
+      events: [],
+      next: null,
+      listChanged: true,
+    });
   });
 
   it("refuses a non-HR viewer before reading the link", async () => {
@@ -492,7 +615,14 @@ describe("every page is read in order from an index, first and resumed", () => {
     index: RegExp,
     read: () => Promise<unknown>,
   ): Promise<void> {
-    const plans = await plansOf(collection, read);
+    const all = await plansOf(collection, read);
+    // The resume read of one record by _id is checked on its own: it uses an index, never a scan.
+    const anchors = all.filter((plan) => plan.command?.comment === pageAnchorComment);
+    for (const anchor of anchors) {
+      expect(anchor.planSummary).toMatch(/IDHACK|IXSCAN/);
+      expect(anchor.planSummary).not.toMatch(/COLLSCAN/);
+    }
+    const plans = all.filter((plan) => plan.command?.comment !== pageAnchorComment);
     expect(plans.length).toBeGreaterThan(0);
     for (const plan of plans) {
       expect(plan.planSummary).toMatch(index);

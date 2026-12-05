@@ -5,20 +5,25 @@ import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import { ensurePersonCommand } from "@/lib/auth/provisioning";
 
+import { nextCode } from "./factor-trust";
 import {
+  Browser,
   createTestUser,
   deleteTestUsers,
+  enrolledFactorOf,
   expectNoCredentialLeaks,
   signedInBrowser,
+  signIn,
   stores,
   terminatePerson,
-  type Browser,
+  trustFactors,
   type TestUser,
 } from "./support";
 
 /*
- * The read-only HR People pages over HTTP: who may open them, how they answer, and that paging,
- * whose links carry a name, leaves no name in the application's own log.
+ * The read-only HR People pages over HTTP: who may open them, how they answer, where an HR member
+ * whose second factor is pending is sent, and that paging links hold no name, in the page, the
+ * sign-in redirect or the application's own log.
  */
 
 const serverLogPath = inject("serverLogPath");
@@ -90,6 +95,10 @@ afterAll(async () => {
 /** The HTML without the markers React puts between adjacent pieces of text. */
 const visibleText = (html: string) => html.replaceAll("<!-- -->", "");
 
+/** The fields of a page link, decoded as anyone holding the URL could. */
+const linkFields = (link: string): string =>
+  Buffer.from(decodeURIComponent(link), "base64url").toString("utf8");
+
 /** Every page of a paged list, following its Next links, as the browser would. */
 async function walk(browser: Browser, start: string): Promise<string[]> {
   const bodies: string[] = [];
@@ -101,6 +110,13 @@ async function walk(browser: Browser, start: string): Promise<string[]> {
     expect(bodies.length, "paging must end").toBeLessThan(40);
     const next = response.body.match(/<a href="([^"]+)" rel="noreferrer">Next page<\/a>/);
     path = next ? next[1].replaceAll("&amp;", "&") : null;
+    // The link holds ids and the filter only: no fixture name, decoded or not.
+    const link = path?.match(/[?&](?:after|before)=([^&]+)/)?.[1];
+    if (link) {
+      expect(path).not.toContain(marker);
+      expect(linkFields(link)).not.toContain(marker);
+      expect(linkFields(link)).not.toContain("Paging");
+    }
   }
   return bodies;
 }
@@ -127,6 +143,82 @@ describe("employees and managers", () => {
       }
     },
   );
+});
+
+describe("HR members whose second factor is pending", () => {
+  const pages = () => ["/admin/people", ...personPages(rootId)];
+  const challengeFor = (path: string) =>
+    `/auth/two-factor?${new URLSearchParams({ returnTo: path })}`;
+
+  async function expectNoPage(browser: Browser, path: string) {
+    const rsc = await browser.rsc(path);
+    expect(rsc.body, path).not.toContain("Everyone in the organisation");
+    expect(rsc.body, path).not.toContain(marker);
+  }
+
+  it(
+    "with a code to enter, are sent to the challenge, which returns them to the page they opened",
+    { timeout: 60_000 },
+    async () => {
+      const member = await createTestUser("hr", "people-pages-challenge");
+      const browser = new Browser();
+      expect((await signIn(browser, member)).location).toBe("/auth/two-factor");
+      for (const path of pages()) {
+        const response = await browser.get(path);
+        expect(response.status, path).toBe(307);
+        expect(response.location, path).toBe(challengeFor(path));
+        expect(response.body, path).not.toContain("Everyone in the organisation");
+        await expectNoPage(browser, path);
+        // A header the browser sends in place of the proxy's is replaced, not believed.
+        const forged = await browser.get(path, { "x-request-path": "//evil.example" });
+        expect(forged.location, path).toBe(challengeFor(path));
+      }
+      // A paged URL returns to its first page: the path goes back, the page link does not.
+      const paged = await browser.get("/admin/people?include=all&after=eyJpZCI6IngifQ");
+      expect(paged.location).toBe(challengeFor("/admin/people"));
+
+      const team = `/admin/people/${rootId}/team`;
+      const challenge = await browser.get(challengeFor(team));
+      expect(challenge.body).toContain(`name="returnTo" value="${team}"`);
+      const verified = await browser.postForm("/auth/two-factor/verify", {
+        code: await nextCode(enrolledFactorOf(member)),
+        returnTo: team,
+      });
+      expect(verified.status).toBe(303);
+      expect(verified.location).toBe(team);
+      expect((await browser.get(team)).status).toBe(200);
+    },
+  );
+
+  it.each([
+    [
+      "with no authenticator yet (enrol)",
+      async () => {
+        const member = await createTestUser("hr", "people-pages-enrol", { secondFactor: false });
+        const browser = new Browser();
+        expect((await signIn(browser, member)).location).toBe("/access-denied");
+        return browser;
+      },
+    ],
+    [
+      "whose authenticator is no longer trusted (reset-needed)",
+      async () => {
+        const member = await createTestUser("hr", "people-pages-reset");
+        const browser = await signedInBrowser(member);
+        await trustFactors(member, []);
+        return browser;
+      },
+    ],
+  ])("%s, are sent to access-denied from every page", async (_case, browserFor) => {
+    const browser = await browserFor();
+    for (const path of pages()) {
+      const response = await browser.get(path);
+      expect(response.status, path).toBe(307);
+      expect(response.location, path).toBe("/access-denied");
+      expect(response.body, path).not.toContain("Everyone in the organisation");
+      await expectNoPage(browser, path);
+    }
+  });
 });
 
 describe("HR", () => {
@@ -172,6 +264,25 @@ describe("HR", () => {
     const history = visibleText((await hrBrowser.get(`/admin/people/${walkerId}/history`)).body);
     expect(history).toContain("Person added");
     expect(history).toContain("by Command line");
+  });
+
+  it("sends a signed-out visitor on a paged URL to sign in with no name in next", async () => {
+    const first = await hrBrowser.get("/admin/people?include=all");
+    const after = first.body.match(/after=([^"&]+)/)?.[1];
+    expect(after).toBeDefined();
+    const response = await new Browser().get(`/admin/people?include=all&after=${after}`);
+    expect(response.status).toBe(307);
+    const next = new URL(response.location!, "http://app.invalid").searchParams.get("next")!;
+    expect(next.startsWith("/admin/people?")).toBe(true);
+    const link = new URLSearchParams(next.split("?")[1]).get("after")!;
+    expect(Object.keys(JSON.parse(linkFields(link))).sort()).toEqual([
+      "departmentId",
+      "id",
+      "include",
+      "phase",
+    ]);
+    expect(next).not.toContain(marker);
+    expect(linkFields(link)).not.toContain(marker);
   });
 
   it("leaves no fixture name in the application's log after paging", () => {
