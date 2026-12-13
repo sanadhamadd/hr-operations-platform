@@ -30,7 +30,7 @@ import {
 } from "./fixtures";
 
 /*
- * A person's team (T8a2): paged in the directory's order, HR for anyone, a manager for their own
+ * A person's team: paged in the directory's order, HR for anyone, a manager for their own
  * team only, and the HR-only account read.
  */
 

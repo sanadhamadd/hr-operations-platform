@@ -201,7 +201,7 @@ describe("the pending viewers", () => {
     expect(isCapabilities(viewers[kind])).toBe(false);
   });
 
-  // B's T10a1c note 6: T8a2's reads refuse them too.
+  // The account, membership and reports reads refuse them too.
   it.each(["getPersonAccount", "getMembership", "listReports"])(
     "are refused by every %s entry",
     (fn) => {

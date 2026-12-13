@@ -164,7 +164,7 @@ describe("role changes", () => {
     });
   });
 
-  // Promotion to hr comes from the command line, next to people.manage (decisions.md, Q1).
+  // Promotion to hr comes from the command line, next to people.manage.
   it("refuses promotion to hr from the application, writing nothing", async () => {
     const employee = await addMember({ role: "employee", permissions: [] });
     const before = await guardVersion();
@@ -244,7 +244,8 @@ describe("the members who manage people", () => {
   });
 
   // Enabling a disabled hr membership is allowed from the application: the role was given by the
-  // command line and enabling does not change it (decisions.md, T8b1; fresh proof comes in T8b3).
+  // command line and enabling does not change it. In the application, enabling stays behind a fresh
+  // code.
   it("let a grant revoked by the command line stay dormant through disable and enable", async () => {
     const holder = await addMember();
     await root
@@ -267,7 +268,7 @@ describe("the members who manage people", () => {
 // Demoting, disabling or terminating a grant holder is refused until the command line revokes the
 // grant, so no change in the application can end the last manager's ability to act. The forced
 // races on revoking live in provisioner-races.test.ts.
-describe("a grant holder leaving the organisation (Hunter T6a3 M1)", () => {
+describe("a grant holder leaving the organisation", () => {
   const revoke = (userId: string) =>
     root
       .collection<{ _id: string } & Document>(collections.permissions)
@@ -461,7 +462,7 @@ describe("disabling and enabling", () => {
   });
 });
 
-describe("the connection (Hunter M4)", () => {
+describe("the connection", () => {
   it("refuses to run over the application user's connection", async () => {
     const app = await db.as("app");
     expect(() =>
@@ -471,7 +472,7 @@ describe("the connection (Hunter M4)", () => {
 });
 
 describe("attempt 2 fixes", () => {
-  it("refuses a second invitation before sending it (Hunter M2)", async () => {
+  it("refuses a second invitation before sending it", async () => {
     const person = await addPerson();
     await service.invite(hr.user, String(person._id), "employee");
     await expect(service.invite(hr.user, String(person._id), "employee")).rejects.toMatchObject({
@@ -497,7 +498,7 @@ describe("attempt 2 fixes", () => {
   });
 
   it.each([["has left", { employmentStatus: "terminated", leftOn: new Date("2026-06-30") }]])(
-    "refuses to enable a membership whose person %s, without unbanning (Hunter M1)",
+    "refuses to enable a membership whose person %s, without unbanning",
     async (_case, change) => {
       const other = await addMember({ role: "employee", permissions: [], status: "disabled" });
       await root
@@ -511,7 +512,7 @@ describe("attempt 2 fixes", () => {
     },
   );
 
-  it("refuses to enable a membership whose person is anonymised (Hunter M1)", async () => {
+  it("refuses to enable a membership whose person is anonymised", async () => {
     const other = await addMember({ role: "employee", permissions: [], status: "disabled" });
     await root.collection(collections.people).updateOne(
       { _id: other.person._id as never },
@@ -530,7 +531,7 @@ describe("attempt 2 fixes", () => {
     expect(fake.calls).toEqual([]);
   });
 
-  it("checks the version before lifting the ban (Hunter L4)", async () => {
+  it("checks the version before lifting the ban", async () => {
     const other = await addMember({ role: "employee", permissions: [], status: "disabled" });
     await expect(service.enable(hr.user, other.userId, 7)).rejects.toMatchObject({
       code: "conflict",
@@ -538,7 +539,7 @@ describe("attempt 2 fixes", () => {
     expect(fake.calls).toEqual([]);
   });
 
-  it("names the same people admin user as the setup code (Hunter L6)", () => {
+  it("names the same people admin user as the setup code", () => {
     expect(peopleAdminUser).toBe(userNames.peopleAdmin);
   });
 });
@@ -564,7 +565,7 @@ describe("grants in their own collection", () => {
   });
 });
 
-describe("a change that cannot finish in time (Hunter T6a1 L5)", () => {
+describe("a change that cannot finish in time", () => {
   it("reports busy, and writes nothing", async () => {
     const other = await addMember({ role: "employee", permissions: [] });
     const slow = createPeopleServiceWithTestHooks(
@@ -583,7 +584,7 @@ describe("a change that cannot finish in time (Hunter T6a1 L5)", () => {
   });
 });
 
-describe("who counts as able to manage people (Hunter T6a2 M2)", () => {
+describe("who counts as able to manage people", () => {
   it("leaves out a grant holder whose person has left", async () => {
     await root.collection(collections.memberships).deleteMany({});
     const a = await addMember();
@@ -592,7 +593,7 @@ describe("who counts as able to manage people (Hunter T6a2 M2)", () => {
       .collection(collections.people)
       .updateOne({ _id: gone.person._id as never }, { $set: leaving });
 
-    // A cannot end their own employment (decisions.md, Q2), and the leaver's grant does not count
+    // A cannot end their own employment from the application, and the leaver's grant does not count
     // for anyone.
     await expect(
       service.updatePerson(a.user, String(a.person._id), 1, leaving, terminating),

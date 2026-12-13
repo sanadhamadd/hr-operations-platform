@@ -12,7 +12,7 @@ import { createTestDatabase, type TestDatabase } from "./support";
 
 /*
  * A read held past its time limit, on the real server, ends as DataUnavailable within about the
- * limit, not when the query would have finished (A5). The read is held by a server-side sleep. If
+ * limit, not when the query would have finished. The read is held by a server-side sleep. If
  * the server refuses server-side JavaScript, the case is skipped with a warning, never silently;
  * the unit test in src/lib/data/access/data-unavailable.test.ts covers the mapping either way.
  */

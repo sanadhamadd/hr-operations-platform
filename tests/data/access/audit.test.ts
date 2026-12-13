@@ -105,7 +105,7 @@ describe("listHistory", () => {
     expect(await listHistory(viewers.hr, [target] as never)).toEqual({ events: [], next: null });
   });
 
-  it("never sends an object that only looks like an id to the query (Hunter T5a2 L1)", async () => {
+  it("never sends an object that only looks like an id to the query", async () => {
     const lookalike = { $ne: null, toString: () => subject.authUserId };
     expect(await listHistory(viewers.hr, [{ type: "membership", id: lookalike }] as never)).toEqual(
       { events: [], next: null },

@@ -25,8 +25,8 @@ vi.mock("server-only", () => ({}));
 
 /*
  * The provisioner's command-line helpers on a freshly seeded database: lookups, the first HR
- * member (Hunter T6a3 L3), the audited authenticator reset, trusting an hr account's
- * authenticators, and a grant forced to overlap a termination of the same person (Hunter T6a3 L4).
+ * member, the audited authenticator reset, trusting an hr account's
+ * authenticators, and a grant forced to overlap a termination of the same person.
  */
 
 let db: TestDatabase;
@@ -62,7 +62,7 @@ const newPerson = (n: string, managerId: string) => ({
   managerId,
 });
 
-describe("the first HR member of a seeded database (Hunter T6a3 L3)", () => {
+describe("the first HR member of a seeded database", () => {
   it("attaches to the seeded root, is granted, and only then can people be added", async () => {
     const rootPerson = await seededRoot();
     const departmentId = (await provisioner.findCode("department", "EXE"))!;
@@ -100,7 +100,7 @@ describe("the first HR member of a seeded database (Hunter T6a3 L3)", () => {
   });
 });
 
-describe("the authenticator reset record (owner default 1, Engineer A's note 2)", () => {
+describe("the authenticator reset record", () => {
   async function hrMember(change: Document = {}) {
     const holder = await people().findOne({
       authUserId: { $exists: false },
@@ -187,7 +187,7 @@ describe("the authenticator reset record (owner default 1, Engineer A's note 2)"
   });
 });
 
-describe("trusting an hr account's authenticators (T10a1b)", () => {
+describe("trusting an hr account's authenticators", () => {
   async function member(role: "hr" | "manager") {
     const holder = await people().findOne({
       authUserId: { $exists: false },
@@ -215,8 +215,7 @@ describe("trusting an hr account's authenticators (T10a1b)", () => {
     expect(await provisioner.trustFactors(userId, [first], { resetAt })).toEqual({ version: 1 });
     expect(await trust(userId)).toMatchObject({ trustedFactorIds: [first], resetAt, version: 1 });
 
-    // Adding a second authenticator must not reopen tokens issued before the reset (Hunter
-    // T10a1b M1).
+    // Adding a second authenticator must not reopen tokens issued before the reset.
     expect(await provisioner.trustFactors(userId, [first, second])).toEqual({ version: 2 });
     expect(await trust(userId)).toMatchObject({
       trustedFactorIds: [first, second],
@@ -224,7 +223,7 @@ describe("trusting an hr account's authenticators (T10a1b)", () => {
       version: 2,
     });
 
-    // Both sides of the record carry the ids and resetAt (Hunter T10a1b L4).
+    // Both sides of the record carry the ids and resetAt.
     expect(await events(userId)).toMatchObject([
       {
         actor: { kind: "cli" },
@@ -339,7 +338,7 @@ const leaving = { employmentStatus: "terminated" as const, leftOn: new Date("202
  * waits. T2, in the application, terminates X: it sees no grant and commits. T1 then goes on from
  * its old snapshot, in which X is still current.
  */
-describe("a command-line grant while the application terminates the same person (Hunter T6a3 L4)", () => {
+describe("a command-line grant while the application terminates the same person", () => {
   async function setting() {
     const actor = uuid();
     const x = uuid();
