@@ -359,7 +359,8 @@ export function assertFreshProof(
  * otherwise 403 { error: "reauthenticate", to } names the challenge that returns to `returnTo`.
  * Pass freshWithin for every change to someone's factors, role or permissions: terminate,
  * return, changeManager, setRole, invite, disable, enable, transferRoot, grant and revoke; and to
- * publish content every member reads. When it is met, the result carries a FreshProof, which the
+ * publish content every member reads, which includes every FAQ change (createFaq, editFaq and
+ * restore), since an FAQ has no draft. When it is met, the result carries a FreshProof, which the
  * data layer's sensitive changes require and check against their own windows. A scan
  * (action-scan.test.ts) checks every exported server action: one whose name starts with one of
  * those, with or without an Action suffix and in any case, or that calls a sensitive change, must
