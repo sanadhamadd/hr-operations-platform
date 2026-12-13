@@ -230,8 +230,9 @@ describe("an HR member", { timeout: 120_000 }, () => {
     expect(JSON.parse(fieldOn(html, "sections")!)).toEqual(edited);
     expect(visibleText(html)).toContain("Version 1 published");
     expect(visibleText(await pageOf("/admin/policies"))).toContain("Draft waiting");
+    // One row in the history table; the page's payload repeats the text, so the cells are counted.
     const history = visibleText(await pageOf(`${page}/history`));
-    expect(history.match(/First issue/g)).toHaveLength(1);
+    expect(history.match(/<td>First issue<\/td>/g)).toHaveLength(1);
   });
 
   it("is told of a conflict when the draft changed since the page was opened", async () => {
