@@ -157,7 +157,7 @@ export function FaqEditor({
         />
       </div>
       <fieldset className={styles.choices}>
-        <legend>Who reads it</legend>
+        <legend>Who reads it (choose at least one)</legend>
         {audienceOptions.map((option) => (
           <label key={option.value}>
             <input
@@ -475,7 +475,7 @@ export function SplitForm({
         />
       </div>
       <fieldset className={styles.choices}>
-        <legend>Who reads it</legend>
+        <legend>Who reads it (choose at least one)</legend>
         {audienceOptions.map((option) => (
           <label key={option.value}>
             <input

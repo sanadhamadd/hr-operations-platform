@@ -183,10 +183,10 @@ describe("the FAQ list", () => {
 });
 
 describe("the FAQ editor", () => {
-  it("starts a new FAQ for everyone, offering departments and published sections", async () => {
+  it("starts a new FAQ with no audience chosen, offering departments and published sections", async () => {
     const [props] = formProps(await html(create), "editor");
     expect(props).toMatchObject({
-      initial: { audiences: ["all"], phrasings: [], linkedSections: [] },
+      initial: { audiences: [], phrasings: [], linkedSections: [] },
       departments: [{ value: departmentId, label: "Payroll" }],
       sections: [{ policyId, sectionId: "0123456789abcdef", label: "Leave: Booking" }],
     });
@@ -308,6 +308,22 @@ describe("merging an FAQ", () => {
     // The kept FAQ gains this one's question; a phrasing it already says is not repeated.
     expect(markup).toContain("<li>How many days of leave?</li>");
     expect(markup).not.toContain("<li>leave days</li>");
+    // Both are for everyone, so no one loses this FAQ's wording.
+    expect(markup.match(/For: Everyone/g)).toHaveLength(2);
+    expect(markup).not.toContain("no longer shown to");
+  });
+
+  it("names who will no longer see this wording when the FAQ kept reaches fewer people", async () => {
+    mocks.getFaqForEdit.mockImplementation(async (_caps: unknown, wanted: string) =>
+      wanted === id
+        ? faq({ audiences: ["managers", departmentId] })
+        : faq({ id: other, question: "Leave allowance?", audiences: ["hr"], version: 9 }),
+    );
+    const markup = await html(mergePage, { into: other });
+    expect(markup).toContain("For: Managers, Payroll");
+    expect(markup).toContain("For: HR");
+    expect(markup).toContain("no longer shown to: Managers, Payroll.");
+    expect(formProps(markup, "merge")).toEqual([{ id, version: 5, into: other, intoVersion: 9 }]);
   });
 
   it.each([
@@ -347,6 +363,17 @@ describe("splitting an FAQ", () => {
     expect(formProps(await html(splitPage), "split")).toEqual([]);
     mocks.getFaqForEdit.mockResolvedValue(faq({ status: "merged", mergedInto: id }));
     expect(formProps(await html(splitPage), "split")).toEqual([]);
+  });
+});
+
+describe("audiencesLost", () => {
+  it("is what the merged FAQ reaches and the FAQ kept does not", async () => {
+    const { audiencesLost } = await import("./shared");
+    expect(audiencesLost(["managers", departmentId], ["hr"])).toEqual(["managers", departmentId]);
+    expect(audiencesLost(["managers", "hr"], ["hr"])).toEqual(["managers"]);
+    expect(audiencesLost(["all"], ["managers"])).toEqual(["all"]);
+    expect(audiencesLost(["managers", departmentId], ["all"])).toEqual([]);
+    expect(audiencesLost(["hr"], ["hr", "managers"])).toEqual([]);
   });
 });
 

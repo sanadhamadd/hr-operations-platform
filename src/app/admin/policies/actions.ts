@@ -9,6 +9,7 @@ import { requireHrAction } from "@/lib/auth/session";
 import {
   createPolicy,
   discardPolicyDraft,
+  freshPolicyChanges,
   PolicyChangeRefused,
   publishPolicy,
   savePolicyDraft,
@@ -112,7 +113,7 @@ async function run<T>(
   action: keyof typeof fields,
   form: FormData,
   parse: (values: Form) => T,
-  makeChange: (input: T) => Promise<{ version?: number; policyId?: string }>,
+  makeChange: (input: T, requestId: string) => Promise<{ version?: number; policyId?: string }>,
 ): Promise<PolicyActionResult> {
   const values = readFields(form, fields[action]);
   if (isInvalid(values)) return values;
@@ -127,7 +128,7 @@ async function run<T>(
   }
   const requestId = randomUUID();
   try {
-    const done = await makeChange(input);
+    const done = await makeChange(input, requestId);
     revalidatePath("/admin/policies", "layout");
     revalidatePath("/policies", "layout");
     return { kind: "ok", requestId, version: done.version, policyId: done.policyId };
@@ -162,7 +163,7 @@ export async function createPolicyAction(_previous: Previous, form: FormData) {
     "createPolicy",
     form,
     (values) => ({ slug: values.slug ?? "", title: values.title ?? "" }),
-    (input) => createPolicy(gate.capabilities, input),
+    (input, requestId) => createPolicy(gate.capabilities, input, { requestId }),
   );
 }
 
@@ -180,13 +181,17 @@ export async function savePolicyDraftAction(_previous: Previous, form: FormData)
       version: version(values),
       draft: { title: values.title ?? "", sections: sectionsOf(values) },
     }),
-    (input) => savePolicyDraft(gate.capabilities, input.id, input.version, input.draft),
+    (input, requestId) =>
+      savePolicyDraft(gate.capabilities, input.id, input.version, input.draft, { requestId }),
   );
 }
 
 export async function publishPolicyAction(_previous: Previous, form: FormData) {
   if (!(await sameOriginAction())) return crossSite("publishPolicy");
-  const gate = await requireHrAction({ freshWithin: 300, returnTo: policyPage(form) });
+  const gate = await requireHrAction({
+    freshWithin: freshPolicyChanges.publishPolicy,
+    returnTo: policyPage(form),
+  });
   if (gate.response) {
     return refused("publishPolicy", toGateResult(gate.response, policyPage(form)));
   }
@@ -198,8 +203,10 @@ export async function publishPolicyAction(_previous: Previous, form: FormData) {
       version: version(values),
       changeNote: values.changeNote ?? "",
     }),
-    (input) =>
-      publishPolicy(gate.proof!, gate.capabilities, input.id, input.version, input.changeNote),
+    (input, requestId) =>
+      publishPolicy(gate.proof!, gate.capabilities, input.id, input.version, input.changeNote, {
+        requestId,
+      }),
   );
 }
 
@@ -213,7 +220,8 @@ export async function discardPolicyDraftAction(_previous: Previous, form: FormDa
     "discardPolicyDraft",
     form,
     (values) => ({ id: recordId(values), version: version(values) }),
-    (input) => discardPolicyDraft(gate.capabilities, input.id, input.version),
+    (input, requestId) =>
+      discardPolicyDraft(gate.capabilities, input.id, input.version, { requestId }),
   );
 }
 

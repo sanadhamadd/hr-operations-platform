@@ -15,6 +15,7 @@ vi.mock("../internal/policy", () => {
 });
 
 vi.mock("@/lib/auth/session", () => ({
+  sensitiveChangeFreshSeconds: 300,
   assertFreshProof(proof: { at: number }, _caps: unknown, maxAge: number) {
     if (!real.proofs.has(proof)) throw new TypeError("A fresh proof is required.");
     if (Date.now() / 1000 - proof.at > maxAge) throw new TypeError("The proof is too old.");
@@ -74,9 +75,32 @@ describe("policy changes", () => {
     await changes.savePolicyDraft(caps, policyId, 1, { title: "Leave", sections });
     await changes.discardPolicyDraft(caps, policyId, 2);
     const user = { authUserId: "00000000-0000-4000-8000-0000000000a1" };
-    expect(service.createPolicy).toHaveBeenCalledWith(user, { slug: "leave", title: "Leave" });
-    expect(service.saveDraft).toHaveBeenCalledWith(user, policyId, 1, { title: "Leave", sections });
-    expect(service.discardDraft).toHaveBeenCalledWith(user, policyId, 2);
+    expect(service.createPolicy).toHaveBeenCalledWith(user, { slug: "leave", title: "Leave" }, {});
+    expect(service.saveDraft).toHaveBeenCalledWith(
+      user,
+      policyId,
+      1,
+      { title: "Leave", sections },
+      {},
+    );
+    expect(service.discardDraft).toHaveBeenCalledWith(user, policyId, 2, {});
+  });
+
+  it("pass the action's request id on to the service", async () => {
+    const caps = hr();
+    const options = { requestId: "5f0c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b" };
+    await changes.createPolicy(caps, { slug: "leave", title: "Leave" }, options);
+    await changes.savePolicyDraft(caps, policyId, 1, { title: "Leave", sections }, options);
+    await changes.publishPolicy(freshProof(), caps, policyId, 2, "First", options);
+    await changes.discardPolicyDraft(caps, policyId, 3, options);
+    for (const call of [
+      service.createPolicy,
+      service.saveDraft,
+      service.publish,
+      service.discardDraft,
+    ]) {
+      expect(call.mock.calls[0].at(-1)).toEqual(options);
+    }
   });
 
   it("pass on no field the caller adds", async () => {

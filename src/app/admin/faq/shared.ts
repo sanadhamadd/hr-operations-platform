@@ -5,6 +5,15 @@ import type { LinkedSectionView, Option, SectionOption } from "@/components/faq/
  * HR check, and passes the results in.
  */
 
+/**
+ * The audiences of an FAQ being merged that the FAQ kept does not reach: after the merge, the
+ * merged FAQ's readers see only the kept one, so these lose its wording. "all" reaches everyone.
+ */
+export function audiencesLost(merged: readonly string[], kept: readonly string[]): string[] {
+  if (kept.includes("all")) return [];
+  return merged.filter((audience) => !kept.includes(audience));
+}
+
 /** The departments an FAQ may be for, by name. */
 export function departmentOptions(departments: readonly { id: string; name: string }[]): Option[] {
   return departments.map((department) => ({ value: department.id, label: department.name }));

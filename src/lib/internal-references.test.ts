@@ -16,7 +16,7 @@ const root = process.cwd();
 
 /** Folders and single files the scan reads. Merged migrations are not edited, so they are left out. */
 const scannedDirectories = ["src", "tests", "scripts", "docs"];
-const scannedFiles = ["eslint.config.mjs", "supabase/config.toml"];
+const scannedFiles = ["eslint.config.mjs", "supabase/config.toml", "README.md", "CONTRIBUTING.md"];
 const skippedDirectories = new Set(["node_modules", ".next", "coverage"]);
 const textExtensions = /\.(ts|tsx|mts|cts|js|mjs|cjs|json|md|sql|toml|css|ya?ml|sh|txt)$/;
 
@@ -28,8 +28,10 @@ const referencePatterns: ReadonlyArray<readonly [string, RegExp]> = [
   ["a reviewer's name for a finding", new RegExp(hunter)],
   ["the decision log", new RegExp(decisionLog)],
   ["a task id", new RegExp("\\b" + "T\\d+[a-z]\\w*")],
-  ["a milestone task id", new RegExp("\\b" + "M\\d[a-z]\\b")],
+  ["a milestone task id", new RegExp("\\b" + "M\\d+[a-z]\\d*\\b")],
   ["a reviewer's note", new RegExp("\\b[ABC]'s [\\w ]*" + "note \\d+")],
+  ["a reviewer's finding", new RegExp("\\b[ABC]'s " + "(finding|nit)\\b")],
+  ["a pull request number", new RegExp("\\b(P" + "R|pull " + "request) #?\\d+\\b")],
   ["an engineer's name", new RegExp("Engin" + "eer [ABC]\\b")],
   ["a finding id in parentheses", new RegExp("\\(" + "[ABCDHLMNQ]\\d{1,2}\\)")],
   ["an audit finding id", new RegExp("\\baud" + "it [A-Z]\\d+\\b")],
@@ -76,6 +78,11 @@ describe("internal references", () => {
     ["the decision log", "as recorded in decisions" + ".md"],
     ["a task id", "until T" + "10b2 adds it"],
     ["a milestone task id", "built in M" + "2h"],
+    ["a milestone task id", "until M" + "6a1 lands"],
+    ["a reviewer's finding", "as C's" + " finding said"],
+    ["a reviewer's finding", "B's" + " nit"],
+    ["a pull request number", "merged in P" + "R 79"],
+    ["a pull request number", "see pull " + "request #84"],
     ["a reviewer's note", "B's T" + "8b1 note 3: a create"],
     ["an engineer's name", "(Engin" + "eer C's note)"],
     ["a finding id in parentheses", "fails closed (" + "L3)."],
@@ -91,6 +98,7 @@ describe("internal references", () => {
     ["a section id", "/policies/leave#s-1a2b3c4d5e6f7a8b"],
     ["an ISO time", "2026-12-13T10:00:00Z"],
     ["ordinary words", "TOTP, a T-shirt, an M2 Pro, S3 and (S3), a manager, the managers"],
+    ["words near the new shapes", "open a pull request, PRs welcome, Chris's finding, M2 and M10"],
     ["a version", "version 2 (v2), section 3 (of 4)"],
   ])("leaves %s alone", (_shape, line) => {
     expect(internalReferences(line)).toEqual([]);
@@ -100,6 +108,7 @@ describe("internal references", () => {
     const paths = scannedPaths();
     expect(paths.length).toBeGreaterThan(100);
     expect(paths).toContain(join(root, "src", "lib", "internal-references.test.ts"));
+    expect(paths).toContain(join(root, "README.md"));
   });
 
   it("are absent from code, comments, tests and docs: state the reason itself", () => {

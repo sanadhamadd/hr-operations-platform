@@ -15,6 +15,7 @@ vi.mock("../internal/policy", () => {
 });
 
 vi.mock("@/lib/auth/session", () => ({
+  sensitiveChangeFreshSeconds: 300,
   assertFreshProof(proof: { at: number }, _caps: unknown, maxAge: number) {
     if (!real.proofs.has(proof)) throw new TypeError("A fresh proof is required.");
     if (Date.now() / 1000 - proof.at > maxAge) throw new TypeError("The proof is too old.");

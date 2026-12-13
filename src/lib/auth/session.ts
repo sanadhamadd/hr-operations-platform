@@ -33,7 +33,7 @@ import {
   type Viewer,
 } from "./access";
 import { requestPathHeader, safeReturnTo } from "./redirect";
-import { freshProof, freshChallengePath } from "./two-factor";
+import { freshChallengePath, freshProof, freshProofSeconds } from "./two-factor";
 import { verifySession, type AuthClient, type VerifiedSession } from "./verified-session";
 
 export type { PasswordExpiry };
@@ -276,7 +276,7 @@ export async function authorizeApiRequest(
 }
 
 /** How recent a code must be for a change to someone's factors, role or permissions. */
-export const sensitiveChangeFreshSeconds = 300;
+export const sensitiveChangeFreshSeconds = freshProofSeconds;
 
 declare const freshProofBrand: unique symbol;
 

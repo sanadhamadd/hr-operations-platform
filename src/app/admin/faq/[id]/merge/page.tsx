@@ -4,11 +4,13 @@ import { notFound } from "next/navigation";
 
 import styles from "@/components/faq/faq.module.css";
 import { MergeForm } from "@/components/faq/faq-forms";
+import { audienceWord } from "@/components/faq/labels";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getFaqForEdit, listFaqsForHr } from "@/lib/data/access/faqs";
+import { listDepartments } from "@/lib/data/access/org";
 
-import { firstValue } from "../../shared";
+import { audiencesLost, departmentOptions, firstValue } from "../../shared";
 
 export const metadata: Metadata = { title: "Merge FAQ" };
 export const dynamic = "force-dynamic";
@@ -17,7 +19,9 @@ const objectId = /^[0-9a-f]{24}$/;
 
 /**
  * Merges this FAQ into another, which survives. The FAQ to keep is chosen first; then both are
- * shown side by side with what the survivor gains, and the merge is posted with both versions.
+ * shown side by side with who each is for and what the survivor gains, and the merge is posted
+ * with both versions. When the FAQ kept reaches fewer people, the page names who will no longer
+ * see this FAQ's wording, before anything is confirmed.
  */
 export default async function MergeFaqPage({
   params,
@@ -96,6 +100,10 @@ export default async function MergeFaqPage({
   const gained = [faq.question, ...faq.phrasings.map((phrasing) => phrasing.text)].filter(
     (text) => !said.has(text.toLowerCase().replace(/\s+/g, " ")),
   );
+  const departments = departmentOptions(await listDepartments(capabilities));
+  const words = (audiences: readonly string[]) =>
+    audiences.map((audience) => audienceWord(audience, departments)).join(", ");
+  const lost = audiencesLost(faq.audiences, target.audiences);
 
   return (
     <>
@@ -108,11 +116,13 @@ export default async function MergeFaqPage({
         <h2 id="merged-heading">This FAQ, which will lead to the one kept</h2>
         <p>{faq.question}</p>
         <p>{faq.answer}</p>
+        <p>For: {words(faq.audiences)}</p>
       </section>
       <section aria-labelledby="kept-heading">
         <h2 id="kept-heading">The FAQ kept</h2>
         <p>{target.question}</p>
         <p>{target.answer}</p>
+        <p>For: {words(target.audiences)}</p>
         <p>It gains these ways of asking:</p>
         {gained.length === 0 ? (
           <p>None: it already has them all.</p>
@@ -124,6 +134,12 @@ export default async function MergeFaqPage({
           </ul>
         )}
       </section>
+      {lost.length > 0 ? (
+        <p role="note">
+          The FAQ kept is not shown to everyone this one is. After the merge, this wording is no
+          longer shown to: {words(lost)}.
+        </p>
+      ) : null}
       <MergeForm
         key={`${faq.version}:${target.version}`}
         id={faq.id}

@@ -33,6 +33,8 @@ const changes = vi.hoisted(() => {
 });
 vi.mock("@/lib/data/access/policy-changes", () => ({
   PolicyChangeRefused: changes.PolicyChangeRefused,
+  // Not 300, so a test can tell the action asks for publishing's own window.
+  freshPolicyChanges: { publishPolicy: 301 },
   ...changes.fns,
 }));
 
@@ -68,7 +70,7 @@ const valid: Record<string, Record<string, string>> = {
 const kinds: [string, keyof typeof fns, number | null][] = [
   ["createPolicyAction", "createPolicy", null],
   ["savePolicyDraftAction", "savePolicyDraft", null],
-  ["publishPolicyAction", "publishPolicy", 300],
+  ["publishPolicyAction", "publishPolicy", 301],
   ["discardPolicyDraftAction", "discardPolicyDraft", null],
 ];
 
@@ -119,7 +121,19 @@ describe("each HR policy action", () => {
       await action(name)(null, form(valid[name]!));
       expect(fns[change].mock.calls[0]![0], name).toBe(window === null ? caps : proof);
     }
-    expect(fns.publishPolicy.mock.calls[0]).toEqual([proof, caps, policyId, 3, "First issue"]);
+    expect(fns.publishPolicy.mock.calls[0]).toEqual([
+      proof,
+      caps,
+      policyId,
+      3,
+      "First issue",
+      { requestId: expect.any(String) },
+    ]);
+  });
+
+  it.each(kinds)("%s passes its own request id to the change", async (name, change) => {
+    const result = await action(name)(null, form(valid[name]!));
+    expect(fns[change].mock.calls[0]!.at(-1)).toEqual({ requestId: result.requestId });
   });
 
   it("gives create's new policy id back to the form", async () => {
@@ -129,10 +143,13 @@ describe("each HR policy action", () => {
 
   it("passes the draft's sections as sent, for the service to check", async () => {
     await action("savePolicyDraftAction")(null, form(valid.savePolicyDraftAction!));
-    expect(fns.savePolicyDraft).toHaveBeenCalledWith(caps, policyId, 2, {
-      title: "Annual leave",
-      sections,
-    });
+    expect(fns.savePolicyDraft).toHaveBeenCalledWith(
+      caps,
+      policyId,
+      2,
+      { title: "Annual leave", sections },
+      { requestId: expect.any(String) },
+    );
   });
 });
 

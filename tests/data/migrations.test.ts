@@ -180,7 +180,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12],
+      applied: [8, 9, 10, 11, 12, 13],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -199,7 +199,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12],
+      applied: [8, 9, 10, 11, 12, 13],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -216,7 +216,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
     ]);
   });
 });
@@ -260,7 +260,7 @@ describe("migration 12", () => {
       faqs.insertOne(faq({ status: "needs_review", review: review() })),
     ).rejects.toMatchObject({ code: 121 });
 
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [12] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [12, 13] });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
       faqs.insertOne(faq({ status: "needs_review", review: review() })),
@@ -289,6 +289,44 @@ describe("migration 12", () => {
     await expect(
       outbox.insertOne({ kind: "faq.unknown", sourceId: newId(), at: new Date() }),
     ).rejects.toMatchObject({ code: 121 });
+  });
+});
+
+describe("migration 13", () => {
+  const before = migrations.filter((migration) => migration.id < 13);
+  const policy = (id: unknown, change: Document = {}): Document => ({
+    _id: id,
+    slug: "leave",
+    title: "Leave",
+    createdBy: "00000000-0000-4000-8000-000000000a01",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    version: 1,
+    ...change,
+  });
+
+  it("keeps existing policies, and lets a policy hold a positive link guard", async () => {
+    const db = await freshDatabase("policy_link_guard", before);
+    const newId = await idFactory(db.root);
+    const policies = db.root.collection(collections.policies);
+    const existing = newId();
+    await policies.insertOne(policy(existing));
+    await expect(
+      policies.updateOne({ _id: existing as never }, { $inc: { linkGuard: 1 } }),
+    ).rejects.toMatchObject({ code: 121 });
+
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [13] });
+    expect(await policies.countDocuments()).toBe(1);
+    await expect(
+      policies.updateOne({ _id: existing as never }, { $inc: { linkGuard: 1 } }),
+    ).resolves.toMatchObject({ modifiedCount: 1 });
+    for (const linkGuard of [0, "1", 1.5]) {
+      await expect(
+        policies.insertOne(
+          policy(newId(), { slug: `leave-${String(linkGuard).replace(".", "-")}`, linkGuard }),
+        ),
+      ).rejects.toMatchObject({ code: 121 });
+    }
   });
 });
 

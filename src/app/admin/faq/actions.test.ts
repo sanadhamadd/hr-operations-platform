@@ -38,8 +38,19 @@ const changes = vi.hoisted(() => {
   >;
   return { FaqChangeRefused, fns };
 });
+// Each change's own window, distinct so a test can tell which one an action asked for.
+const windows = vi.hoisted(() => ({
+  createFaq: 301,
+  editFaq: 302,
+  restoreFaq: 303,
+  confirmFaq: 304,
+  mergeFaq: 305,
+  splitFaq: 306,
+}));
+
 vi.mock("@/lib/data/access/faq-changes", () => ({
   FaqChangeRefused: changes.FaqChangeRefused,
+  freshFaqChanges: windows,
   ...changes.fns,
 }));
 
@@ -126,9 +137,12 @@ describe("each HR FAQ action", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/admin/faq", "layout");
   });
 
-  it.each(kinds)("%s asks for a code from the last five minutes", async (name, _, page) => {
+  it.each(kinds)("%s asks for a code as recent as its change needs", async (name, change, page) => {
     await action(name)(null, form(valid[name]!));
-    expect(requireHrAction.mock.calls[0]![0]).toEqual({ freshWithin: 300, returnTo: page });
+    expect(requireHrAction.mock.calls[0]![0]).toEqual({
+      freshWithin: windows[change],
+      returnTo: page,
+    });
   });
 
   it("passes the proof, the content and the action's request id", async () => {
