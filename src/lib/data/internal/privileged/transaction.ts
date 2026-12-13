@@ -120,15 +120,19 @@ export type ProvisionerTx = Omit<Tx, "permissions"> & {
 export type AppendHandle = Pick<Handle, "findOne" | "findMany" | "insertOne">;
 
 /**
- * The content service's context: policies are writable; published versions, audit events and the
- * outbox can only be appended to; the acting user's membership and person are read-only. It has no
- * guard to touch and no people or membership write, and the database role behind it grants no more.
+ * The content service's context: policies and FAQs are writable; published policy versions, FAQ
+ * versions, audit events and the outbox can only be appended to; the acting user's membership and
+ * person, and the departments, are read-only. It has no guard to touch and no people or membership
+ * write, and the database role behind it grants no more.
  */
 export type ContentTx = {
   memberships: ReadHandle;
   people: ReadHandle;
+  departments: ReadHandle;
   policies: Handle;
   policyVersions: AppendHandle;
+  faqs: Handle;
+  faqVersions: AppendHandle;
   auditEvents: Pick<Handle, "insertOne">;
   contentEvents: Pick<Handle, "insertOne">;
 };
@@ -266,16 +270,22 @@ export function contentContext(
   assertOpen: () => void = () => {},
 ): ContentTx {
   const handle = (name: string) => bind(db.collection<StoredDocument>(name), session, assertOpen);
-  const versions = handle(collections.policyVersions);
+  const appendOnly = (name: string): AppendHandle => {
+    const bound = handle(name);
+    return Object.freeze({
+      findOne: bound.findOne,
+      findMany: bound.findMany,
+      insertOne: bound.insertOne,
+    });
+  };
   return Object.freeze({
     memberships: readOnly(handle(collections.memberships)),
     people: readOnly(handle(collections.people)),
+    departments: readOnly(handle(collections.departments)),
     policies: handle(collections.policies),
-    policyVersions: Object.freeze({
-      findOne: versions.findOne,
-      findMany: versions.findMany,
-      insertOne: versions.insertOne,
-    }),
+    policyVersions: appendOnly(collections.policyVersions),
+    faqs: handle(collections.faqs),
+    faqVersions: appendOnly(collections.faqVersions),
     auditEvents: Object.freeze({ insertOne: handle(collections.auditEvents).insertOne }),
     contentEvents: Object.freeze({ insertOne: handle(collections.contentEvents).insertOne }),
   });

@@ -46,22 +46,30 @@ export const appRole: RoleSpec = {
       // which, as for people. The content outbox is not readable by the application.
       collections.policies,
       collections.policyVersions,
+      // FAQs and their history, filtered by audience in the access module.
+      collections.faqs,
+      collections.faqVersions,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
 
 /**
- * The privileged writer of policies, used only by the content service. It reads the acting user's
- * membership and person to check them inside each transaction. Published versions are snapshots
- * it may insert but never update or remove, so published text cannot change; it updates only the
- * policy document, which holds the draft and points at the published version. It appends audit
- * events and outbox records and removes nothing.
+ * The privileged writer of policies and FAQs, used only by the content service. It reads the
+ * acting user's membership and person to check them inside each transaction. Published policy
+ * versions and FAQ versions are snapshots it may insert but never update or remove, so history
+ * cannot change; it updates only the policy and FAQ documents. It appends audit events and outbox
+ * records and removes nothing.
  */
 export const contentAdminRole: RoleSpec = {
   name: "hrContentAdmin",
   grants: [
     { collection: collections.policies, actions: ["find", "insert", "update"] },
     { collection: collections.policyVersions, actions: ["find", "insert"] },
+    { collection: collections.faqs, actions: ["find", "insert", "update"] },
+    // FAQ history, like published policy text, is only ever appended to.
+    { collection: collections.faqVersions, actions: ["find", "insert"] },
+    // To check that a department audience names a department.
+    { collection: collections.departments, actions: ["find"] },
     { collection: collections.contentEvents, actions: ["insert"] },
     { collection: collections.auditEvents, actions: ["insert"] },
     { collection: collections.memberships, actions: ["find"] },

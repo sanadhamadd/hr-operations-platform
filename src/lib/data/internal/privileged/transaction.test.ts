@@ -85,13 +85,16 @@ describe("the transaction context", () => {
     ]);
   });
 
-  it("gives the content service policies to write, appends only, and its actor's records to read", async () => {
+  it("gives the content service policies and FAQs to write, appends only, and records to read", async () => {
     const { db, calls } = fakeDatabase();
     const tx = contentContext(db, session);
     expect(Object.keys(tx).sort()).toEqual(
       [
         "auditEvents",
         "contentEvents",
+        "departments",
+        "faqVersions",
+        "faqs",
         "memberships",
         "people",
         "policies",
@@ -99,8 +102,11 @@ describe("the transaction context", () => {
       ].sort(),
     );
     expect(Object.keys(tx.policies).sort()).toEqual(methods);
-    // Published versions are snapshots: no update of any kind is reachable.
+    expect(Object.keys(tx.faqs).sort()).toEqual(methods);
+    // Published versions and FAQ versions are snapshots: no update of any kind is reachable.
     expect(Object.keys(tx.policyVersions).sort()).toEqual(["findMany", "findOne", "insertOne"]);
+    expect(Object.keys(tx.faqVersions).sort()).toEqual(["findMany", "findOne", "insertOne"]);
+    expect(Object.keys(tx.departments).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
     expect(Object.keys(tx.auditEvents)).toEqual(["insertOne"]);
     expect(Object.keys(tx.contentEvents)).toEqual(["insertOne"]);
     expect(Object.keys(tx.memberships).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
