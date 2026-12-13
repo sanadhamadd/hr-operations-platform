@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
@@ -9,7 +9,11 @@ import {
   type Migration,
 } from "@/lib/data/internal/migrations";
 
+import { idFactory } from "./access/fixtures";
 import { createTestDatabase, testDatabaseName, type TestDatabase } from "./support";
+
+// The fixtures reach server-only modules; outside Next.js the marker would throw.
+vi.mock("server-only", () => ({}));
 
 const opened: TestDatabase[] = [];
 
@@ -176,7 +180,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11],
+      applied: [8, 9, 10, 11, 12],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -195,7 +199,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11],
+      applied: [8, 9, 10, 11, 12],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -212,8 +216,79 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
     ]);
+  });
+});
+
+describe("migration 12", () => {
+  let newId: () => unknown = () => {
+    throw new Error("No database yet.");
+  };
+  const writer = "00000000-0000-4000-8000-000000001201";
+  const faq = (change: Document = {}) => {
+    const at = new Date("2026-12-10T10:00:00Z");
+    return {
+      question: "How do I book leave?",
+      answer: "Ask your manager.",
+      audiences: ["all"],
+      phrasings: [],
+      linkedSections: [],
+      status: "active",
+      current: { versionId: newId(), number: 1 },
+      createdBy: writer,
+      createdAt: at,
+      updatedAt: at,
+      version: 1,
+      ...change,
+    };
+  };
+  const review = () => ({
+    staleSections: [{ policyId: newId(), sectionId: "0123456789abcdef" }],
+    policyVersionId: newId(),
+    flaggedAt: new Date(),
+  });
+  const before = migrations.filter((migration) => migration.id < 12);
+
+  it("keeps existing FAQs, and holds a review only while an FAQ needs review", async () => {
+    const db = await freshDatabase("faq_review", before);
+    newId = await idFactory(db.root);
+    const faqs = db.root.collection(collections.faqs);
+    const existing = [faq(), faq({ status: "needs_review" })];
+    await faqs.insertMany(existing);
+    await expect(
+      faqs.insertOne(faq({ status: "needs_review", review: review() })),
+    ).rejects.toMatchObject({ code: 121 });
+
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [12] });
+    expect(await faqs.countDocuments()).toBe(2);
+    await expect(
+      faqs.insertOne(faq({ status: "needs_review", review: review() })),
+    ).resolves.toMatchObject({ acknowledged: true });
+    for (const refused of [
+      faq({ review: review() }),
+      faq({ status: "merged", mergedInto: newId(), review: review() }),
+      faq({ status: "needs_review", review: { ...review(), staleSections: [] } }),
+      faq({ status: "needs_review", review: { ...review(), note: "x" } }),
+    ]) {
+      await expect(faqs.insertOne(refused)).rejects.toMatchObject({ code: 121 });
+    }
+    const indexes = (await faqs.indexes()).map((index) => index.name);
+    expect(indexes).toContain("linked_sections");
+  });
+
+  it("lets the outbox record a flag and a review", async () => {
+    const db = await freshDatabase("faq_review_outbox", migrations);
+    newId = await idFactory(db.root);
+    const outbox = db.root.collection(collections.contentEvents);
+    for (const kind of ["faq.flagged", "faq.reviewed", "faq.edited", "policy.published"]) {
+      await expect(
+        outbox.insertOne({ kind, sourceId: newId(), at: new Date() }),
+      ).resolves.toMatchObject({ acknowledged: true });
+    }
+    await expect(
+      outbox.insertOne({ kind: "faq.unknown", sourceId: newId(), at: new Date() }),
+    ).rejects.toMatchObject({ code: 121 });
   });
 });
 
