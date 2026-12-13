@@ -8,6 +8,7 @@ import * as actingUserModule from "@/lib/data/access/acting-user";
 import * as auditModule from "@/lib/data/access/audit";
 import * as orgModule from "@/lib/data/access/org";
 import * as peopleModule from "@/lib/data/access/people";
+import * as policiesModule from "@/lib/data/access/policies";
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
@@ -38,6 +39,7 @@ const modules: Record<string, Record<string, unknown>> = {
   people: peopleModule,
   audit: auditModule,
   "acting-user": actingUserModule,
+  policies: policiesModule,
 };
 
 let db: TestDatabase;

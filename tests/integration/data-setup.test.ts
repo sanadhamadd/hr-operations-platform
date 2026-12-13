@@ -49,6 +49,7 @@ describe("npm run data:setup", () => {
     // The provisioner's URL is for the suite's fixtures; global-setup never gives it to the app.
     expect(Object.keys(settings).sort()).toEqual([
       "appUrl",
+      "contentAdminUrl",
       "database",
       "peopleAdminUrl",
       "provisionerUrl",

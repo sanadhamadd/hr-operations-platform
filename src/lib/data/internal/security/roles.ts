@@ -42,7 +42,30 @@ export const appRole: RoleSpec = {
       collections.factorTrust,
       collections.passwordExpiryUses,
       collections.enrolmentGrants,
+      // Published policies for everyone, and drafts for HR: the access module decides who sees
+      // which, as for people. The content outbox is not readable by the application.
+      collections.policies,
+      collections.policyVersions,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
+  ],
+};
+
+/**
+ * The privileged writer of policies, used only by the content service. It reads the acting user's
+ * membership and person to check them inside each transaction. Published versions are snapshots
+ * it may insert but never update or remove, so published text cannot change; it updates only the
+ * policy document, which holds the draft and points at the published version. It appends audit
+ * events and outbox records and removes nothing.
+ */
+export const contentAdminRole: RoleSpec = {
+  name: "hrContentAdmin",
+  grants: [
+    { collection: collections.policies, actions: ["find", "insert", "update"] },
+    { collection: collections.policyVersions, actions: ["find", "insert"] },
+    { collection: collections.contentEvents, actions: ["insert"] },
+    { collection: collections.auditEvents, actions: ["insert"] },
+    { collection: collections.memberships, actions: ["find"] },
+    { collection: collections.people, actions: ["find"] },
   ],
 };
 
@@ -131,6 +154,7 @@ export const roleSpecs: readonly RoleSpec[] = [
   peopleAdminRole,
   provisionerRole,
   adminRole,
+  contentAdminRole,
 ];
 
 /** The privileges a role spec grants in `database`, in MongoDB's own format, sorted. */

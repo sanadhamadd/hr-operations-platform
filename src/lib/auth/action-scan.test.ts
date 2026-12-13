@@ -46,7 +46,10 @@ const helpers = [
   "requireEmployeeAccess",
 ];
 
-/** Name prefixes of server actions that change someone's factors, role or permissions. */
+/**
+ * Name prefixes of server actions that change someone's factors, role or permissions, or that
+ * publish content every member reads.
+ */
 export const freshActionPrefixes = [
   "terminate",
   "setRole",
@@ -58,6 +61,7 @@ export const freshActionPrefixes = [
   "return",
   "grant",
   "revoke",
+  "publish",
 ];
 
 /**
@@ -69,6 +73,10 @@ export const plainActionNames: readonly string[] = [
   "updateDetailsAction",
   "updateOrganisationAction",
   "setLeaveAction",
+  // Policy drafts and new policies are seen by HR alone until published.
+  "createPolicyAction",
+  "savePolicyDraftAction",
+  "discardPolicyDraftAction",
 ];
 
 const dataAccess = /^(?:@\/lib\/data\/access|(?:\.\.\/)+(?:lib\/)?data\/access)(?:\/|$)/;

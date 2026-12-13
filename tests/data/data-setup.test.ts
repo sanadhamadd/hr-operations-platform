@@ -50,6 +50,7 @@ describe("data:setup's passwords", () => {
       peopleAdminPassword: "p1",
       adminPassword: "m1",
       provisionerPassword: "v1",
+      contentAdminPassword: "c1",
     };
 
     writeAppUrls(path, appConnection("hr_operations", passwords, "27018"));
@@ -58,6 +59,7 @@ describe("data:setup's passwords", () => {
     expect(text).toContain("SUPABASE_URL=http://127.0.0.1:54321");
     expect(text).toMatch(/^MONGODB_URL=mongodb:\/\/hr-app:a1@127\.0\.0\.1:27018\/\?/m);
     expect(text).toMatch(/^MONGODB_PEOPLE_ADMIN_URL=mongodb:\/\/hr-people-admin:p1@/m);
+    expect(text).toMatch(/^MONGODB_CONTENT_ADMIN_URL=mongodb:\/\/hr-content-admin:c1@/m);
     expect(text).not.toContain("MONGODB_URL=old");
     // The migration user's password is never written where the application reads it.
     expect(text).not.toContain("m1");
@@ -119,10 +121,26 @@ describe("data:setup end to end", () => {
       appPassword: "a",
       peopleAdminPassword: "p",
       adminPassword: "m",
+      contentAdminPassword: "c",
     };
     await expect(setUpDatabase(withoutProvisioner as never)).rejects.toThrow(/provisionerPassword/);
     await expect(setUpDatabase({ ...withoutProvisioner, provisionerPassword: "" })).rejects.toThrow(
       /provisionerPassword/,
+    );
+  });
+
+  it("refuses to set up without the content admin's password", async () => {
+    const options = {
+      rootUrl: "mongodb://unused",
+      database: "hr_operations",
+      appPassword: "a",
+      peopleAdminPassword: "p",
+      adminPassword: "m",
+      provisionerPassword: "v",
+    };
+    await expect(setUpDatabase(options as never)).rejects.toThrow(/contentAdminPassword/);
+    await expect(setUpDatabase({ ...options, contentAdminPassword: "" })).rejects.toThrow(
+      /contentAdminPassword/,
     );
   });
 

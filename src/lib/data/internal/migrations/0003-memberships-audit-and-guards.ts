@@ -49,7 +49,7 @@ const membershipSchema: Document = {
  * Audit history. Which fields an action may record in before and after (never contact details or
  * free text) is an allow-list in the write path; the validator fixes the envelope.
  */
-const auditEventSchema: Document = {
+export const auditEventSchema: Document = {
   bsonType: "object",
   additionalProperties: false,
   required: ["_id", "at", "actor", "action", "target", "before", "after", "requestId"],
