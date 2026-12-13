@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 
 import { freshChallengePath } from "@/lib/auth/two-factor";
 
@@ -313,6 +313,31 @@ describe("callers who may not confirm a review", () => {
     );
     expect(posted.status).toBe(200);
     expect(posted.kind).toBe("forbidden");
+    expect(fieldOn(await pageOf(target.faq.page), "version")).toBe("2");
+  });
+
+  it("a post with a foreign Origin is refused by Next.js before the action runs", async () => {
+    const serverLogPath = inject("serverLogPath");
+    const refusals = () =>
+      readFileSync(serverLogPath, "utf8").split("Invalid Server Actions request").length - 1;
+    const before = refusals();
+    const posted = await post(memberBrowser, "confirmFaqAction", target.faq.page, confirm(), {
+      origin: "https://elsewhere.example.com",
+    });
+    expect(posted.kind).toBeNull();
+    expect(posted.status).toBe(500);
+    await expect.poll(refusals).toBe(before + 1);
+    expect(fieldOn(await pageOf(target.faq.page), "version")).toBe("2");
+  });
+
+  it("a confirm from a page opened before a later change is told of a conflict", async () => {
+    await freshCode(target.faq.page);
+    const posted = await post(memberBrowser, "confirmFaqAction", target.faq.page, {
+      id: target.faq.id,
+      version: "1",
+    });
+    expect(posted.status).toBe(200);
+    expect(posted.kind, JSON.stringify(posted.result)).toBe("conflict");
     expect(fieldOn(await pageOf(target.faq.page), "version")).toBe("2");
   });
 });
