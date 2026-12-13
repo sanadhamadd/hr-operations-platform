@@ -1,0 +1,41 @@
+.form {
+  display: grid;
+  gap: 1rem;
+  max-width: 32rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.field input,
+.field select {
+  font: inherit;
+  padding: 0.4rem 0.5rem;
+}
+
+.error {
+  color: #b42318;
+  font-size: 0.9rem;
+}
+
+.message {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #b42318;
+  background: #fef3f2;
+}
+
+.saved {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #067647;
+  background: #ecfdf3;
+}
+
+.actions {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+}
+
+/* Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. */

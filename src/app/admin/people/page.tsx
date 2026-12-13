@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { Pager, withQuery } from "@/components/people/pager";
@@ -59,6 +60,13 @@ export default async function PeoplePage({ searchParams }: PageProps<"/admin/peo
         title="People"
         description="Everyone in the organisation, by name. Open a person for their record, team and history."
       />
+      {capabilities.managesPeople ? (
+        <p>
+          <Link href="/admin/people/new" prefetch={false} rel="noreferrer">
+            Add a person
+          </Link>
+        </p>
+      ) : null}
       <form method="get" action="/admin/people" className={styles.filters}>
         <label>
           Show

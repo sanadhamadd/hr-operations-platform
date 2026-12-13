@@ -1,0 +1,56 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+
+import { OrganisationForm } from "@/components/people/forms/forms";
+import { PageHeader } from "@/components/ui/page-header";
+import { requireHrAccess } from "@/lib/auth/session";
+import { listDepartments, listLocations } from "@/lib/data/access/org";
+import { getPerson } from "@/lib/data/access/people";
+
+import { blockedReason, dateValue, editTitle, NoForm } from "../shared";
+
+export const metadata: Metadata = { title: "Edit organisation" };
+export const dynamic = "force-dynamic";
+
+const options = (items: { id: string; name: string }[]) =>
+  items.map((item) => ({ value: item.id, label: item.name }));
+
+export default async function EditOrganisationPage({
+  params,
+}: PageProps<"/admin/people/[id]/edit/organisation">) {
+  const { capabilities } = await requireHrAccess();
+  const { id } = await params;
+  const person = await getPerson(capabilities, id);
+  if (!person) notFound();
+  const blocked = blockedReason(capabilities.managesPeople, person);
+  // The lists are read only for a form that will be shown.
+  const [departments, locations] = blocked
+    ? [[], []]
+    : await Promise.all([listDepartments(capabilities), listLocations(capabilities)]);
+
+  return (
+    <>
+      <PageHeader
+        title={editTitle("Edit organisation", person)}
+        description="The person's department, location and start date."
+      />
+      {blocked ? (
+        <NoForm reason={blocked} back={`/admin/people/${person.id}`} />
+      ) : (
+        <OrganisationForm
+          id={person.id}
+          version={person.version!}
+          departments={options(departments)}
+          locations={options(locations)}
+          current={{
+            departmentId: person.departmentId,
+            locationId: person.locationId,
+            startDate: dateValue(person.startDate),
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

@@ -9,14 +9,19 @@ import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { getPerson } from "@/lib/data/access/people";
 
-import { orgNames } from "../shared";
+import { firstValue, orgNames } from "../shared";
+import { blockedReason } from "./edit/shared";
 
 export const metadata: Metadata = { title: "Person" };
 export const dynamic = "force-dynamic";
 
-export default async function PersonPage({ params }: PageProps<"/admin/people/[id]">) {
+export default async function PersonPage({
+  params,
+  searchParams,
+}: PageProps<"/admin/people/[id]">) {
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
+  const saved = firstValue((await searchParams).saved) === "1";
   const person = await getPerson(capabilities, id);
   if (!person) notFound();
   const manager = person.managerId ? await getPerson(capabilities, person.managerId) : null;
@@ -24,8 +29,12 @@ export default async function PersonPage({ params }: PageProps<"/admin/people/[i
     await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
   );
 
+  const editable = !blockedReason(capabilities.managesPeople, person);
+  const status = person.employmentStatus;
+
   return (
     <>
+      {saved ? <p role="status">Saved.</p> : null}
       <PersonHeader
         person={person}
         description="The person's record. Account roles and access are not shown here."
@@ -65,6 +74,21 @@ export default async function PersonPage({ params }: PageProps<"/admin/people/[i
           History
         </a>
       </nav>
+      {editable ? (
+        <nav aria-label="Change this person" className={styles.links}>
+          <a href={`/admin/people/${person.id}/edit/details`} rel="noreferrer">
+            Edit details
+          </a>
+          <a href={`/admin/people/${person.id}/edit/organisation`} rel="noreferrer">
+            Edit organisation
+          </a>
+          {status === "active" || status === "on_leave" ? (
+            <a href={`/admin/people/${person.id}/edit/leave`} rel="noreferrer">
+              {status === "active" ? "Put on leave" : "Return from leave"}
+            </a>
+          ) : null}
+        </nav>
+      ) : null}
     </>
   );
 }
