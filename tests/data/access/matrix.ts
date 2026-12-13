@@ -38,6 +38,10 @@ export type World = {
   missingPersonId: string;
   leaverId: string;
   employeeAuthUserId: string;
+  /** An FAQ for everyone, with one version. */
+  faqForAllId: string;
+  /** An FAQ for HR alone. */
+  faqForHrId: string;
 };
 
 /**
@@ -51,7 +55,7 @@ export type Outcome =
   | { allow: { keys: readonly string[]; check?: (result: unknown, world: World) => boolean } };
 
 export type Entry = {
-  module: "org" | "people" | "audit" | "acting-user" | "policies";
+  module: "org" | "people" | "audit" | "acting-user" | "policies" | "faqs";
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -66,6 +70,29 @@ const listing = [...directory, "employmentStatus"].sort();
 const listingLeaver = [...listing, "leftOn"].sort();
 const membershipKeys = ["accountId", "holdsPeopleManage", "role", "status", "version"];
 const history = ["action", "actor", "after", "at", "before", "id", "requestId", "target"];
+const faqKeys = ["answer", "id", "linkedSections", "question"];
+const faqEditKeys = [
+  ...faqKeys,
+  "audiences",
+  "mergedInto",
+  "number",
+  "phrasings",
+  "status",
+  "version",
+].sort();
+const faqVersionKeys = [
+  "answer",
+  "at",
+  "audiences",
+  "changedBy",
+  "id",
+  "kind",
+  "linkedSections",
+  "number",
+  "phrasings",
+  "question",
+  "reason",
+].sort();
 
 const forged: Outcome = { deny: "TypeError" };
 const refused: Outcome = { deny: "ReadRefused" };
@@ -340,6 +367,55 @@ export const matrix: Entry[] = [
     case: "a policy id with no policy",
     call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never),
     expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
+  },
+  {
+    module: "faqs",
+    fn: "listFaqs",
+    case: "the FAQs for the viewer's audiences",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      const listed = (seesHr: boolean) =>
+        allow(faqKeys, (result, world) => {
+          const found = ids(result);
+          return found.includes(world.faqForAllId) && found.includes(world.faqForHrId) === seesHr;
+        });
+      return { ...everyone(listed(false)), hr: listed(true), peopleHr: listed(true) };
+    })(),
+  },
+  {
+    module: "faqs",
+    fn: "getFaq",
+    case: "the FAQ for HR alone",
+    call: (fn, caps, world) => fn(caps as never, world.faqForHrId as never),
+    expect: {
+      ...everyone(hidden),
+      hr: allow([...faqKeys, "redirectedFrom"].sort()),
+      peopleHr: allow([...faqKeys, "redirectedFrom"].sort()),
+    },
+  },
+  {
+    module: "faqs",
+    fn: "getFaqForEdit",
+    case: "the FAQ for everyone",
+    call: (fn, caps, world) => fn(caps as never, world.faqForAllId as never),
+    expect: {
+      ...everyone(refused),
+      ...unresolved,
+      hr: allow(faqEditKeys),
+      peopleHr: allow(faqEditKeys),
+    },
+  },
+  {
+    module: "faqs",
+    fn: "listFaqVersions",
+    case: "the history of the FAQ for everyone",
+    call: (fn, caps, world) => fn(caps as never, world.faqForAllId as never),
+    expect: {
+      ...everyone(refused),
+      ...unresolved,
+      hr: allow(faqVersionKeys),
+      peopleHr: allow(faqVersionKeys),
+    },
   },
   {
     module: "acting-user",

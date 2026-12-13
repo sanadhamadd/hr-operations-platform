@@ -8,6 +8,7 @@ import * as actingUserModule from "@/lib/data/access/acting-user";
 import * as auditModule from "@/lib/data/access/audit";
 import * as orgModule from "@/lib/data/access/org";
 import * as peopleModule from "@/lib/data/access/people";
+import * as faqsModule from "@/lib/data/access/faqs";
 import * as policiesModule from "@/lib/data/access/policies";
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
@@ -40,6 +41,7 @@ const modules: Record<string, Record<string, unknown>> = {
   audit: auditModule,
   "acting-user": actingUserModule,
   policies: policiesModule,
+  faqs: faqsModule,
 };
 
 let db: TestDatabase;
@@ -76,6 +78,43 @@ beforeAll(async () => {
     requestId: "req-matrix",
   });
 
+  // Two FAQs, as the content service writes them: one for everyone and one for HR alone.
+  const faq = async (audiences: string[]) => {
+    const faqId = org.newId() as never;
+    const versionId = org.newId() as never;
+    const at = new Date();
+    const content = {
+      question: `Question for ${audiences.join(" and ")}?`,
+      answer: "The answer.",
+      audiences,
+      phrasings: [],
+      linkedSections: [],
+    };
+    await root.collection<Document>(collections.faqVersions).insertOne({
+      _id: versionId,
+      faqId,
+      number: 1,
+      snapshot: content,
+      changedBy: hr.authUserId,
+      reason: "Created",
+      kind: "create",
+      at,
+    });
+    await root.collection<Document>(collections.faqs).insertOne({
+      _id: faqId,
+      ...content,
+      status: "active",
+      current: { versionId, number: 1 },
+      createdBy: hr.authUserId,
+      createdAt: at,
+      updatedAt: at,
+      version: 1,
+    });
+    return String(faqId);
+  };
+  const faqForAllId = await faq(["all"]);
+  const faqForHrId = await faq(["hr"]);
+
   world = {
     employeeId: String(employee.person._id),
     teamManagerId: String(teamManager.person._id),
@@ -83,6 +122,8 @@ beforeAll(async () => {
     missingPersonId: String(org.newId()),
     leaverId: String(leaver._id),
     employeeAuthUserId: employee.authUserId,
+    faqForAllId,
+    faqForHrId,
   };
   const members = { employee, colleague, teamManager, otherManager, lonelyManager, hr, peopleHr };
   for (const [kind, member] of Object.entries(members)) {
