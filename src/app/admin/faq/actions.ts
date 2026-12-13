@@ -11,6 +11,7 @@ import {
   createFaq,
   editFaq,
   FaqChangeRefused,
+  freshFaqChanges,
   mergeFaq,
   restoreFaq,
   splitFaq,
@@ -191,7 +192,10 @@ const crossSite = (action: string): FaqActionResult => {
 
 export async function createFaqAction(_previous: Previous, form: FormData) {
   if (!(await sameOriginAction())) return crossSite("createFaq");
-  const gate = await requireHrAction({ freshWithin: 300, returnTo: "/admin/faq/new" });
+  const gate = await requireHrAction({
+    freshWithin: freshFaqChanges.createFaq,
+    returnTo: "/admin/faq/new",
+  });
   if (gate.response) {
     return refused("createFaq", toGateResult(gate.response, "/admin/faq/new"));
   }
@@ -202,7 +206,10 @@ export async function createFaqAction(_previous: Previous, form: FormData) {
 
 export async function editFaqAction(_previous: Previous, form: FormData) {
   if (!(await sameOriginAction())) return crossSite("editFaq");
-  const gate = await requireHrAction({ freshWithin: 300, returnTo: faqPage(form) });
+  const gate = await requireHrAction({
+    freshWithin: freshFaqChanges.editFaq,
+    returnTo: faqPage(form),
+  });
   if (gate.response) {
     return refused("editFaq", toGateResult(gate.response, faqPage(form)));
   }
@@ -226,7 +233,10 @@ export async function editFaqAction(_previous: Previous, form: FormData) {
 /** Confirms, from the FAQ's page, that an FAQ marked for review is still right. */
 export async function confirmFaqAction(_previous: Previous, form: FormData) {
   if (!(await sameOriginAction())) return crossSite("confirmFaq");
-  const gate = await requireHrAction({ freshWithin: 300, returnTo: faqPage(form) });
+  const gate = await requireHrAction({
+    freshWithin: freshFaqChanges.confirmFaq,
+    returnTo: faqPage(form),
+  });
   if (gate.response) {
     return refused("confirmFaq", toGateResult(gate.response, faqPage(form)));
   }
@@ -244,7 +254,10 @@ export async function confirmFaqAction(_previous: Previous, form: FormData) {
 
 export async function restoreFaqAction(_previous: Previous, form: FormData) {
   if (!(await sameOriginAction())) return crossSite("restoreFaq");
-  const gate = await requireHrAction({ freshWithin: 300, returnTo: historyPage(form) });
+  const gate = await requireHrAction({
+    freshWithin: freshFaqChanges.restoreFaq,
+    returnTo: historyPage(form),
+  });
   if (gate.response) {
     return refused("restoreFaq", toGateResult(gate.response, historyPage(form)));
   }
@@ -280,7 +293,10 @@ function splitPage(form: FormData): string {
 /** Merges this FAQ into the one chosen, which survives; members are taken to the survivor. */
 export async function mergeFaqAction(_previous: Previous, form: FormData) {
   if (!(await sameOriginAction())) return crossSite("mergeFaq");
-  const gate = await requireHrAction({ freshWithin: 300, returnTo: mergePage(form) });
+  const gate = await requireHrAction({
+    freshWithin: freshFaqChanges.mergeFaq,
+    returnTo: mergePage(form),
+  });
   if (gate.response) {
     return refused("mergeFaq", toGateResult(gate.response, mergePage(form)));
   }
@@ -316,7 +332,10 @@ export async function mergeFaqAction(_previous: Previous, form: FormData) {
 /** Moves the chosen phrasings of this FAQ to a new FAQ. */
 export async function splitFaqAction(_previous: Previous, form: FormData) {
   if (!(await sameOriginAction())) return crossSite("splitFaq");
-  const gate = await requireHrAction({ freshWithin: 300, returnTo: splitPage(form) });
+  const gate = await requireHrAction({
+    freshWithin: freshFaqChanges.splitFaq,
+    returnTo: splitPage(form),
+  });
   if (gate.response) {
     return refused("splitFaq", toGateResult(gate.response, splitPage(form)));
   }

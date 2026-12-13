@@ -18,6 +18,7 @@ import {
   expectNoCredentialLeaks,
   seedHrAccount,
   signedInBrowser,
+  signIn,
   type TestUser,
 } from "./support";
 
@@ -384,6 +385,38 @@ describe("callers who may not change FAQs", () => {
   });
 });
 
+describe("a session without its second factor", () => {
+  it("is sent to the challenge from the FAQ pages, and every post is refused", async () => {
+    const aal1 = new Browser();
+    expect((await signIn(aal1, await createTestUser("hr", "faq-aal1"))).location).toBe(
+      "/auth/two-factor",
+    );
+    await freshCode("/admin/faq/new");
+    const target = await newFaq();
+    for (const path of ["/admin/faq", "/admin/faq/new", target.page]) {
+      const opened = await aal1.get(path);
+      expect(opened.status, path).toBe(307);
+      expect(opened.location, path).toBe(
+        `/auth/two-factor?${new URLSearchParams({ returnTo: path })}`,
+      );
+    }
+    for (const [action, page, fields] of [
+      ["createFaqAction", "/admin/faq/new", content()],
+      ["editFaqAction", target.page, { id: target.id, version: "1", ...content(), reason: "No" }],
+      [
+        "restoreFaqAction",
+        target.history,
+        { id: target.id, version: "1", number: "1", reason: "No" },
+      ],
+    ] as const) {
+      const refused = await post(aal1, action, page, { ...fields });
+      expect(refused.status, action).toBe(200);
+      expect(refused.kind, `${action}: ${JSON.stringify(refused.result)}`).toBe("second-factor");
+    }
+    expect(fieldOn(await pageOf(target.page), "version")).toBe("1");
+  });
+});
+
 describe("a code older than an FAQ change allows", () => {
   it(
     "is asked for again, returning to the history page, and the same restore then goes through",
@@ -413,6 +446,11 @@ describe("a code older than an FAQ change allows", () => {
       );
       expect(edit.kind, JSON.stringify(edit.result)).toBe("reauthenticate");
       expect(edit.result!.to).toBe(freshChallengePath(page));
+      const unsaved = content({ question: `Never created (${unique()})?` });
+      const create = await post(agedBrowser, "createFaqAction", "/admin/faq/new", unsaved);
+      expect(create.kind, JSON.stringify(create.result)).toBe("reauthenticate");
+      expect(create.result!.to).toBe(freshChallengePath("/admin/faq/new"));
+      expect(visibleText(await pageOf("/admin/faq", agedBrowser))).not.toContain(unsaved.question);
       expect(await pageOf(page, agedBrowser)).toContain("The second answer.</textarea>");
 
       await passFreshChallenge(agedBrowser, enrolledFactorOf(member), {

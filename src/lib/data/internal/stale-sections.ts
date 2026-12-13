@@ -25,11 +25,43 @@ export function staleSectionIds(
     .map((section) => section.sectionId);
 }
 
+/**
+ * Every section of the policy. A publish treats them all as stale when the published version it
+ * replaces cannot be read: it cannot tell what changed, so it flags every linked FAQ rather than
+ * none.
+ */
+export const everySection = "every-section";
+
+/** The stale section ids, or every section of the policy. */
+export type StaleSections = readonly string[] | typeof everySection;
+
+/**
+ * What a publish makes stale. With nothing published, nothing; with a published version that
+ * cannot be read (`published` null), every section; otherwise the sections the draft changes.
+ */
+export function staleSections(
+  hasPublished: boolean,
+  published: readonly Section[] | null,
+  draft: readonly Section[],
+): StaleSections {
+  if (!hasPublished) return [];
+  if (!published) return everySection;
+  return staleSectionIds(published, draft);
+}
+
+/** Whether a publish makes nothing stale. */
+export function noneStale(stale: StaleSections): boolean {
+  return stale !== everySection && stale.length === 0;
+}
+
 /** The FAQs that link one of the policy's stale sections and are not merged. */
-export function flaggableFilter(policyId: unknown, sectionIds: readonly string[]): Document {
+export function flaggableFilter(policyId: unknown, stale: StaleSections): Document {
   return {
     status: { $in: ["active", "needs_review"] },
-    linkedSections: { $elemMatch: { policyId, sectionId: { $in: [...sectionIds] } } },
+    linkedSections: {
+      $elemMatch:
+        stale === everySection ? { policyId } : { policyId, sectionId: { $in: [...stale] } },
+    },
   };
 }
 
@@ -37,10 +69,11 @@ export function flaggableFilter(policyId: unknown, sectionIds: readonly string[]
 export function staleLinksOf<T extends { policyId: unknown; sectionId: string }>(
   links: readonly T[],
   policyId: { equals(other: unknown): boolean },
-  sectionIds: readonly string[],
+  stale: StaleSections,
 ): T[] {
   return links.filter(
-    (link) => policyId.equals(link.policyId) && sectionIds.includes(link.sectionId),
+    (link) =>
+      policyId.equals(link.policyId) && (stale === everySection || stale.includes(link.sectionId)),
   );
 }
 

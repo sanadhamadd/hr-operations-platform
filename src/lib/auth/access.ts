@@ -63,9 +63,11 @@ export const twoFactorPath = "/auth/two-factor";
  * The amr method the Auth server records for a session opened from a password-reset link. Auth's
  * server-side token verify records "otp" for every email link (recovery, invite, email change), so
  * it marks a recovery session only together with the state challenge of an HR member, and only
- * lets that member return to the password form after the TOTP challenge. Pinned against a real
- * recovery link and a password sign-in by tests/integration/password-reset.test.ts and
- * two-factor.test.ts.
+ * lets that member return to the password form after the TOTP challenge. An HR member enrolling
+ * again after an authenticator reset is the one other case: passwordChangeGate in two-factor.ts
+ * allows the form in the enrol state only for a session from a reset link, once, before the
+ * password expiry the reset recorded. Pinned against a real recovery link and a password sign-in
+ * by tests/integration/password-reset.test.ts and two-factor.test.ts.
  */
 export const recoveryAmrMethod = "otp";
 export const accessDeniedPath = "/access-denied";

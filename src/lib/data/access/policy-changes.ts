@@ -1,6 +1,6 @@
 import "server-only";
 
-import { assertFreshProof, type FreshProof } from "@/lib/auth/session";
+import { assertFreshProof, sensitiveChangeFreshSeconds, type FreshProof } from "@/lib/auth/session";
 
 import { assertCapabilities, DataUnavailable, type Capabilities } from "../internal/policy";
 import {
@@ -18,7 +18,7 @@ import { actingUserFor } from "./acting-user";
  */
 
 /** How recent the code behind publishing must be, in seconds. */
-export const freshPolicyChanges = Object.freeze({ publishPolicy: 300 });
+export const freshPolicyChanges = Object.freeze({ publishPolicy: sensitiveChangeFreshSeconds });
 
 export type PolicyChangeRefusalCode = ContentServiceError["code"] | "unavailable";
 
@@ -55,10 +55,17 @@ function actorFor(caps: Capabilities) {
   return actingUserFor(caps);
 }
 
-export function createPolicy(caps: Capabilities, input: { slug: string; title: string }) {
+/** The action's request id, which the change's audit event carries; a direct caller may omit it. */
+type ChangeOptions = { requestId?: string };
+
+export function createPolicy(
+  caps: Capabilities,
+  input: { slug: string; title: string },
+  options: ChangeOptions = {},
+) {
   const user = actorFor(caps);
   return change(() =>
-    contentService().createPolicy(user, { slug: input.slug, title: input.title }),
+    contentService().createPolicy(user, { slug: input.slug, title: input.title }, options),
   );
 }
 
@@ -67,13 +74,17 @@ export function savePolicyDraft(
   policyId: string,
   version: number,
   draft: { title: string; sections: readonly SectionInput[] },
+  options: ChangeOptions = {},
 ) {
   const user = actorFor(caps);
   return change(() =>
-    contentService().saveDraft(user, policyId, version, {
-      title: draft.title,
-      sections: draft.sections,
-    }),
+    contentService().saveDraft(
+      user,
+      policyId,
+      version,
+      { title: draft.title, sections: draft.sections },
+      options,
+    ),
   );
 }
 
@@ -83,16 +94,22 @@ export function publishPolicy(
   policyId: string,
   version: number,
   changeNote: string,
+  options: ChangeOptions = {},
 ) {
   assertCapabilities(caps);
   assertFreshProof(proof, caps, freshPolicyChanges.publishPolicy);
   const user = actorFor(caps);
-  return change(() => contentService().publish(user, policyId, version, changeNote));
+  return change(() => contentService().publish(user, policyId, version, changeNote, options));
 }
 
-export function discardPolicyDraft(caps: Capabilities, policyId: string, version: number) {
+export function discardPolicyDraft(
+  caps: Capabilities,
+  policyId: string,
+  version: number,
+  options: ChangeOptions = {},
+) {
   const user = actorFor(caps);
-  return change(() => contentService().discardDraft(user, policyId, version));
+  return change(() => contentService().discardDraft(user, policyId, version, options));
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

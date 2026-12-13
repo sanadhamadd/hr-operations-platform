@@ -78,7 +78,7 @@ beforeAll(async () => {
     requestId: "req-matrix",
   });
 
-  // Two FAQs, as the content service writes them: one for everyone and one for HR alone.
+  // FAQs as the content service writes them, one for each kind of audience.
   const faq = async (audiences: string[]) => {
     const faqId = org.newId() as never;
     const versionId = org.newId() as never;
@@ -114,6 +114,9 @@ beforeAll(async () => {
   };
   const faqForAllId = await faq(["all"]);
   const faqForHrId = await faq(["hr"]);
+  const faqForManagersId = await faq(["managers"]);
+  const faqForOwnDepartmentId = await faq([String(org.departmentId)]);
+  const faqForOtherDepartmentId = await faq([String(org.newId())]);
 
   world = {
     employeeId: String(employee.person._id),
@@ -124,6 +127,9 @@ beforeAll(async () => {
     employeeAuthUserId: employee.authUserId,
     faqForAllId,
     faqForHrId,
+    faqForManagersId,
+    faqForOwnDepartmentId,
+    faqForOtherDepartmentId,
   };
   const members = { employee, colleague, teamManager, otherManager, lonelyManager, hr, peopleHr };
   for (const [kind, member] of Object.entries(members)) {

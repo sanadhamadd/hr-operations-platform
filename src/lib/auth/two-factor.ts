@@ -89,8 +89,14 @@ export function challengeGate(
   }
 }
 
+/**
+ * How recent a code must be for a change that needs a fresh one, in seconds: the one limit every
+ * such change uses, unless it names its own.
+ */
+export const freshProofSeconds = 300;
+
 /** How recent a code must be for a member who holds an authenticator to change the password. */
-export const passwordFreshSeconds = 300;
+export const passwordFreshSeconds = freshProofSeconds;
 
 /**
  * Whether the session proved a TOTP code at most `maxAgeSeconds` ago, at aal2: the one age check,

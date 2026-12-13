@@ -1,6 +1,6 @@
 import "server-only";
 
-import { assertFreshProof, type FreshProof } from "@/lib/auth/session";
+import { assertFreshProof, sensitiveChangeFreshSeconds, type FreshProof } from "@/lib/auth/session";
 
 import { assertCapabilities, DataUnavailable, type Capabilities } from "../internal/policy";
 import {
@@ -20,12 +20,12 @@ import { actingUserFor } from "./acting-user";
 
 /** How recent the code behind each change must be, in seconds. */
 export const freshFaqChanges = Object.freeze({
-  createFaq: 300,
-  editFaq: 300,
-  restoreFaq: 300,
-  confirmFaq: 300,
-  mergeFaq: 300,
-  splitFaq: 300,
+  createFaq: sensitiveChangeFreshSeconds,
+  editFaq: sensitiveChangeFreshSeconds,
+  restoreFaq: sensitiveChangeFreshSeconds,
+  confirmFaq: sensitiveChangeFreshSeconds,
+  mergeFaq: sensitiveChangeFreshSeconds,
+  splitFaq: sensitiveChangeFreshSeconds,
 });
 
 export type FaqChangeRefusalCode = ContentServiceError["code"] | "unavailable";

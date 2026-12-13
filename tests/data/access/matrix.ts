@@ -42,6 +42,12 @@ export type World = {
   faqForAllId: string;
   /** An FAQ for HR alone. */
   faqForHrId: string;
+  /** An FAQ for managers. */
+  faqForManagersId: string;
+  /** An FAQ for the department every member of the world is in. */
+  faqForOwnDepartmentId: string;
+  /** An FAQ for a department no member of the world is in. */
+  faqForOtherDepartmentId: string;
 };
 
 /**
@@ -390,12 +396,28 @@ export const matrix: Entry[] = [
     case: "the FAQs for the viewer's audiences",
     call: (fn, caps) => fn(caps as never),
     expect: (() => {
-      const listed = (seesHr: boolean) =>
+      // HR reads every FAQ; anyone else, those for everyone, for their department, and for
+      // managers when they manage.
+      const listed = (seesHr: boolean, managing: boolean) =>
         allow(faqKeys, (result, world) => {
           const found = ids(result);
-          return found.includes(world.faqForAllId) && found.includes(world.faqForHrId) === seesHr;
+          return (
+            found.includes(world.faqForAllId) &&
+            found.includes(world.faqForOwnDepartmentId) &&
+            found.includes(world.faqForManagersId) === (managing || seesHr) &&
+            found.includes(world.faqForHrId) === seesHr &&
+            found.includes(world.faqForOtherDepartmentId) === seesHr
+          );
         });
-      return { ...everyone(listed(false)), hr: listed(true), peopleHr: listed(true) };
+      const manager = listed(false, true);
+      return {
+        ...everyone(listed(false, false)),
+        teamManager: manager,
+        otherManager: manager,
+        lonelyManager: manager,
+        hr: listed(true, false),
+        peopleHr: listed(true, false),
+      };
     })(),
   },
   {

@@ -10,6 +10,7 @@ import { enrolmentGrantsMigration } from "./0009-enrolment-grants";
 import { policiesMigration } from "./0010-policies";
 import { faqsMigration } from "./0011-faqs";
 import { faqReviewMigration } from "./0012-faq-review";
+import { policyLinkGuardMigration } from "./0013-policy-link-guard";
 import type { Migration } from "./types";
 
 export {
@@ -36,6 +37,7 @@ export const migrations: readonly Migration[] = [
   policiesMigration,
   faqsMigration,
   faqReviewMigration,
+  policyLinkGuardMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

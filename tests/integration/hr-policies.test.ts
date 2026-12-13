@@ -13,6 +13,7 @@ import {
   Browser,
   createTestUser,
   deleteTestUsers,
+  disableMembershipOnly,
   enrolledFactorOf,
   expectNoCredentialLeaks,
   seedHrAccount,
@@ -302,9 +303,27 @@ describe("callers who may not change policies", () => {
       ["discardPolicyDraftAction", target.page, { id: target.id, version: "2" }],
     ] as const;
 
+  /** The target's draft, still at version 2 with the text it was saved with. */
+  const unchanged = async () => {
+    const html = visibleText(await pageOf(target.page));
+    expect(fieldOn(html, "version")).toBe("2");
+    expect(html).toContain("Every employee.");
+    expect(html).toContain("Two weeks ahead.");
+    expect(formsOn(html)).toEqual(["savePolicyDraft", "publishPolicy", "discardPolicyDraft"]);
+  };
+
   it.each([
     ["an employee", async () => signedInBrowser(await createTestUser("employee", "policies"))],
     ["a manager", async () => signedInBrowser(await createTestUser("manager", "policies"))],
+    [
+      "a disabled HR member",
+      async () => {
+        const disabled = await seedHrAccount("policies-disabled", false);
+        const browser = await signedInBrowser(disabled);
+        await disableMembershipOnly(disabled);
+        return browser;
+      },
+    ],
   ])("%s is sent away from every page, and every post is forbidden", async (_case, open) => {
     const browser = await open();
     for (const path of ["/admin/policies", "/admin/policies/new", target.page]) {
@@ -318,11 +337,7 @@ describe("callers who may not change policies", () => {
       expect(posted.status, action).toBe(200);
       expect(posted.kind, `${action}: ${JSON.stringify(posted.result)}`).toBe("forbidden");
     }
-    expect(formsOn(await pageOf(target.page))).toEqual([
-      "savePolicyDraft",
-      "publishPolicy",
-      "discardPolicyDraft",
-    ]);
+    await unchanged();
   });
 
   it.each([
@@ -334,6 +349,7 @@ describe("callers who may not change policies", () => {
       expect(posted.status, action).toBe(200);
       expect(posted.kind, action).toBe("forbidden");
     }
+    await unchanged();
   });
 
   it("a post with a foreign Origin is refused by Next.js before the action runs", async () => {
@@ -350,7 +366,7 @@ describe("callers who may not change policies", () => {
     expect(posted.kind).toBeNull();
     expect(posted.status).toBe(500);
     await expect.poll(refusals).toBe(before + 1);
-    expect(formsOn(await pageOf(target.page))).toContain("discardPolicyDraft");
+    await unchanged();
   });
 });
 
