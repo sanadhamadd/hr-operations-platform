@@ -1,0 +1,116 @@
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  requireEmployeeAccess: vi.fn(),
+  notFound: vi.fn(() => {
+    throw new Error("NOT_FOUND");
+  }),
+  redirect: vi.fn((to: string) => {
+    throw new Error(`REDIRECT ${to}`);
+  }),
+  listFaqs: vi.fn(),
+  getFaq: vi.fn(),
+  listPublishedPolicies: vi.fn(),
+  getPublishedPolicy: vi.fn(),
+}));
+
+vi.mock("server-only", () => ({}));
+vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: mocks.redirect }));
+vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
+vi.mock("@/lib/data/access/faqs", () => ({ listFaqs: mocks.listFaqs, getFaq: mocks.getFaq }));
+vi.mock("@/lib/data/access/policies", () => ({
+  listPublishedPolicies: mocks.listPublishedPolicies,
+  getPublishedPolicy: mocks.getPublishedPolicy,
+}));
+
+type Page = (props: { params?: Promise<{ id: string }> }) => Promise<ReactElement>;
+const listPage = (await import("./page")).default as Page;
+const entryPage = (await import("./[id]/page")).default as Page;
+
+const capabilities = { role: "employee" };
+const policyId = "64b7f0c2a1b2c3d4e5f60701";
+const faqId = "64b7f0c2a1b2c3d4e5f607aa";
+const faq = {
+  id: faqId,
+  question: "How do I book leave?",
+  answer: "Ask your manager.",
+  linkedSections: [{ policyId, sectionId: "1a2b3c4d5e6f7a8b" }],
+};
+const summary = {
+  id: policyId,
+  slug: "annual-leave",
+  title: "Annual leave",
+  number: 1,
+  publishedAt: new Date("2026-11-02T09:30:00Z"),
+};
+const otherSummary = { ...summary, id: "64b7f0c2a1b2c3d4e5f60702", slug: "expenses" };
+const policy = {
+  ...summary,
+  versionId: "64b7f0c2a1b2c3d4e5f60711",
+  changeNote: "Not for members",
+  sections: [{ sectionId: "1a2b3c4d5e6f7a8b", heading: "Booking", body: "Two weeks ahead." }],
+};
+const entry = (id: string) => entryPage({ params: Promise.resolve({ id }) });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.requireEmployeeAccess.mockResolvedValue({ capabilities });
+  mocks.listFaqs.mockResolvedValue([faq]);
+  mocks.getFaq.mockResolvedValue({ ...faq, redirectedFrom: null });
+  mocks.listPublishedPolicies.mockResolvedValue([summary, otherSummary]);
+  mocks.getPublishedPolicy.mockResolvedValue(policy);
+});
+
+describe("the FAQ page", () => {
+  it("reads the viewer's FAQs and only the published policies they link to", async () => {
+    const html = renderToStaticMarkup(await listPage({}));
+    expect(mocks.listFaqs).toHaveBeenCalledWith(capabilities);
+    expect(mocks.getPublishedPolicy).toHaveBeenCalledOnce();
+    expect(mocks.getPublishedPolicy).toHaveBeenCalledWith(capabilities, "annual-leave");
+    expect(html).toContain(">FAQ</h1>");
+    expect(html).toContain('href="/policies/annual-leave#s-1a2b3c4d5e6f7a8b"');
+    expect(html).not.toContain("Not for members");
+  });
+
+  it("reads nothing when access is refused", async () => {
+    mocks.requireEmployeeAccess.mockRejectedValue(new Error("DENIED"));
+    await expect(listPage({})).rejects.toThrow("DENIED");
+    expect(mocks.listFaqs).not.toHaveBeenCalled();
+  });
+});
+
+describe("one FAQ's page", () => {
+  it("shows the FAQ the viewer may read, with its section link", async () => {
+    const html = renderToStaticMarkup(await entry(faqId));
+    expect(mocks.getFaq).toHaveBeenCalledWith(capabilities, faqId);
+    expect(html).toContain("<h1>How do I book leave?</h1>");
+    expect(html).toContain('href="/policies/annual-leave#s-1a2b3c4d5e6f7a8b"');
+  });
+
+  it("is not found when the viewer may not read it", async () => {
+    mocks.getFaq.mockResolvedValue(null);
+    await expect(entry(faqId)).rejects.toThrow("NOT_FOUND");
+  });
+
+  it("sends a merged FAQ's id once to the FAQ it was merged into", async () => {
+    mocks.getFaq.mockResolvedValue({ ...faq, redirectedFrom: "64b7f0c2a1b2c3d4e5f607bb" });
+    await expect(entry("64b7f0c2a1b2c3d4e5f607bb")).rejects.toThrow(`REDIRECT /faq/${faqId}`);
+    expect(mocks.redirect).toHaveBeenCalledOnce();
+  });
+
+  it("reads no policies for an FAQ without links", async () => {
+    mocks.getFaq.mockResolvedValue({ ...faq, linkedSections: [], redirectedFrom: null });
+    await entry(faqId);
+    expect(mocks.listPublishedPolicies).not.toHaveBeenCalled();
+  });
+
+  it("reads nothing when access is refused", async () => {
+    mocks.requireEmployeeAccess.mockRejectedValue(new Error("DENIED"));
+    await expect(entry(faqId)).rejects.toThrow("DENIED");
+    expect(mocks.getFaq).not.toHaveBeenCalled();
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
