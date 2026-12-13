@@ -55,6 +55,7 @@ describe("portal navigation", () => {
       "Chat",
       "Forms",
       "My Requests",
+      "Policies",
     ]);
     expect(adminPortal.navigation.map((item) => item.label)).toEqual([
       "HR Inbox",
