@@ -93,6 +93,8 @@ describe("isProtectedPath", () => {
     "/chat",
     "/forms",
     "/requests",
+    "/policies",
+    "/policies/annual-leave",
     "/admin",
     "/admin/people",
     "/api/session",
@@ -101,12 +103,17 @@ describe("isProtectedPath", () => {
     expect(isProtectedPath(path)).toBe(true);
   });
 
-  it.each(["/", "/login", "/auth/confirm", "/access-denied", "/chatter", "/administrator"])(
-    "does not require a session for %s",
-    (path) => {
-      expect(isProtectedPath(path)).toBe(false);
-    },
-  );
+  it.each([
+    "/",
+    "/login",
+    "/auth/confirm",
+    "/access-denied",
+    "/chatter",
+    "/administrator",
+    "/policiesx",
+  ])("does not require a session for %s", (path) => {
+    expect(isProtectedPath(path)).toBe(false);
+  });
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
