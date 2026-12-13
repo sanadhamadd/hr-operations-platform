@@ -58,6 +58,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("passwordExpiryUses", ["find"]),
       on("people", ["find"]),
       on("permissions", ["find"]),
+      on("policies", ["find"]),
+      on("policyVersions", ["find"]),
     ],
     hrPeopleAdmin: [
       on("auditEvents", ["insert"]),
@@ -94,6 +96,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
         "listIndexes",
       ]),
       on("auditEvents", ["find"]),
+      on("contentEvents", ["find"]),
       on("departments", ["find"]),
       on("enrolmentGrants", ["find"]),
       on("exampleItems", ["find"]),
@@ -104,8 +107,19 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("passwordExpiryUses", ["find"]),
       on("people", ["find"]),
       on("permissions", ["find"]),
+      on("policies", ["find"]),
+      on("policyVersions", ["find"]),
       on("schemaMigrationLocks", ["find", "insert", "remove", "update"]),
       on("schemaMigrations", ["find", "insert"]),
+    ],
+    hrContentAdmin: [
+      on("auditEvents", ["insert"]),
+      on("contentEvents", ["insert"]),
+      on("memberships", ["find"]),
+      on("people", ["find"]),
+      on("policies", ["find", "insert", "update"]),
+      // Insert and read only: a published version can never be changed or removed.
+      on("policyVersions", ["find", "insert"]),
     ],
   };
 }

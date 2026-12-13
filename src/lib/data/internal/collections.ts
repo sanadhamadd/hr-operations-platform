@@ -55,6 +55,19 @@ export const collections = {
    * { authUserId: "hashed" }, since every read is one account's newest grant.
    */
   enrolmentGrants: "enrolmentGrants",
+  /**
+   * Policies, one document each: slug, title, and the ids of the published version and the draft.
+   * Its version moves on every change to the policy or its versions, so it guards concurrent edits.
+   */
+  policies: "policies",
+  /** Every version of every policy. Published and retired versions are never edited again. */
+  policyVersions: "policyVersions",
+  /**
+   * The content outbox: one record per change to policies (and later FAQs), written in the same
+   * transaction, so the search index built later can follow every change without re-reading
+   * history. Insert-only.
+   */
+  contentEvents: "contentEvents",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -72,6 +85,9 @@ export const applicationCollections: readonly string[] = [
   collections.factorTrust,
   collections.passwordExpiryUses,
   collections.enrolmentGrants,
+  collections.policies,
+  collections.policyVersions,
+  collections.contentEvents,
 ];
 
 /**
