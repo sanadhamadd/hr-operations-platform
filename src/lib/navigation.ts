@@ -16,6 +16,7 @@ export const employeePortal: Portal = {
     { href: "/chat", label: "Chat" },
     { href: "/forms", label: "Forms" },
     { href: "/requests", label: "My Requests" },
+    { href: "/policies", label: "Policies" },
   ],
 };
 

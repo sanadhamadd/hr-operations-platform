@@ -74,7 +74,7 @@ export const unavailablePath = "/unavailable";
 /** Matches minimum_password_length in supabase/config.toml. */
 export const minimumPasswordLength = 12;
 
-const protectedPrefixes = ["/chat", "/forms", "/requests", "/admin", "/api"];
+const protectedPrefixes = ["/chat", "/forms", "/requests", "/policies", "/admin", "/api"];
 const memberRoles: readonly string[] = ["employee", "manager", "hr"];
 
 /**

@@ -50,6 +50,8 @@ describe("safeReturnTo", () => {
     "/chat",
     "/forms",
     "/requests?status=open",
+    "/policies",
+    "/policies/annual-leave#s-1a2b3c4d5e6f7a8b",
     "/admin",
     "/admin/people",
     "/admin/inbox#x",
