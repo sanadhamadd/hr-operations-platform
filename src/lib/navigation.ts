@@ -27,6 +27,7 @@ export const adminPortal: Portal = {
     { href: "/admin/inbox", label: "HR Inbox" },
     { href: "/admin/people", label: "People" },
     { href: "/admin/policies", label: "Policies" },
+    { href: "/admin/faq", label: "FAQ" },
     { href: "/admin/questions", label: "Questions" },
     { href: "/admin/analytics", label: "Analytics" },
   ],

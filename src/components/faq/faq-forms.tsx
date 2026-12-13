@@ -1,0 +1,326 @@
+"use client";
+
+import { useActionState, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+
+import {
+  createFaqAction,
+  editFaqAction,
+  restoreFaqAction,
+  type FaqActionResult,
+} from "@/app/admin/faq/actions";
+
+import styles from "./faq.module.css";
+import { FaqResult } from "./faq-result";
+import {
+  linkKey,
+  missingSection,
+  namedAudiences,
+  type LinkedSectionView,
+  type Option,
+  type SectionOption,
+} from "./labels";
+
+/*
+ * The FAQ forms. Each posts exactly the fields its action reads; the lists (audiences, phrasings,
+ * linked sections) are posted as JSON, and their inputs have no names of their own. Inputs are
+ * controlled, so a refused change keeps the entries. A saved change replaces the page, which
+ * says what happened once.
+ */
+
+type Action = (previous: FaqActionResult | null, form: FormData) => Promise<FaqActionResult>;
+
+const faqPage = (id: string) => `/admin/faq/${id}`;
+
+/** Goes to `to` once the action reports success. */
+function useDone(result: FaqActionResult | null, to: (result: FaqActionResult) => string) {
+  const router = useRouter();
+  useEffect(() => {
+    if (result?.kind === "ok") router.replace(to(result));
+    // `to` is rebuilt each render; the result alone decides when to move.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [result, router]);
+}
+
+export type FaqContent = {
+  question: string;
+  answer: string;
+  audiences: readonly string[];
+  phrasings: readonly string[];
+  linkedSections: readonly LinkedSectionView[];
+};
+
+/** The audiences checked, in the order they are offered. */
+export function toggled(current: readonly string[], value: string, on: boolean): string[] {
+  const rest = current.filter((audience) => audience !== value);
+  return on ? [...rest, value] : rest;
+}
+
+/** The linked sections with one more, unless it is already linked. */
+export function withLink(
+  current: readonly LinkedSectionView[],
+  option: SectionOption,
+): LinkedSectionView[] {
+  if (current.some((link) => linkKey(link) === linkKey(option))) return [...current];
+  return [...current, option];
+}
+
+/** The JSON lists the editor posts. */
+export function listFields(
+  content: Pick<FaqContent, "audiences" | "phrasings" | "linkedSections">,
+) {
+  return {
+    audiences: JSON.stringify(content.audiences),
+    phrasings: JSON.stringify(content.phrasings),
+    linkedSections: JSON.stringify(
+      content.linkedSections.map(({ policyId, sectionId }) => ({ policyId, sectionId })),
+    ),
+  };
+}
+
+/**
+ * Creates an FAQ, or edits one when `id` and `version` are given; an edit also asks why. Every
+ * change asks for a recent code, as publishing does, since members read it at once.
+ */
+export function FaqEditor({
+  id,
+  version,
+  initial,
+  departments,
+  sections,
+}: {
+  id?: string;
+  version?: number;
+  initial: FaqContent;
+  departments: readonly Option[];
+  sections: readonly SectionOption[];
+}) {
+  const editing = id !== undefined && version !== undefined;
+  const [result, submit, pending] = useActionState(
+    (editing ? editFaqAction : createFaqAction) as Action,
+    null,
+  );
+  const [question, setQuestion] = useState(initial.question);
+  const [answer, setAnswer] = useState(initial.answer);
+  const [audiences, setAudiences] = useState<string[]>([...initial.audiences]);
+  const [phrasings, setPhrasings] = useState<string[]>([...initial.phrasings]);
+  const [links, setLinks] = useState<LinkedSectionView[]>([...initial.linkedSections]);
+  const [chosen, setChosen] = useState("");
+  const [reason, setReason] = useState("");
+  const page = editing ? faqPage(id) : "/admin/faq/new";
+  useDone(result, (done) =>
+    editing
+      ? `${faqPage(id)}?saved=1`
+      : done.kind === "ok" && done.faqId
+        ? `${faqPage(done.faqId)}?saved=1`
+        : "/admin/faq",
+  );
+  const lists = listFields({ audiences, phrasings, linkedSections: links });
+  const audienceOptions = [...namedAudiences, ...departments];
+
+  return (
+    <form action={submit} className={styles.form} data-action={editing ? "editFaq" : "createFaq"}>
+      <FaqResult result={result} page={page} />
+      {editing ? (
+        <>
+          <input type="hidden" name="id" value={id} />
+          <input type="hidden" name="version" value={String(version)} />
+        </>
+      ) : null}
+      <input type="hidden" name="audiences" value={lists.audiences} />
+      <input type="hidden" name="phrasings" value={lists.phrasings} />
+      <input type="hidden" name="linkedSections" value={lists.linkedSections} />
+      <div className={styles.field}>
+        <label htmlFor="faq-question">Question</label>
+        <input
+          id="faq-question"
+          name="question"
+          required
+          maxLength={300}
+          value={question}
+          onChange={(event) => setQuestion(event.target.value)}
+        />
+      </div>
+      <div className={styles.field}>
+        <label htmlFor="faq-answer">Answer</label>
+        <textarea
+          id="faq-answer"
+          name="answer"
+          required
+          maxLength={5000}
+          value={answer}
+          onChange={(event) => setAnswer(event.target.value)}
+        />
+      </div>
+      <fieldset className={styles.choices}>
+        <legend>Who reads it</legend>
+        {audienceOptions.map((option) => (
+          <label key={option.value}>
+            <input
+              type="checkbox"
+              checked={audiences.includes(option.value)}
+              onChange={(event) =>
+                setAudiences((current) => toggled(current, option.value, event.target.checked))
+              }
+            />{" "}
+            {option.label}
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className={styles.form}>
+        <legend>Other ways members ask it</legend>
+        <ul className={styles.items}>
+          {phrasings.map((phrasing, index) => (
+            <li key={index} className={styles.item}>
+              <input
+                aria-label={`Phrasing ${index + 1}`}
+                maxLength={300}
+                required
+                value={phrasing}
+                onChange={(event) =>
+                  setPhrasings((current) =>
+                    current.map((text, at) => (at === index ? event.target.value : text)),
+                  )
+                }
+              />
+              <button
+                type="button"
+                aria-label={`Remove phrasing ${index + 1}`}
+                onClick={() => setPhrasings((current) => current.filter((_, at) => at !== index))}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+        <p>
+          <button
+            type="button"
+            disabled={phrasings.length >= 50}
+            onClick={() => setPhrasings((current) => [...current, ""])}
+          >
+            Add a phrasing
+          </button>
+        </p>
+      </fieldset>
+      <fieldset className={styles.form}>
+        <legend>Linked policy sections</legend>
+        <ul className={styles.items}>
+          {links.map((link, index) => (
+            <li key={linkKey(link)} className={styles.item}>
+              {link.label === null ? (
+                <span className={styles.missing}>{missingSection}</span>
+              ) : (
+                <span>{link.label}</span>
+              )}
+              <button
+                type="button"
+                aria-label={`Remove linked section ${index + 1}`}
+                onClick={() =>
+                  setLinks((current) => current.filter((other) => linkKey(other) !== linkKey(link)))
+                }
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+        {sections.length > 0 ? (
+          <div className={styles.item}>
+            <label htmlFor="faq-section">Section</label>
+            <select
+              id="faq-section"
+              value={chosen}
+              onChange={(event) => setChosen(event.target.value)}
+            >
+              <option value="">Choose…</option>
+              {sections.map((option) => (
+                <option key={linkKey(option)} value={linkKey(option)}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!chosen || links.length >= 20}
+              onClick={() => {
+                const option = sections.find((section) => linkKey(section) === chosen);
+                if (option) setLinks((current) => withLink(current, option));
+                setChosen("");
+              }}
+            >
+              Link it
+            </button>
+          </div>
+        ) : (
+          <p>No policy has been published, so there is nothing to link yet.</p>
+        )}
+      </fieldset>
+      {editing ? (
+        <div className={styles.field}>
+          <label htmlFor="faq-reason">Why it changed</label>
+          <input
+            id="faq-reason"
+            name="reason"
+            required
+            maxLength={500}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </div>
+      ) : null}
+      <p>Saving changes what members read at once, so it asks for a recent code.</p>
+      <div className={styles.actions}>
+        <button type="submit" disabled={pending}>
+          {pending ? "Saving…" : editing ? "Save changes" : "Create FAQ"}
+        </button>
+        <Link href={editing ? faqPage(id) : "/admin/faq"} prefetch={false}>
+          Cancel
+        </Link>
+      </div>
+    </form>
+  );
+}
+
+/** Makes the FAQ's next version a copy of version `number`; the history keeps every version. */
+export function RestoreForm({
+  id,
+  version,
+  number,
+}: {
+  id: string;
+  version: number;
+  number: number;
+}) {
+  const [result, submit, pending] = useActionState(restoreFaqAction as Action, null);
+  const [reason, setReason] = useState("");
+  const page = `${faqPage(id)}/history`;
+  useDone(result, () => `${page}?restored=1`);
+  return (
+    <form action={submit} className={styles.form} data-action="restoreFaq">
+      <FaqResult result={result} page={page} />
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="version" value={String(version)} />
+      <input type="hidden" name="number" value={String(number)} />
+      <div className={styles.field}>
+        <label htmlFor={`restore-reason-${number}`}>Why restore version {number}</label>
+        <input
+          id={`restore-reason-${number}`}
+          name="reason"
+          required
+          maxLength={500}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </div>
+      <div className={styles.actions}>
+        <button type="submit" disabled={pending}>
+          {pending ? "Restoring…" : `Restore version ${number}`}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
