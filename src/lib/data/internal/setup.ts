@@ -4,6 +4,7 @@ import { applyMigrations, migrations as allMigrations, type Migration } from "./
 import {
   adminRole,
   appRole,
+  contentAdminRole,
   ensureRoles,
   ensureUsers,
   peopleAdminRole,
@@ -16,6 +17,7 @@ export const userNames = {
   peopleAdmin: "hr-people-admin",
   admin: "hr-admin",
   provisioner: "hr-provisioner",
+  contentAdmin: "hr-content-admin",
 } as const;
 
 export type SetupOptions = {
@@ -27,6 +29,8 @@ export type SetupOptions = {
   adminPassword: string;
   /** The command-line provisioner's password (Hunter T6a2 L3). */
   provisionerPassword: string;
+  /** The content service's password, for policies and FAQs. */
+  contentAdminPassword: string;
   migrations?: readonly Migration[];
 };
 
@@ -35,6 +39,7 @@ const passwordFields = [
   "peopleAdminPassword",
   "adminPassword",
   "provisionerPassword",
+  "contentAdminPassword",
 ] as const;
 
 /** The databases the test suites create for one run, the only ones dropTestDatabase removes. */
@@ -90,6 +95,11 @@ export async function setUpDatabase(options: SetupOptions): Promise<{ applied: n
         name: userNames.provisioner,
         role: provisionerRole.name,
         password: options.provisionerPassword,
+      },
+      {
+        name: userNames.contentAdmin,
+        role: contentAdminRole.name,
+        password: options.contentAdminPassword,
       },
     ]);
   } finally {

@@ -2,8 +2,8 @@
  * `npm run data:setup`: prepares a MongoDB database for the application. It creates or updates
  * the custom roles and their users and applies the migrations, and is safe to run again.
  *
- * The four users' passwords live in .env.data beside the root password: generated on the first
- * run, never in .env or .env.local, which Next.js loads into the application. Only the two
+ * The users' passwords live in .env.data beside the root password: generated on the first run,
+ * never in .env or .env.local, which Next.js loads into the application. Only the three
  * connection strings the application needs are written to .env.local. The provisioner's connection
  * string goes into .env.data with the passwords, since only the command line uses it (Hunter T6a2
  * L4). Nothing secret is printed.
@@ -22,6 +22,7 @@ export const passwordKeys = {
   peopleAdminPassword: "MONGODB_PEOPLE_ADMIN_PASSWORD",
   adminPassword: "MONGODB_ADMIN_PASSWORD",
   provisionerPassword: "MONGODB_PROVISIONER_PASSWORD",
+  contentAdminPassword: "MONGODB_CONTENT_ADMIN_PASSWORD",
 } as const;
 
 type Passwords = Record<keyof typeof passwordKeys, string>;
@@ -68,11 +69,12 @@ export function assertSetupTarget(
 const localUrl = (database: string, port: string, user: string, password: string) =>
   `mongodb://${user}:${encodeURIComponent(password)}@127.0.0.1:${port}/?directConnection=true&authSource=${database}`;
 
-/** The application's two connection strings for the given passwords. */
+/** The application's three connection strings for the given passwords. */
 export function appConnection(database: string, passwords: Passwords, port: string) {
   return {
     appUrl: localUrl(database, port, "hr-app", passwords.appPassword),
     peopleAdminUrl: localUrl(database, port, "hr-people-admin", passwords.peopleAdminPassword),
+    contentAdminUrl: localUrl(database, port, "hr-content-admin", passwords.contentAdminPassword),
     database,
   };
 }
@@ -82,11 +84,15 @@ export function provisionerConnection(database: string, passwords: Passwords, po
   return localUrl(database, port, "hr-provisioner", passwords.provisionerPassword);
 }
 
-/** Sets MONGODB_URL and MONGODB_PEOPLE_ADMIN_URL in an env file, keeping every other line. */
+/**
+ * Sets MONGODB_URL, MONGODB_PEOPLE_ADMIN_URL and MONGODB_CONTENT_ADMIN_URL in an env file, keeping
+ * every other line.
+ */
 export function writeAppUrls(file: string, connection: ReturnType<typeof appConnection>): void {
   setLines(file, {
     MONGODB_URL: connection.appUrl,
     MONGODB_PEOPLE_ADMIN_URL: connection.peopleAdminUrl,
+    MONGODB_CONTENT_ADMIN_URL: connection.contentAdminUrl,
     MONGODB_DATABASE: connection.database,
   });
 }
@@ -139,6 +145,7 @@ if (isEntryPoint) {
           peopleAdminPassword: secret(),
           adminPassword: secret(),
           provisionerPassword: secret(),
+          contentAdminPassword: secret(),
         }
       : passwordsIn(join(process.cwd(), ".env.data"));
 

@@ -51,7 +51,7 @@ export type Outcome =
   | { allow: { keys: readonly string[]; check?: (result: unknown, world: World) => boolean } };
 
 export type Entry = {
-  module: "org" | "people" | "audit" | "acting-user";
+  module: "org" | "people" | "audit" | "acting-user" | "policies";
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -303,6 +303,43 @@ export const matrix: Entry[] = [
       hr: allow(history),
       peopleHr: allow(history),
     },
+  },
+  // The matrix world holds no policy, so these pin who is refused; tests/data/policies.test.ts
+  // checks what each read returns.
+  {
+    module: "policies",
+    fn: "listPublishedPolicies",
+    case: "published policies (none in this world)",
+    call: (fn, caps) => fn(caps as never),
+    expect: everyone(hidden),
+  },
+  {
+    module: "policies",
+    fn: "getPublishedPolicy",
+    case: "a slug with no policy",
+    call: (fn, caps) => fn(caps as never, "no-such-policy" as never),
+    expect: everyone(hidden),
+  },
+  {
+    module: "policies",
+    fn: "listPolicies",
+    case: "every policy, drafts included (none in this world)",
+    call: (fn, caps) => fn(caps as never),
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
+  },
+  {
+    module: "policies",
+    fn: "getPolicyForEdit",
+    case: "a policy id with no policy",
+    call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never),
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
+  },
+  {
+    module: "policies",
+    fn: "listPolicyVersions",
+    case: "a policy id with no policy",
+    call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never),
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
   },
   {
     module: "acting-user",
