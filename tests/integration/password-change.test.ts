@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resetAuthenticator } from "@/lib/auth/provisioning";
 import { freshChallengePath, passwordFreshSeconds } from "@/lib/auth/two-factor";
 
-import { enrolTotp, nextCode, type EnrolledFactor } from "./factor-trust";
+import { enrolTotp, passFreshChallenge, type EnrolledFactor } from "./factor-trust";
 import {
   admin,
   Browser,
@@ -79,21 +79,6 @@ async function signsIn(user: TestUser, password: string): Promise<boolean> {
 }
 
 /** The fresh challenge, answered from `browser`, back to the password form. */
-async function passFreshChallenge(browser: Browser, factor: EnrolledFactor) {
-  const page = await browser.get(freshChallengePath(setPassword));
-  expect(page.status).toBe(200);
-  expect(page.body).toContain(`name="returnTo" value="${setPassword}"`);
-  expect(page.body).toContain('name="reason" value="fresh"');
-  const verified = await browser.postForm("/auth/two-factor/verify", {
-    code: await nextCode(factor),
-    returnTo: setPassword,
-    reason: "fresh",
-  });
-  // Straight back to the form, which now lets the member in: no loop.
-  expect(verified.location).toBe(setPassword);
-  expect((await browser.get(setPassword)).status).toBe(200);
-}
-
 describe("members who hold an authenticator", () => {
   // b: an employee with an authenticator of their own; d: an HR member with a trusted one. Both
   // sessions start now, at aal2, and age while the other cells run.
@@ -244,7 +229,12 @@ describe("members who hold an authenticator", () => {
         expect(await signsIn(user, refused.password)).toBe(false);
         expect((await browser.get(setPassword)).location).toBe(freshChallengePath(setPassword));
 
-        await passFreshChallenge(browser, factor);
+        await passFreshChallenge(browser, factor, {
+          challenge: freshChallengePath(setPassword),
+          returnTo: setPassword,
+        });
+        // Straight back to the form, which now lets the member in: no loop.
+        expect((await browser.get(setPassword)).status).toBe(200);
         const saved = postPassword(browser, user);
         expect((await saved).location).toBe(changed);
       }

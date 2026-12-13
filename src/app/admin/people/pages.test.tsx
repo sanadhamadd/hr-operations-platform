@@ -259,6 +259,10 @@ describe("the change links", () => {
       expect(shown).toContain(`/admin/people/${personId}/edit/${path}`);
     }
     expect(shown).toContain("Put on leave");
+    for (const path of ["account", "status"]) {
+      expect(plain).not.toContain(`/admin/people/${personId}/${path}`);
+      expect(shown).toContain(`href="/admin/people/${personId}/${path}"`);
+    }
     expect(await html(directoryModule.default as Page, props())).toContain("/admin/people/new");
   });
 
@@ -269,7 +273,10 @@ describe("the change links", () => {
       { ...person, anonymisedAt: new Date() },
     ]) {
       mocks.getPerson.mockImplementation(async (_caps, id) => (id === personId ? record : null));
-      expect(await html(personModule.default as Page, props())).not.toContain("/edit/");
+      const markup = await html(personModule.default as Page, props());
+      expect(markup).not.toContain("/edit/");
+      // A leaver keeps the account and status links: enabling and returning are made there.
+      expect(markup.includes(`/admin/people/${personId}/status`)).toBe(!("anonymisedAt" in record));
     }
   });
 
