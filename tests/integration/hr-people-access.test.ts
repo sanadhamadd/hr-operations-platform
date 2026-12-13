@@ -378,7 +378,6 @@ describe("a code older than the change allows", () => {
     async () => {
       const { personId } = await newPerson("aged");
       const page = `/admin/people/${personId}/status`;
-      const person = `/admin/people/${personId}`;
       const waitMs = startedAt + (freshSeconds + 5) * 1000 - Date.now();
       if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
 
@@ -387,12 +386,13 @@ describe("a code older than the change allows", () => {
       const refused = await post(agedBrowser, "changeManagerAction", page, fields);
       expect(refused.status).toBe(200);
       expect(refused.kind, JSON.stringify(refused.result)).toBe("reauthenticate");
-      expect(refused.result!.to).toBe(freshChallengePath(person));
+      // Back to the status page the change was made from, not the person page.
+      expect(refused.result!.to).toBe(freshChallengePath(page));
       expect(fieldOn(await pageOf(page), "version")).toBe(fields.version);
 
       await passFreshChallenge(agedBrowser, enrolledFactorOf(manager), {
-        challenge: freshChallengePath(person),
-        returnTo: person,
+        challenge: freshChallengePath(page),
+        returnTo: page,
       });
       const saved = await post(agedBrowser, "changeManagerAction", page, fields);
       expect(saved.kind, JSON.stringify(saved.result)).toBe("ok");
@@ -414,6 +414,7 @@ describe("a code older than the change allows", () => {
         accountFields(accountHtml, invited.personId),
       );
       expect(enable.kind, JSON.stringify(enable.result)).toBe("reauthenticate");
+      expect(enable.result!.to).toBe(freshChallengePath(account));
       expect(formsOn(await pageOf(account))).toEqual(["enable"]);
     },
   );
