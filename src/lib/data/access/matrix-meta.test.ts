@@ -59,7 +59,7 @@ const writeModules: Record<string, readonly string[]> = {
     "enable",
   ],
   "policy-changes": ["createPolicy", "savePolicyDraft", "publishPolicy", "discardPolicyDraft"],
-  "faq-changes": ["createFaq", "editFaq", "restoreFaq"],
+  "faq-changes": ["createFaq", "editFaq", "restoreFaq", "confirmFaq"],
 };
 const moduleNames = readdirSync(accessDirectory)
   .filter((file) => /\.ts$/.test(file) && !/\.test\.ts$/.test(file))

@@ -29,6 +29,7 @@ const service = vi.hoisted(() => ({
   createFaq: vi.fn(),
   editFaq: vi.fn(),
   restoreFaq: vi.fn(),
+  confirmFaq: vi.fn(),
 }));
 vi.mock("../internal/privileged/content-service", () => {
   class ContentServiceError extends Error {
@@ -146,7 +147,24 @@ describe("FAQ changes", () => {
   });
 
   it("allow five minutes for each change", () => {
-    expect(changes.freshFaqChanges).toEqual({ createFaq: 300, editFaq: 300, restoreFaq: 300 });
+    expect(changes.freshFaqChanges).toEqual({
+      createFaq: 300,
+      editFaq: 300,
+      restoreFaq: 300,
+      confirmFaq: 300,
+    });
+  });
+
+  it("confirm a review with a fresh code, passing the request id, and refuse anyone else", async () => {
+    await changes.confirmFaq(freshProof(), hr(), faqId, 2, { requestId });
+    expect(service.confirmFaq).toHaveBeenCalledWith(user, faqId, 2, { requestId });
+    expect(() => changes.confirmFaq(freshProof(301), hr(), faqId, 2, { requestId })).toThrow(
+      /too old/,
+    );
+    expect(() => changes.confirmFaq(freshProof(), employee(), faqId, 2, { requestId })).toThrow(
+      /Only HR/,
+    );
+    expect(service.confirmFaq).toHaveBeenCalledTimes(1);
   });
 
   it("turn the service's refusals and an unreachable database into their own error", async () => {
