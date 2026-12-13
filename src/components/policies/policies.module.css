@@ -1,0 +1,70 @@
+.form {
+  display: grid;
+  gap: 1rem;
+  max-width: 48rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.field input,
+.field textarea {
+  font: inherit;
+  padding: 0.4rem 0.5rem;
+}
+
+.field textarea {
+  min-height: 8rem;
+}
+
+.section {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #d0d5dd;
+  border-radius: 0.5rem;
+}
+
+.sectionTools {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.message {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #b42318;
+  background: #fef3f2;
+}
+
+.saved {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #067647;
+  background: #ecfdf3;
+}
+
+.actions {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 0.5rem;
+  border-bottom: 1px solid #eaecf0;
+}
+
+.panel {
+  display: grid;
+  gap: 1.5rem;
+}
+
+/* Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. */
