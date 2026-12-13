@@ -124,4 +124,39 @@ export function amrMethodsOf(session: Session): string[] {
   return (claims.amr ?? []).map((entry) => entry.method);
 }
 
+/** What the fresh challenge needs from a test browser: a page read and a form post. */
+type ChallengeBrowser = {
+  get(path: string): Promise<{ status: number; body: string; location?: string | null }>;
+  postForm(
+    path: string,
+    fields: Record<string, string>,
+  ): Promise<{ status: number; location?: string | null }>;
+};
+
+/**
+ * Passes the fresh challenge as a member would: the challenge page for `returnTo` (its address is
+ * `challenge`, built by the caller from freshChallengePath), then a new code, which must lead
+ * straight back to `returnTo` with no loop. It throws rather than asserting, since global setup
+ * loads this file too.
+ */
+export async function passFreshChallenge(
+  browser: ChallengeBrowser,
+  factor: EnrolledFactor,
+  { challenge, returnTo }: { challenge: string; returnTo: string },
+): Promise<void> {
+  const page = await browser.get(challenge);
+  const hidden = [`name="returnTo" value="${returnTo}"`, 'name="reason" value="fresh"'];
+  if (page.status !== 200 || !hidden.every((field) => page.body.includes(field))) {
+    throw new Error(`The fresh challenge for ${returnTo} did not open (${page.status}).`);
+  }
+  const verified = await browser.postForm("/auth/two-factor/verify", {
+    code: await nextCode(factor),
+    returnTo,
+    reason: "fresh",
+  });
+  if (verified.location !== returnTo) {
+    throw new Error(`The fresh challenge led to ${verified.location}, not ${returnTo}.`);
+  }
+}
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

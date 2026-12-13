@@ -89,6 +89,16 @@ export default async function PersonPage({
           ) : null}
         </nav>
       ) : null}
+      {capabilities.managesPeople && !person.anonymisedAt ? (
+        <nav aria-label="Access and employment" className={styles.links}>
+          <a href={`/admin/people/${person.id}/account`} rel="noreferrer">
+            Account
+          </a>
+          <a href={`/admin/people/${person.id}/status`} rel="noreferrer">
+            Status
+          </a>
+        </nav>
+      ) : null}
     </>
   );
 }

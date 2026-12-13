@@ -3,7 +3,7 @@ import "server-only";
 import { headers } from "next/headers";
 import type { NextResponse } from "next/server";
 
-import { safeReturnTo } from "@/lib/auth/redirect";
+import { requestPathHeader, safeReturnTo } from "@/lib/auth/redirect";
 import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { freshChallengePath } from "@/lib/auth/two-factor";
 
@@ -43,9 +43,26 @@ export function formPage(form: FormData): string {
   return safeReturnTo(page, "/admin/people");
 }
 
+/** The pages below a person's page whose forms post actions with that person's id. */
+const personSubpage = /^\/admin\/people\/[0-9a-f]{24}\/(account|status)$/;
+
+/**
+ * The page the action was posted from, when it is the account or status page of the person page
+ * the form names; otherwise that person page. The path comes from the header the proxy sets on
+ * every request (replacing any the browser sent), so a member who confirms with a code returns to
+ * the form they were using.
+ */
+async function postedFrom(page: string): Promise<string> {
+  const path = (await headers()).get(requestPathHeader);
+  const below =
+    path !== null && personSubpage.test(path) ? path.slice(0, path.lastIndexOf("/")) : null;
+  return below === page ? path! : page;
+}
+
 /**
  * The session's refusal as a form result. The reauthenticate challenge is built here from the
- * form's own page, never taken from the response.
+ * form's own page (or the account or status page below it that posted), never taken from the
+ * response.
  */
 export async function toGateResult(
   response: NextResponse,
@@ -61,7 +78,7 @@ export async function toGateResult(
   if (response.status === 503) return { kind: "unavailable" };
   if (response.status === 403 && error === "second-factor") return { kind: "second-factor" };
   if (response.status === 403 && error === "reauthenticate") {
-    return { kind: "reauthenticate", to: freshChallengePath(returnTo) };
+    return { kind: "reauthenticate", to: freshChallengePath(await postedFrom(returnTo)) };
   }
   return { kind: "forbidden" };
 }
