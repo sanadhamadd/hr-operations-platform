@@ -6,7 +6,13 @@ import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import { policyLimits, sectionIdPattern, slugPattern } from "../migrations/0010-policies";
 import { audienceKinds, faqLimits } from "../migrations/0011-faqs";
-import { flaggableFilter, staleLinksOf, staleSectionIds } from "../stale-sections";
+import {
+  flaggableFilter,
+  noneStale,
+  staleLinksOf,
+  staleSections,
+  type StaleSections,
+} from "../stale-sections";
 import type { ActingUser } from "./people-service";
 import {
   auditActor,
@@ -43,11 +49,18 @@ export const contentAdminUser = "hr-content-admin";
 export type SectionInput = { sectionId?: string; heading: string; body: string };
 export type Section = { sectionId: string; heading: string; body: string };
 
+/**
+ * A policy change's options: the action's request id, which its audit event carries (and the FAQ
+ * flags a publish makes). A caller without one, such as a seed, gets a fresh id per change.
+ */
+export type PolicyOptions = { requestId?: string };
+
 export type ContentService = {
   /** A new policy with an empty draft. The slug is its address and never changes. */
   createPolicy(
     user: ActingUser,
     input: { slug: string; title: string },
+    options?: PolicyOptions,
   ): Promise<{ policyId: string; version: number }>;
   /**
    * Replaces the policy's draft, creating it when there is none. A section without an id gets a
@@ -59,6 +72,7 @@ export type ContentService = {
     policyId: string,
     expectedVersion: number,
     input: { title: string; sections: readonly SectionInput[] },
+    options?: PolicyOptions,
   ): Promise<{ version: number; sectionIds: string[] }>;
   /**
    * Publishes the draft as the next version; the previous one stays in the history. In the same
@@ -70,12 +84,14 @@ export type ContentService = {
     policyId: string,
     expectedVersion: number,
     changeNote: string,
+    options?: PolicyOptions,
   ): Promise<{ version: number; number: number; versionId: string; flaggedFaqIds: string[] }>;
   /** Drops the draft; the published version, if any, is unchanged. */
   discardDraft(
     user: ActingUser,
     policyId: string,
     expectedVersion: number,
+    options?: PolicyOptions,
   ): Promise<{ version: number }>;
   /** A new FAQ, active, with its first version. */
   createFaq(
@@ -341,8 +357,8 @@ export function createContentService({
         | "faq.reviewed";
       versionId?: ObjectId;
       at: Date;
-      /** The action's request id; policy changes do not pass one yet and get their own. */
-      requestId?: string;
+      /** The action's request id. */
+      requestId: string;
     },
   ): Promise<void> {
     const target = event.faqId
@@ -355,7 +371,7 @@ export function createContentService({
       target,
       before: event.before,
       after: event.after,
-      requestId: event.requestId ?? randomUUID(),
+      requestId: event.requestId,
     });
     await tx.contentEvents.insertOne({
       kind: event.kind,
@@ -421,11 +437,12 @@ export function createContentService({
     tx: ContentTx,
     actor: Actor,
     policyId: ObjectId,
-    stale: readonly string[],
+    stale: StaleSections,
     policyVersionId: ObjectId,
     now: Date,
+    requestId: string,
   ): Promise<ObjectId[]> {
-    if (stale.length === 0) return [];
+    if (noneStale(stale)) return [];
     const filter = flaggableFilter(policyId, stale);
     const faqs = await tx.faqs.findMany(filter, { limit: maxFindManyLimit, sort: { _id: 1 } });
     // Flagging only some of them would hide the rest, so a publish that reaches more is refused.
@@ -466,6 +483,7 @@ export function createContentService({
         },
         kind: "faq.flagged",
         at: now,
+        requestId,
       });
     }
     return faqs.map((faq) => faq._id);
@@ -486,6 +504,8 @@ export function createContentService({
       at: Date;
       /** Whether this version is the review of an FAQ marked needs_review, ending the mark. */
       reviewed?: boolean;
+      /** A review mark the FAQ takes on with this version, replacing any it had. */
+      review?: Review;
     },
   ): Promise<{ versionId: ObjectId; version: number; number: number }> {
     const number = faq.current.number + 1;
@@ -514,7 +534,12 @@ export function createContentService({
             $inc: { version: 1 },
           }
         : {
-            $set: { ...snapshot, current: { versionId, number }, updatedAt: meta.at },
+            $set: {
+              ...snapshot,
+              current: { versionId, number },
+              ...(meta.review ? { status: "needs_review", review: meta.review } : {}),
+              updatedAt: meta.at,
+            },
             $inc: { version: 1 },
           },
     );
@@ -523,7 +548,8 @@ export function createContentService({
   }
 
   return {
-    async createPolicy(user, input) {
+    async createPolicy(user, input, options) {
+      const requestId = optionalRequestId(options?.requestId);
       const slug = parseSlug(input?.slug);
       const title = parseTitle(input?.title);
       return transact(async (tx) => {
@@ -546,13 +572,15 @@ export function createContentService({
           before: null,
           after: { slug, version: 1 },
           kind: "policy.created",
+          requestId,
           at: now,
         });
         return { policyId: String(policyId), version: 1 };
       });
     },
 
-    async saveDraft(user, policyIdInput, expectedVersionInput, input) {
+    async saveDraft(user, policyIdInput, expectedVersionInput, input, options) {
+      const requestId = optionalRequestId(options?.requestId);
       const policyId = parsePolicyId(policyIdInput);
       const expectedVersion = checkVersion(expectedVersionInput);
       const title = parseTitle(input?.title);
@@ -595,13 +623,15 @@ export function createContentService({
           before: { version: expectedVersion, hadDraft: Boolean(policy.draft) },
           after: { version, sections: sections.length },
           kind: "policy.draft_saved",
+          requestId,
           at: now,
         });
         return { version, sectionIds: sections.map((section) => section.sectionId) };
       });
     },
 
-    async publish(user, policyIdInput, expectedVersionInput, changeNoteInput) {
+    async publish(user, policyIdInput, expectedVersionInput, changeNoteInput, options) {
+      const requestId = optionalRequestId(options?.requestId);
       const policyId = parsePolicyId(policyIdInput);
       const expectedVersion = checkVersion(expectedVersionInput);
       const changeNote = text(changeNoteInput, "changeNote", policyLimits.changeNote);
@@ -617,13 +647,12 @@ export function createContentService({
         const number = (previous?.number ?? 0) + 1;
         const now = new Date();
         const versionId = new ObjectId();
-        const stale = previous
-          ? staleSectionIds(
-              ((await tx.policyVersions.findOne({ _id: previous.versionId }))?.sections ??
-                []) as Section[],
-              draft.sections,
-            )
-          : [];
+        // A previous version that cannot be read makes every linked FAQ stale, never none.
+        const previousSections = previous
+          ? (((await tx.policyVersions.findOne({ _id: previous.versionId }))?.sections ?? null) as
+              Section[] | null)
+          : null;
+        const stale = staleSections(Boolean(previous), previousSections, draft.sections);
         await tx.policyVersions.insertOne({
           _id: versionId,
           policyId,
@@ -642,7 +671,7 @@ export function createContentService({
           },
           $unset: { draft: "" },
         });
-        const flagged = await flagStaleFaqs(tx, actor, policyId, stale, versionId, now);
+        const flagged = await flagStaleFaqs(tx, actor, policyId, stale, versionId, now, requestId);
         await record(tx, actor, {
           action: "policy.publish",
           policyId,
@@ -652,6 +681,7 @@ export function createContentService({
           },
           after: { version, number, versionId, flaggedFaqs: flagged },
           kind: "policy.published",
+          requestId,
           versionId,
           at: now,
         });
@@ -664,7 +694,8 @@ export function createContentService({
       });
     },
 
-    async discardDraft(user, policyIdInput, expectedVersionInput) {
+    async discardDraft(user, policyIdInput, expectedVersionInput, options) {
+      const requestId = optionalRequestId(options?.requestId);
       const policyId = parsePolicyId(policyIdInput);
       const expectedVersion = checkVersion(expectedVersionInput);
       return transact(async (tx) => {
@@ -682,6 +713,7 @@ export function createContentService({
           before: { version: expectedVersion },
           after: { version },
           kind: "policy.draft_discarded",
+          requestId,
           at: now,
         });
         return { version };
@@ -877,12 +909,18 @@ export function createContentService({
           addedAt: merged.createdAt as Date,
         });
         await checkReferences(tx, snapshot);
+        // A merged FAQ that needs review passes the mark on, so its stale links never enter the
+        // FAQ kept unflagged.
+        const review = merged.review
+          ? combinedReview(survivor.review as Review | undefined, merged.review as Review)
+          : undefined;
         const now = new Date();
         const written = await writeVersion(tx, survivor as never, snapshot, {
           actor,
           reason: `Merged in FAQ ${String(faqId)}: ${reason}`,
           kind: "merge",
           at: now,
+          ...(review ? { review } : {}),
         });
 
         // The merged FAQ keeps its content; its version records the merge in its own history.
@@ -925,6 +963,7 @@ export function createContentService({
             number: written.number,
             mergedIn: String(faqId),
             repointed: repointed.map(String),
+            ...(review ? { status: "needs_review" } : {}),
           },
           kind: "faq.edited",
           versionId: written.versionId,
@@ -1065,6 +1104,23 @@ const objectIdText = /^[0-9a-f]{24}$/;
 /** Room left in a version's reason for the FAQ it names, so the whole fits faqLimits.reason. */
 const maxChangeReason = faqLimits.reason - 64;
 
+type Review = { staleSections: Link[]; policyVersionId: ObjectId; flaggedAt: Date };
+
+/**
+ * Two review marks as one: every stale section of either, once, and the policy version and time of
+ * the later flag.
+ */
+export function combinedReview(kept: Review | undefined, other: Review): Review {
+  const key = (link: Link) => `${String(link.policyId)}:${link.sectionId}`;
+  const staleSections = [
+    ...new Map(
+      [...(kept?.staleSections ?? []), ...other.staleSections].map((link) => [key(link), link]),
+    ).values(),
+  ].map((link) => ({ policyId: link.policyId, sectionId: link.sectionId }));
+  const later = kept && kept.flaggedAt > other.flaggedAt ? kept : other;
+  return { staleSections, policyVersionId: later.policyVersionId, flaggedAt: later.flaggedAt };
+}
+
 /** An FAQ record's content fields, as a snapshot holds them. */
 const contentOf = (faq: Record<string, unknown>): Snapshot =>
   Object.fromEntries(contentKeys.map((key) => [key, faq[key]])) as unknown as Snapshot;
@@ -1117,6 +1173,11 @@ function parseFaqId(value: unknown): ObjectId {
   if (typeof value !== "string" || !objectIdText.test(value))
     return fail("not_found", "No such FAQ.");
   return new ObjectId(value);
+}
+
+/** The request id a policy change was given, or a fresh one for a caller that gave none. */
+function optionalRequestId(value: unknown): string {
+  return value === undefined ? randomUUID() : parseRequestId(value);
 }
 
 function parseRequestId(value: unknown): string {
@@ -1204,7 +1265,8 @@ function withPhrasings(parsed: ParsedFaq, current: Phrasing[], actor: Actor, now
 
 /**
  * Refuses an audience naming a department that does not exist, and a linked section that is not
- * in its policy's current published version. Read in the change's transaction.
+ * in its policy's current published version. Read in the change's transaction, which also writes
+ * each linked policy's guard (see 0013-policy-link-guard).
  */
 async function checkReferences(
   tx: ContentTx,
@@ -1226,6 +1288,9 @@ async function checkReferences(
     byPolicy.set(key, (byPolicy.get(key) ?? new Set()).add(link.sectionId));
   }
   for (const [policyId, sectionIds] of byPolicy) {
+    // Writing the linked policy's guard makes a publish of that policy running at the same time
+    // conflict with this change, so one of them retries and the publish sees this FAQ's links.
+    await tx.policies.updateOne({ _id: new ObjectId(policyId) }, { $inc: { linkGuard: 1 } });
     const policy = await tx.policies.findOne(
       { _id: new ObjectId(policyId) },
       { projection: { published: 1 } },

@@ -5,7 +5,12 @@ import { ObjectId, type Document } from "mongodb";
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
-import { flaggableFilter, staleLinksOf, staleSectionIds } from "../internal/stale-sections";
+import {
+  flaggableFilter,
+  noneStale,
+  staleLinksOf,
+  staleSections,
+} from "../internal/stale-sections";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
 
@@ -301,8 +306,8 @@ export async function listFaqsFlaggedByPublish(
         { projection: { sections: 1 }, maxTimeMS: readTimeLimitMs },
       ),
   );
-  const stale = staleSectionIds(snapshot?.sections ?? [], policy.draft.sections);
-  if (stale.length === 0) return [];
+  const stale = staleSections(true, snapshot?.sections ?? null, policy.draft.sections);
+  if (noneStale(stale)) return [];
   const rows = await readAccessData(() =>
     faqs()
       .find(flaggableFilter(policyId, stale), {

@@ -229,6 +229,76 @@ describe("merging an FAQ", () => {
     expect(loser.review).toBeUndefined();
   });
 
+  /** Marks an FAQ needs_review directly, as a publish would, with the given stale sections. */
+  async function flag(
+    id: string,
+    staleSections: { policyId: unknown; sectionId: string }[],
+    at: Date,
+  ) {
+    const policyVersionId = org.newId();
+    await root.collection(collections.faqs).updateOne(
+      { _id: oid(id) },
+      {
+        $set: { status: "needs_review", review: { staleSections, policyVersionId, flaggedAt: at } },
+        $inc: { version: 1 },
+      },
+    );
+    return policyVersionId;
+  }
+
+  it("passes a merged FAQ's review mark to the FAQ kept, so its stale links stay flagged", async () => {
+    const { policyId, sectionIds } = await publishedPolicy();
+    const link = { policyId: oid(policyId), sectionId: sectionIds[0]! };
+    const from = await newFaq({ linkedSections: [{ policyId, sectionId: sectionIds[0]! }] });
+    const into = await newFaq();
+    const flaggedBy = await flag(from, [link], new Date("2026-12-01T10:00:00Z"));
+
+    const done = await merge(from, into, [2, 1]);
+    const kept = (await faqOf(into))!;
+    expect(kept).toMatchObject({ status: "needs_review", version: done.version });
+    expect(kept.review).toEqual({
+      staleSections: [link],
+      policyVersionId: flaggedBy,
+      flaggedAt: new Date("2026-12-01T10:00:00Z"),
+    });
+    const event = (await auditOf(into)).find((entry) => entry.action === "faq.merge");
+    expect(event?.after).toMatchObject({ status: "needs_review" });
+    expect((await faqOf(from))?.review).toBeUndefined();
+  });
+
+  it("joins both marks when both need review, keeping the later flag", async () => {
+    const { policyId, sectionIds } = await publishedPolicy();
+    const [a, b] = sectionIds.map((sectionId) => ({ policyId: oid(policyId), sectionId }));
+    const from = await newFaq();
+    const into = await newFaq();
+    await flag(from, [a!, b!], new Date("2026-12-01T10:00:00Z"));
+    const later = await flag(into, [a!], new Date("2026-12-02T10:00:00Z"));
+
+    await merge(from, into, [2, 2]);
+    const kept = (await faqOf(into))!;
+    expect(kept.status).toBe("needs_review");
+    expect(kept.review.staleSections).toEqual([a, b]);
+    expect(kept.review.policyVersionId).toEqual(later);
+  });
+
+  it("leaves the kept FAQ's own mark as it was when the merged one has none", async () => {
+    const from = await newFaq();
+    const into = await newFaq();
+    const stale = [{ policyId: org.newId(), sectionId: "1a2b3c4d5e6f7a8b" }];
+    await flag(into, stale, new Date("2026-12-02T10:00:00Z"));
+    const before = (await faqOf(into))!.review;
+    await merge(from, into, [1, 2]);
+    expect(await faqOf(into)).toMatchObject({ status: "needs_review", review: before });
+  });
+
+  it("keeps an unflagged merge active", async () => {
+    const [from, into] = [await newFaq(), await newFaq()];
+    await merge(from, into);
+    const kept = (await faqOf(into))!;
+    expect(kept.status).toBe("active");
+    expect(kept.review).toBeUndefined();
+  });
+
   it("refuses an FAQ into itself, into or from a merged FAQ, and writes nothing", async () => {
     const [a, b, c] = [await newFaq(), await newFaq(), await newFaq()];
     await merge(a, b);
@@ -264,6 +334,30 @@ describe("merging an FAQ", () => {
     await expect(merge(from, into)).rejects.toMatchObject({
       code: "invalid_input",
       message: expect.stringContaining("more than 50 phrasings"),
+    });
+    expect(await stateOf([from, into])).toEqual(before);
+  });
+
+  it("refuses a result over the link limit rather than cutting it", async () => {
+    const { policyId } = await service.createPolicy(writer, {
+      slug: `merge-links-${++sequence}`,
+      title: "Many sections",
+    });
+    const { sectionIds } = await service.saveDraft(writer, policyId, 1, {
+      title: "Many sections",
+      sections: Array.from({ length: 21 }, (_, index) => ({
+        heading: `Section ${index}`,
+        body: `Text ${index}.`,
+      })),
+    });
+    await service.publish(writer, policyId, 2, "First issue");
+    const links = sectionIds.map((sectionId) => ({ policyId, sectionId }));
+    const into = await newFaq({ linkedSections: links.slice(0, 11) });
+    const from = await newFaq({ linkedSections: links.slice(11) });
+    const before = await stateOf([from, into]);
+    await expect(merge(from, into)).rejects.toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("more than 20 sections"),
     });
     expect(await stateOf([from, into])).toEqual(before);
   });

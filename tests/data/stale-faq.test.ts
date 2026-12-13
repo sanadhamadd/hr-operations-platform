@@ -275,6 +275,148 @@ describe("publishing a policy", () => {
   });
 });
 
+describe("publishing when the published version it replaces cannot be read", () => {
+  it("flags every FAQ linking the policy, in the preview and the publish alike", async () => {
+    const policy = await publishedPolicy();
+    const other = await publishedPolicy();
+    const onA = await faqLinking(policy, "A");
+    const onC = await faqLinking(policy, "C");
+    const elsewhere = await faqLinking(other, "A");
+    // The draft changes nothing, but without the earlier text there is no telling what changed.
+    await redraft(policy, [{ key: "A" }, { key: "B" }, { key: "C" }]);
+    const current = await root
+      .collection(collections.policies)
+      .findOne({ _id: oid(policy.policyId) });
+    await root
+      .collection(collections.policyVersions)
+      .deleteOne({ _id: current?.published.versionId });
+    const preview = await reads.listFaqsFlaggedByPublish(hrCaps, policy.policyId);
+    const done = await publish(policy);
+
+    expect(done.flaggedFaqIds.sort()).toEqual([onA, onC].sort());
+    expect(preview.map((faq) => faq.id).sort()).toEqual(done.flaggedFaqIds.sort());
+    expect((await faqOf(onC))?.review.staleSections).toEqual([
+      { policyId: oid(policy.policyId), sectionId: policy.ids.C },
+    ]);
+    expect((await faqOf(elsewhere))?.status).toBe("active");
+  });
+});
+
+describe("the request id of a publish", () => {
+  it("is the action's, on the publish and on every flag it makes", async () => {
+    const policy = await publishedPolicy();
+    const onA = await faqLinking(policy, "A");
+    await redraft(policy, [{ key: "A", body: "New text A." }, { key: "B" }, { key: "C" }]);
+    const id = requestId();
+    const done = await service.publish(writer, policy.policyId, policy.version, "Next", {
+      requestId: id,
+    });
+    policy.version = done.version;
+    const published = await root
+      .collection(collections.auditEvents)
+      .findOne(
+        { action: "policy.publish", "target.id": oid(policy.policyId) },
+        { sort: { _id: -1 } },
+      );
+    expect(published?.requestId).toBe(id);
+    const flag = (await auditOf(onA)).find((event) => event.action === "faq.flag_stale");
+    expect(flag?.requestId).toBe(id);
+  });
+
+  it("is refused when malformed, before anything is written", async () => {
+    const policy = await publishedPolicy();
+    await expect(
+      service.discardDraft(writer, policy.policyId, policy.version, { requestId: "" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
+});
+
+describe("an FAQ change made while a publish runs", () => {
+  /**
+   * Starts a transaction that links section B to an existing FAQ, as an FAQ edit does, and leaves
+   * it open. With `guard`, it also writes the policy's link guard, as the content service does.
+   */
+  async function openLinkingChange(policy: Policy, faqId: string, guard: boolean) {
+    const contentAdmin = await db.as("contentAdmin");
+    const session = contentAdmin.client.startSession();
+    session.startTransaction({
+      readConcern: { level: "snapshot" },
+      writeConcern: { w: "majority" },
+    });
+    const database = contentAdmin.client.db(db.name);
+    await database.collection(collections.faqs).updateOne(
+      { _id: oid(faqId) },
+      {
+        $push: { linkedSections: { policyId: oid(policy.policyId), sectionId: policy.ids.B } },
+      } as never,
+      { session },
+    );
+    if (guard) {
+      await database
+        .collection(collections.policies)
+        .updateOne({ _id: oid(policy.policyId) }, { $inc: { linkGuard: 1 } }, { session });
+    }
+    return session;
+  }
+
+  it("holds the publish until the change commits, then flags the FAQ it now links", async () => {
+    const policy = await publishedPolicy();
+    const faqId = await faqLinking(policy, "C");
+    await redraft(policy, [{ key: "A" }, { key: "B", body: "New text B." }, { key: "C" }]);
+    const session = await openLinkingChange(policy, faqId, true);
+
+    let settled = false;
+    const publishing = publish(policy).finally(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(settled).toBe(false);
+    await session.commitTransaction();
+    await session.endSession();
+
+    expect((await publishing).flaggedFaqIds).toEqual([faqId]);
+    expect((await faqOf(faqId))?.review.staleSections).toEqual([
+      { policyId: oid(policy.policyId), sectionId: policy.ids.B },
+    ]);
+  });
+
+  it("without the guard, the publish misses the FAQ: the gap the guard closes", async () => {
+    const policy = await publishedPolicy();
+    const faqId = await faqLinking(policy, "C");
+    await redraft(policy, [{ key: "A" }, { key: "B", body: "New text B." }, { key: "C" }]);
+    const session = await openLinkingChange(policy, faqId, false);
+
+    const done = await publish(policy);
+    await session.commitTransaction();
+    await session.endSession();
+
+    expect(done.flaggedFaqIds).toEqual([]);
+    expect((await faqOf(faqId))?.status).toBe("active");
+  });
+
+  it("is written by every FAQ change that links a section", async () => {
+    const policy = await publishedPolicy();
+    const guardOf = async () =>
+      (await root.collection(collections.policies).findOne({ _id: oid(policy.policyId) }))
+        ?.linkGuard ?? 0;
+    const before = await guardOf();
+    const faqId = await faqLinking(policy, "A");
+    expect(await guardOf()).toBe(before + 1);
+    await service.editFaq(
+      writer,
+      faqId,
+      1,
+      input([{ policyId: policy.policyId, sectionId: policy.ids.B }]),
+      {
+        reason: "Points at B.",
+        requestId: requestId(),
+      },
+    );
+    expect(await guardOf()).toBe(before + 2);
+    // A change with no links leaves the guard alone; it cannot make a publish miss anything.
+    await service.createFaq(writer, input([]), { requestId: requestId() });
+    expect(await guardOf()).toBe(before + 2);
+  });
+});
+
 describe("reviewing a flagged FAQ", () => {
   async function flagged() {
     const policy = await publishedPolicy();
@@ -324,6 +466,20 @@ describe("reviewing a flagged FAQ", () => {
       action: "faq.edit",
       before: { status: "needs_review" },
       after: { status: "active" },
+    });
+  });
+
+  it("restoring an earlier version keeps the mark: restoring is not a review", async () => {
+    const { faqId } = await flagged();
+    const before = (await faqOf(faqId))!.review;
+    await service.restoreFaq(writer, faqId, 2, 1, {
+      reason: "Back to the first",
+      requestId: requestId(),
+    });
+    expect(await faqOf(faqId)).toMatchObject({
+      status: "needs_review",
+      version: 3,
+      review: before,
     });
   });
 
