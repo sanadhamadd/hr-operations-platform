@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 
 /*
- * A real second factor for HR test accounts (T10a1b): RFC 6238 codes, and enrolment and challenge
+ * A real second factor for HR test accounts: RFC 6238 codes, and enrolment and challenge
  * through the Auth API with the account's own publishable-key client, as an authenticator app and
  * the sign-in page would. It reads no injected value, so global-setup can use it for the root HR
  * as support.ts does for every other HR account. Trust is written by the provisioner
@@ -100,8 +100,8 @@ export async function enrolTotp(
 ): Promise<{ factor: EnrolledFactor; session: Session }> {
   const enrolled = await client.auth.mfa.enroll({ factorType: "totp" });
   if (enrolled.error) throw new Error(`Could not enrol a factor: ${enrolled.error.message}`);
-  // The secret is not enumerable, so a failed assertion or a logged factor does not print it
-  // (Hunter T10a1b L3); the leak check still looks for it everywhere.
+  // The secret is not enumerable, so a failed assertion or a logged factor does not print it;
+  // the leak check still looks for it everywhere.
   const factor = Object.defineProperty({ factorId: enrolled.data.id, lastStep: 0 }, "secret", {
     value: enrolled.data.totp.secret,
     enumerable: false,

@@ -99,7 +99,7 @@ describe("the acting user for the people service", () => {
     );
   });
 
-  it("keeps the policy module off the privileged write path (Hunter T5a L5)", () => {
+  it("keeps the policy module off the privileged write path", () => {
     const source = withoutComments(read("src/lib/data/internal/policy.ts"));
     expect(source).not.toMatch(/["'`][^"'`]*privileged\//);
   });
@@ -112,7 +112,7 @@ describe("the acting user for the people service", () => {
   /**
    * The pages and routes that could reach an acting user without actingUserFor, which asserts
    * resolved capabilities: a pending second factor is never resolved, so an HR member at aal1 can
-   * never act (B's T10a1c note 1).
+   * never act.
    */
   const appPathsAroundActingUserFor = (files: Record<string, string>) =>
     Object.entries(files)
@@ -218,7 +218,7 @@ describe("when the database settings are missing or refused", () => {
   });
 });
 
-describe("capabilities across module copies (Hunter T5a L4)", () => {
+describe("capabilities across module copies", () => {
   const userId = "00000000-0000-4000-8000-0000000000aa";
   const fakeDatabase = {
     collection: (name: string) => ({
@@ -266,7 +266,7 @@ describe("capabilities across module copies (Hunter T5a L4)", () => {
   });
 });
 
-describe("the capabilities registry key (C's T5b2 finding)", () => {
+describe("the capabilities registry key", () => {
   // Symbol.for keys are global, so whoever names this key can add a forged object to the
   // registry. Only the policy module may name it.
   const registryKey = ["hr-operations-platform", "capabilities"].join(".");
@@ -301,7 +301,7 @@ function allSourceFiles(directory: string): string[] {
   });
 }
 
-describe("the capabilities registry (Hunter T5b2 M1)", () => {
+describe("the capabilities registry", () => {
   const key = Symbol.for(["hr-operations-platform", "capabilities"].join("."));
   const store = globalThis as unknown as Record<symbol, WeakSet<object>>;
   const forged = { authUserId: "00000000-0000-4000-8000-000000000001" } as never;

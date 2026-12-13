@@ -1,6 +1,6 @@
 /**
  * Return targets that must never be followed, shared by the tests of safeReturnTo, the login route
- * and the second-factor challenge, so the same list is checked in each (B's T10a2 note 2).
+ * and the second-factor challenge, so the same list is checked in each.
  */
 export const evilTargets = [
   "https://evil.example/chat",

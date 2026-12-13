@@ -1,12 +1,13 @@
 /*
  * The challenge page's failure counter: a convenience that gives a member on the page a clear
  * message, not a security control. Auth itself applies no limit to MFA verify, so the control,
- * which must also cover anyone calling Auth directly with the publishable key (H1), is the MFA
- * verification attempt hook that T10a2c adds (decisions.md).
+ * which must also cover anyone calling Auth directly with the publishable key, is the MFA
+ * verification attempt hook in the database, which is the real limit; this counter only shapes the
+ * message.
  *
  * Kept in this process's memory: a restart or a second instance starts afresh, which is accepted
- * because the counter is not the control (recorded in decisions.md). It is bounded (B's T10a2
- * note 4): expired failures are dropped, and past maxKeys accounts the oldest is evicted.
+ * because the counter is not the control. It is bounded, so it cannot grow without limit: expired
+ * failures are dropped, and past maxKeys accounts the oldest is evicted.
  */
 
 export const challengeFailureLimit = 5;

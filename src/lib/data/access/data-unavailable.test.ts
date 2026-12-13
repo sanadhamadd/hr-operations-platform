@@ -51,7 +51,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("every access read, when the database settings are missing or refused (D3)", () => {
+describe("every access read, when the database settings are missing or refused", () => {
   it.each([
     ["missing", { MONGODB_URL: "", MONGODB_DATABASE: "" }],
     [
@@ -70,7 +70,7 @@ describe("every access read, when the database settings are missing or refused (
   });
 });
 
-describe("every access read, when a query runs past its time limit (A5)", () => {
+describe("every access read, when a query runs past its time limit", () => {
   it("is DataUnavailable on MaxTimeMSExpired (code 50)", async () => {
     const expired = Object.assign(new Error("operation exceeded time limit"), {
       code: 50,

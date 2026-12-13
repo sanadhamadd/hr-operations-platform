@@ -24,7 +24,7 @@ const keyHolders = [
 
 // Every module a source loads: static imports and re-exports, dynamic import() and require(), in
 // any quote style, resolved to its path in the repository without extension or /index, so "x",
-// "x.ts", "x.mts" and "x/index.ts" are the same module (Hunter T9 M1).
+// "x.ts", "x.mts" and "x/index.ts" are the same module.
 const loadPattern =
   /(?:\bfrom\s*|\bimport\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)(["'`])([^"'`]+)\1/g;
 

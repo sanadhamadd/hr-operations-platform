@@ -42,7 +42,7 @@ const locationSchema = documentSchema({
 });
 
 /**
- * A validator cannot check references or relationships. The people write path (T3a) enforces that
+ * A validator cannot check references or relationships. The people write path enforces that
  * departmentId, locationId and managerId point to existing documents, that nobody manages
  * themself, and that reporting lines have no cycles.
  *

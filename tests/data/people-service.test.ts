@@ -314,7 +314,7 @@ describe("leaving dates", () => {
     );
     expect((await personNow(target._id))?.leftOn).toEqual(new Date("2026-06-30"));
 
-    // A returning person is placed again, so they need a valid manager (Hunter T3b2 M1).
+    // A returning person is placed again, so they need a valid manager.
     const { person: manager } = await addMember({ role: "manager", permissions: [] });
     await service.updatePerson(
       hr.user,

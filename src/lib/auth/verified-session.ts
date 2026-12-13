@@ -26,7 +26,7 @@ export interface VerifiedSession {
   readonly aal: "aal1" | "aal2";
   /**
    * Every verified factor of the account, of any type. HR access requires each one to be a trusted
-   * TOTP factor, so a factor of another type is never invisible to the rule (Hunter T10 v2 item 1).
+   * TOTP factor, so a factor of another type is never invisible to the rule.
    */
   readonly verifiedFactors: readonly VerifiedFactor[];
   /** The ids of the verified TOTP factors, derived from verifiedFactors; the challenge uses these. */
@@ -41,7 +41,7 @@ export interface VerifiedSession {
 
 // One registry per process, not per module copy, as for the capabilities registry in policy.ts:
 // Next.js may bundle this module into several layers, and a session built in one must pass the
-// check in another (Hunter T5a L4). The property is non-writable and non-configurable, only a real
+// check in another. The property is non-writable and non-configurable, only a real
 // WeakSet is accepted, and the WeakSet methods are captured at load.
 const weakSetHas = WeakSet.prototype.has;
 const weakSetAdd = WeakSet.prototype.add;
@@ -117,7 +117,7 @@ export type AuthClient = Pick<SupabaseClient, "auth">;
 /**
  * Asks the Auth server who the client's session belongs to: the user from getUser() and the
  * claims from getClaims(), both on this client, so no caller can supply the values a session is
- * built from (Hunter T6b2 M1). Returns null when there is no signed-in user. Refuses claims that
+ * built from. Returns null when there is no signed-in user. Refuses claims that
  * name another account, or that lack a positive issue time or a session id. Only session.ts may
  * call it; a scan keeps it so.
  */

@@ -23,7 +23,7 @@ import { createTestDatabase, insertMembership, type TestDatabase } from "./suppo
 vi.mock("server-only", () => ({}));
 
 /*
- * Hunter T6a2 M3: a command-line revoke and a change in the application, forced to overlap in a
+ * A command-line revoke and a change in the application, forced to overlap in a
  * known order. With the guards exactly one commits; each control replays the same steps without
  * the guards and shows the state the guards prevent.
  */

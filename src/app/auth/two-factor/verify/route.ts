@@ -18,7 +18,7 @@ const wrongCode = new Set(["mfa_verification_failed", "mfa_challenge_expired"]);
  * Verifies a code from the challenge page. The gate is worked out again from the verified session
  * before Auth is called, the factor is the one the gate chose, and the code is never logged,
  * echoed or put in a URL. Only Auth's answer that the code was wrong counts as a failure; an
- * outage counts nothing and fails closed to /unavailable (L3).
+ * outage counts nothing and fails closed to /unavailable.
  */
 export async function POST(request: NextRequest) {
   if (!isSameOriginRequest(request)) {

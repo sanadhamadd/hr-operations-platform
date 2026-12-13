@@ -41,7 +41,7 @@ describe("updateSession", () => {
     ["a rate limit", new AuthApiError("slow down", 429, "over_request_rate_limit")],
     ["a server error", new AuthApiError("trouble", 503, "unexpected_failure")],
     ["an error from outside the Auth client", new TypeError("fetch is not a function")],
-  ])("reads %s as an outage (A's T6b2b note 1)", async (_case, error) => {
+  ])("reads %s as an outage", async (_case, error) => {
     getClaims.mockResolvedValue({ data: null, error });
     expect(await run()).toMatchObject({ userId: null, outage: true });
   });

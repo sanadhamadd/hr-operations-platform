@@ -63,13 +63,13 @@ describe("data:setup's passwords", () => {
     expect(text).not.toContain("MONGODB_URL=old");
     // The migration user's password is never written where the application reads it.
     expect(text).not.toContain("m1");
-    // Nor the provisioner's, which grants people.manage (Hunter T6a2 L4).
+    // Nor the provisioner's, which grants people.manage.
     expect(text).not.toContain("v1");
     expect(text).not.toContain("PROVISIONER");
     expect(text).not.toMatch(/PASSWORD=/);
   });
 
-  it("include the provisioner's, required, with its connection string in .env.data only (Hunter T6a2 L3, L4)", () => {
+  it("include the provisioner's, required, with its connection string in .env.data only", () => {
     expect(passwordKeys.provisionerPassword).toBe("MONGODB_PROVISIONER_PASSWORD");
     const path = file(".env.data");
     writeFileSync(path, "MONGODB_ROOT_PASSWORD=root-password-value-long-enough\n");
@@ -104,7 +104,7 @@ describe("data:setup's target", () => {
   });
 });
 
-describe("dropping a test suite's database (Hunter T6a5 L1)", () => {
+describe("dropping a test suite's database", () => {
   it.each(["hr_operations", "hr_integration", "hr_integration_x1", "test_people_ab12cd34", ""])(
     "refuses %j, which is not a per-run test database",
     async (name) => {
@@ -114,7 +114,7 @@ describe("dropping a test suite's database (Hunter T6a5 L1)", () => {
 });
 
 describe("data:setup end to end", () => {
-  it("refuses to set up without the provisioner's password (Hunter T6a2 L3)", async () => {
+  it("refuses to set up without the provisioner's password", async () => {
     const withoutProvisioner = {
       rootUrl: "mongodb://unused",
       database: "hr_operations",

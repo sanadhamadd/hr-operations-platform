@@ -205,8 +205,8 @@ sms_sent = 30
 anonymous_users = 30
 # The three limits below are pinned: a config test (src/lib/data/internal/factor-trust.test.ts)
 # fails if one changes or goes. Local values sit above what the integration suite itself uses in
-# one run (about 70 sign-ins, 15 link verifications, a handful of refreshes) with headroom (B's
-# T10a2 note 7). The hosted project keeps lower values, listed in the README's hosted checklist.
+# one run (about 70 sign-ins, 15 link verifications, a handful of refreshes) with headroom, so the
+# suites can run. The hosted project keeps lower values, listed in the README's hosted checklist.
 # None of them limits MFA challenge and verify, and the Auth server applies no limit of its own
 # there: [auth.hook.mfa_verification_attempt] below is the bound.
 # Number of sessions that can be refreshed in a 5 minute interval per IP address.

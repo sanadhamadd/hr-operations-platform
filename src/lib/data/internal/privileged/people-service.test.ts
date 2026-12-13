@@ -106,7 +106,7 @@ describe("the people admin connection", () => {
   });
 });
 
-describe("the people admin check (Hunter M4)", () => {
+describe("the people admin check", () => {
   it.each([
     ["another user", { username: "hr-app", source: "unused" }],
     ["the right user of another database", { username: "hr-people-admin", source: "other" }],
@@ -135,7 +135,7 @@ describe("the people admin check (Hunter M4)", () => {
   });
 });
 
-describe("concurrency test hooks (Hunter L4)", () => {
+describe("concurrency test hooks", () => {
   function allFiles(directory: string): string[] {
     return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
       const path = join(directory, entry.name);
@@ -185,7 +185,7 @@ describe("concurrency test hooks (Hunter L4)", () => {
   });
 });
 
-describe("status changes (Hunter T8b H1)", () => {
+describe("status changes", () => {
   const terminate = { employmentStatus: "terminated", leftOn: new Date("2026-06-30") } as const;
 
   it.each([
@@ -222,14 +222,14 @@ describe("status changes (Hunter T8b H1)", () => {
     ["an empty request id", ""],
     ["a request id that is too long", "r".repeat(101)],
     ["a request id with spaces", "request id"],
-  ])("refuses %s before touching the database (Hunter T8b1 L3)", async (_case, requestId) => {
+  ])("refuses %s before touching the database", async (_case, requestId) => {
     await expect(
       service.updatePerson(user, someId, 1, { jobTitle: "x" }, { requestId } as never),
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 });
 
-describe("the hr role from the application (decisions.md, Q1)", () => {
+describe("the hr role from the application, which only the command line gives", () => {
   it("is refused by setRole and invite before the database or any email", async () => {
     const inviteByEmail = vi.fn();
     const withAuth = createPeopleService({

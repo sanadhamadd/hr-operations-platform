@@ -289,7 +289,7 @@ describe("membership", () => {
     });
   });
 
-  describe("for a manager with direct reports (Engineer A's note 1)", () => {
+  describe("for a manager with direct reports", () => {
     async function team() {
       const boss = await addMember("manager");
       const lead = await addMember("manager", { person: { managerId: boss.person._id } });
@@ -330,7 +330,7 @@ describe("membership", () => {
   });
 });
 
-describe("grant (Engineer C's note: an active hr membership and a current person)", () => {
+describe("grant, which needs an active hr membership and a current person", () => {
   it("grants people.manage, audited against the membership, touching the guard", async () => {
     const member = await addMember("hr", { grant: false });
     const managers = await guardVersion("activePeopleManagers");
@@ -410,7 +410,7 @@ describe("revoke", () => {
     await expect(provisioner.revoke(holder.userId)).resolves.toEqual({ changed: false });
   });
 
-  it("refuses the last member who can manage people (Hunter T6a2 M3)", async () => {
+  it("refuses the last member who can manage people", async () => {
     const holder = await addMember();
     // A grant holder who has left does not count as another manager.
     await addMember("hr", {
@@ -424,7 +424,7 @@ describe("revoke", () => {
   });
 });
 
-describe("move-permissions (Hunter T6a2 M3, Engineer C's note, Engineer A's note 2)", () => {
+describe("move-permissions", () => {
   it("is refused before migration 4 has created the permissions collection", async () => {
     const early = await createTestDatabase(import.meta.url, {
       tag: "early",

@@ -184,8 +184,8 @@ export async function assertCurrentPerson(tx: Tx, personId: unknown): Promise<vo
 
 /**
  * A person whose account holds people.manage can neither leave nor return while the grant stands:
- * a grant that outlived its holder's leaving would revive on a rehire without the command line
- * (Hunter T6a3 M1), as one outliving a demotion would (T6a2 M1). The grant is revoked first, which
+ * a grant that outlived its holder's leaving would revive on a rehire without the command line,
+ * as one outliving a demotion would. The grant is revoked first, which
  * the command line refuses for the last member who can manage people. The guard is touched, so a
  * concurrent grant to this account conflicts with the change and is counted on its retry.
  */
@@ -203,7 +203,7 @@ export async function assertHoldsNoGrant(tx: Tx, personId: unknown): Promise<voi
 /**
  * People who can still manage people, other than `userId`: grant holders with an active hr
  * membership whose person is current. A holder who has left or been anonymised cannot sign in,
- * so they do not count (Hunter T6a2 M2). All three reads share the transaction's snapshot.
+ * so they do not count. All three reads share the transaction's snapshot.
  */
 export async function countOtherPeopleManagers(tx: Tx, userId: string): Promise<number> {
   const holders = await tx.permissions.findMany(
@@ -359,7 +359,7 @@ export function ownData(input: unknown, what: string): Map<string, unknown> {
 // JavaScript's $ without the m flag matches only at the very end, so a trailing newline is
 // refused here as the database's validator refuses it.
 const employeeNumberPattern = /^[A-Z0-9-]{3,20}$/;
-/** Until the owner names the real domain (decisions.md, Q3), work email is example.com only. */
+/** Until the real company domain is configured, work email is example.com only. */
 const workEmailPattern = /^[a-z0-9._+-]+@example\.com$/;
 
 const isText = (value: unknown, max: number): value is string =>
@@ -456,7 +456,7 @@ export function parsePersonInput(
 
 /**
  * Places and writes a new person for either writer, in the caller's transaction. Both guards are
- * touched before the manager is checked (Hunter T8b M1), so a concurrent termination, disabling,
+ * touched before the manager is checked, so a concurrent termination, disabling,
  * demotion or reassignment of that manager conflicts with this change and one of the two is
  * retried on a fresh snapshot: a person is never created under a manager who has just stopped
  * being one. Returns the new id.

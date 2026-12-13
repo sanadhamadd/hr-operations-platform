@@ -30,14 +30,14 @@ describe("an HR member's two-factor standing", () => {
 
   it("needs enrolment without any verified factor, whatever the registry lists", () => {
     expect(secondFactorState(session("aal1", []), null)).toBe("enrol");
-    // Hunter T10 v3 residual A: a registry id with no verified factor is no trusted factor.
+    // A registry id with no verified factor is no trusted factor.
     expect(secondFactorState(session("aal2", []), { trustedFactorIds: ["t1"] })).toBe("enrol");
   });
 
   it.each([
     ["an untrusted TOTP factor", [totp("t1"), totp("t2")], ["t1"]],
     ["no registry entry", [totp("t1")], undefined],
-    // Hunter T10 v2 item 1: a factor of another type is never invisible to the rule.
+    // A factor of another type is never invisible to the rule.
     [
       "a verified phone factor beside a trusted TOTP factor",
       [totp("t1"), { id: "p1", type: "phone" }],
@@ -49,7 +49,7 @@ describe("an HR member's two-factor standing", () => {
     ).toBe("reset-needed");
   });
 
-  it("refuses a token issued no later than five seconds after the last reset (C's T10a1 note 4)", () => {
+  it("refuses a token issued no later than five seconds after the last reset", () => {
     const resetAt = new Date(1_800_000_000_750); // milliseconds; floor to seconds is 1_800_000_000
     const earliest = 1_800_000_000 + resetMarginSeconds;
     const trust = { trustedFactorIds: ["t1"], resetAt };
@@ -257,7 +257,7 @@ describe("the authenticator settings", () => {
     expect(config).not.toMatch(/^\s*schemas\s*=.*auth_hooks/m);
   });
 
-  it("keep every other factor type off (Hunter T10 v2 item 1)", () => {
+  it("keep every other factor type off", () => {
     for (const other of ["auth.mfa.phone", "auth.mfa.web_authn"]) {
       expect(section(other), other).toMatchObject({
         enroll_enabled: "false",

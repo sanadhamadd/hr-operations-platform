@@ -19,7 +19,7 @@ import { loginMessages, secondFactorMessages } from "../login/messages";
 
 export const metadata: Metadata = { title: "Access denied" };
 
-/** The refusal in the sign-in page's words; the reason only changes the wording (A6). */
+/** The refusal in the sign-in page's words; the reason only changes the wording. */
 function messageFor(decision: AccessDecision, reason?: string): string {
   switch (decision) {
     case "unauthenticated":

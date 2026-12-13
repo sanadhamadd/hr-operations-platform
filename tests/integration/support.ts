@@ -76,8 +76,8 @@ export type HttpResult = {
 
 /** Every response body the tests receive, checked for leaked credentials. */
 const observedBodies: string[] = [];
-// The shared root HR fixture's generated password is checked too (Hunter T6a5 L5), and so is its
-// authenticator secret, like every other HR account's (T10a1b).
+// The shared root HR fixture's generated password is checked too, and so is its
+// authenticator secret, like every other HR account's.
 const testPasswords: string[] = [inject("fixtureHrPassword"), inject("fixtureHrTotpSecret")].filter(
   Boolean,
 );
@@ -262,7 +262,7 @@ export async function createTestUser(
   createdUserIds.push(userId);
   if (password) testPasswords.push(password);
   const user = { userId, email, password } satisfies TestUser;
-  // secondFactor: false only where a flow cannot pass the challenge until T10a2 adds it.
+  // secondFactor: false only where a test needs an HR account with no second factor.
   if (role === "hr" && secondFactor) await enrolSecondFactor(user);
   return user;
 }
@@ -304,8 +304,8 @@ export async function disableMembershipOnly(user: TestUser): Promise<void> {
  * Terminates the person behind an account through the people service, acting as the shared root
  * HR fixture, so the real rules apply and an audit event is written. Its people.manage grant is
  * revoked first, through the command line, as the rules require. The shared root fixture itself
- * is refused. `version` is the person's current record version, which the caller reads exactly
- * (Hunter T6b2b L4); a stale one fails with "conflict" rather than being guessed.
+ * is refused. `version` is the person's current record version, which the caller reads exactly;
+ * a stale one fails with "conflict" rather than being guessed.
  */
 export async function terminatePerson(
   user: Pick<TestUser, "email">,
@@ -402,7 +402,7 @@ export async function seedHrAccount(label: string, peopleManage = false): Promis
 }
 
 /*
- * Second factors (T10a1b). Every HR account the helpers make enrols a TOTP factor, and the
+ * Second factors. Every HR account the helpers make enrols a TOTP factor, and the
  * provisioner records it as trusted. The enrolment's sign-in ends at aal2 and is kept as the
  * account's first session, so enrolling adds no sign-in for an account that signs in once.
  */
@@ -450,7 +450,7 @@ export function factorIdsOf(userId: string): string[] {
 
 /**
  * An account with one sign-in, made outside the application with the publishable key and reused
- * for every read and request (Hunter T6b1 L3), so a suite stays well under the Auth server's
+ * for every read and request, so a suite stays well under the Auth server's
  * sign-in limit. Refused accounts get a real session this way too.
  */
 export type SignedInAccount = { user: TestUser; client: SupabaseClient; session: Session };

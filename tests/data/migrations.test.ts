@@ -130,7 +130,7 @@ describe("the project's migrations", () => {
       partialFilterExpression: { workEmail: { $exists: true } },
     });
     expect(people.find((index) => index.name === "employeeNumber_unique")?.unique).toBe(true);
-    // The directory pages sort, filter and read these under one collation (T8a1).
+    // The directory pages sort, filter and read these under one collation.
     for (const name of ["name_sort", "departmentId_name_sort", "managerId_name_sort"]) {
       expect(people.find((index) => index.name === name)?.collation).toMatchObject({
         locale: "en",
