@@ -6,6 +6,7 @@ import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import { policyLimits, sectionIdPattern, slugPattern } from "../migrations/0010-policies";
 import { audienceKinds, faqLimits } from "../migrations/0011-faqs";
+import { flaggableFilter, staleLinksOf, staleSectionIds } from "../stale-sections";
 import type { ActingUser } from "./people-service";
 import {
   auditActor,
@@ -15,7 +16,12 @@ import {
   userIdPattern,
   type Actor,
 } from "./rules";
-import { inContentTransaction, TransactionTimeLimit, type ContentTx } from "./transaction";
+import {
+  inContentTransaction,
+  maxFindManyLimit,
+  TransactionTimeLimit,
+  type ContentTx,
+} from "./transaction";
 
 export { PeopleServiceError as ContentServiceError };
 
@@ -54,13 +60,17 @@ export type ContentService = {
     expectedVersion: number,
     input: { title: string; sections: readonly SectionInput[] },
   ): Promise<{ version: number; sectionIds: string[] }>;
-  /** Publishes the draft as the next version; the previous one stays in the history. */
+  /**
+   * Publishes the draft as the next version; the previous one stays in the history. In the same
+   * transaction, every unmerged FAQ linked to a section the draft changed or removed is marked
+   * needs_review, with the links that went stale; any failure leaves both undone.
+   */
   publish(
     user: ActingUser,
     policyId: string,
     expectedVersion: number,
     changeNote: string,
-  ): Promise<{ version: number; number: number; versionId: string }>;
+  ): Promise<{ version: number; number: number; versionId: string; flaggedFaqIds: string[] }>;
   /** Drops the draft; the published version, if any, is unchanged. */
   discardDraft(
     user: ActingUser,
@@ -83,6 +93,17 @@ export type ContentService = {
     expectedVersion: number,
     input: FaqInput,
     options: { reason: string; requestId: string },
+  ): Promise<{ version: number; number: number }>;
+  /**
+   * Confirms that an FAQ marked needs_review is still right: it becomes active again, with a new
+   * version of the same content, attributed to the acting user, saying which version it was
+   * checked against. Editing an FAQ that needs review clears the mark the same way.
+   */
+  confirmFaq(
+    user: ActingUser,
+    faqId: string,
+    expectedVersion: number,
+    options: { requestId: string },
   ): Promise<{ version: number; number: number }>;
   /**
    * Makes the FAQ's next version a copy of version `number`, attributed to the acting user. No
@@ -285,7 +306,9 @@ export function createContentService({
         | "policy.draft_discarded"
         | "faq.created"
         | "faq.edited"
-        | "faq.restored";
+        | "faq.restored"
+        | "faq.flagged"
+        | "faq.reviewed";
       versionId?: ObjectId;
       at: Date;
       /** The action's request id; policy changes do not pass one yet and get their own. */
@@ -324,6 +347,65 @@ export function createContentService({
   }
 
   /**
+   * Marks needs_review every unmerged FAQ linking one of the policy's stale sections, adding the
+   * stale links to any it already had. The content is unchanged, so no FAQ version is written,
+   * but the FAQ's version moves on, so a form opened before the publish gets a conflict.
+   */
+  async function flagStaleFaqs(
+    tx: ContentTx,
+    actor: Actor,
+    policyId: ObjectId,
+    stale: readonly string[],
+    policyVersionId: ObjectId,
+    now: Date,
+  ): Promise<ObjectId[]> {
+    if (stale.length === 0) return [];
+    const filter = flaggableFilter(policyId, stale);
+    const faqs = await tx.faqs.findMany(filter, { limit: maxFindManyLimit, sort: { _id: 1 } });
+    // Flagging only some of them would hide the rest, so a publish that reaches more is refused.
+    if (faqs.length === maxFindManyLimit && (await tx.faqs.countDocuments(filter)) > faqs.length) {
+      fail("invalid_input", "This publish would flag too many FAQs at once to record safely.");
+    }
+    for (const faq of faqs) {
+      const links = staleLinksOf(faq.linkedSections as Link[], policyId, stale);
+      const earlier = ((faq.review as { staleSections?: Link[] } | undefined)?.staleSections ??
+        []) as Link[];
+      const key = (link: Link) => `${String(link.policyId)}:${link.sectionId}`;
+      const staleSections = [
+        ...new Map([...earlier, ...links].map((link) => [key(link), link])).values(),
+      ].map((link) => ({ policyId: link.policyId, sectionId: link.sectionId }));
+      const { matchedCount } = await tx.faqs.updateOne(
+        { _id: faq._id, version: faq.version },
+        {
+          $set: {
+            status: "needs_review",
+            review: { staleSections, policyVersionId, flaggedAt: now },
+            updatedAt: now,
+          },
+          $inc: { version: 1 },
+        },
+      );
+      if (matchedCount === 0) {
+        fail("conflict", "An FAQ linked to this policy changed meanwhile; publish again.");
+      }
+      await record(tx, actor, {
+        action: "faq.flag_stale",
+        faqId: faq._id,
+        before: { version: faq.version, status: faq.status },
+        after: {
+          version: faq.version + 1,
+          status: "needs_review",
+          staleSections: links.map((link) => link.sectionId),
+          policyVersionId,
+        },
+        kind: "faq.flagged",
+        at: now,
+      });
+    }
+    return faqs.map((faq) => faq._id);
+  }
+
+  /**
    * Inserts the FAQ's next snapshot and moves the FAQ to it, only if no one else has meanwhile.
    * The unique { faqId, number } index refuses a second snapshot of the same number as well.
    */
@@ -331,7 +413,14 @@ export function createContentService({
     tx: ContentTx,
     faq: { _id: ObjectId; version: number; current: { number: number } },
     snapshot: Snapshot,
-    meta: { actor: Actor; reason: string; kind: "edit" | "restore"; at: Date },
+    meta: {
+      actor: Actor;
+      reason: string;
+      kind: "edit" | "restore";
+      at: Date;
+      /** Whether this version is the review of an FAQ marked needs_review, ending the mark. */
+      reviewed?: boolean;
+    },
   ): Promise<{ versionId: ObjectId; version: number; number: number }> {
     const number = faq.current.number + 1;
     const versionId = new ObjectId();
@@ -347,10 +436,21 @@ export function createContentService({
     });
     const { matchedCount } = await tx.faqs.updateOne(
       { _id: faq._id, version: faq.version },
-      {
-        $set: { ...snapshot, current: { versionId, number }, updatedAt: meta.at },
-        $inc: { version: 1 },
-      },
+      meta.reviewed
+        ? {
+            $set: {
+              ...snapshot,
+              current: { versionId, number },
+              status: "active",
+              updatedAt: meta.at,
+            },
+            $unset: { review: "" },
+            $inc: { version: 1 },
+          }
+        : {
+            $set: { ...snapshot, current: { versionId, number }, updatedAt: meta.at },
+            $inc: { version: 1 },
+          },
     );
     if (matchedCount === 0) fail("conflict", "The FAQ changed meanwhile; reload it and try again.");
     return { versionId, version: faq.version + 1, number };
@@ -451,6 +551,13 @@ export function createContentService({
         const number = (previous?.number ?? 0) + 1;
         const now = new Date();
         const versionId = new ObjectId();
+        const stale = previous
+          ? staleSectionIds(
+              ((await tx.policyVersions.findOne({ _id: previous.versionId }))?.sections ??
+                []) as Section[],
+              draft.sections,
+            )
+          : [];
         await tx.policyVersions.insertOne({
           _id: versionId,
           policyId,
@@ -481,7 +588,13 @@ export function createContentService({
           versionId,
           at: now,
         });
-        return { version, number, versionId: String(versionId) };
+        const flagged = await flagStaleFaqs(tx, actor, policyId, stale, versionId, now);
+        return {
+          version,
+          number,
+          versionId: String(versionId),
+          flaggedFaqIds: flagged.map(String),
+        };
       });
     },
 
@@ -568,18 +681,67 @@ export function createContentService({
         const changed = contentKeys.filter(
           (key) => JSON.stringify(snapshot[key]) !== JSON.stringify(faq[key]),
         );
+        const reviewed = faq.status === "needs_review";
         const written = await writeVersion(tx, faq as never, snapshot, {
           actor,
           reason,
           kind: "edit",
           at: now,
+          reviewed,
         });
         await record(tx, actor, {
           action: "faq.edit",
           faqId,
-          before: { version: expectedVersion, number: faq.current.number },
-          after: { version: written.version, number: written.number, changed },
+          before: { version: expectedVersion, number: faq.current.number, status: faq.status },
+          after: {
+            version: written.version,
+            number: written.number,
+            changed,
+            status: "active",
+          },
           kind: "faq.edited",
+          versionId: written.versionId,
+          at: now,
+          requestId,
+        });
+        return { version: written.version, number: written.number };
+      });
+    },
+
+    async confirmFaq(user, faqIdInput, expectedVersionInput, options) {
+      const faqId = parseFaqId(faqIdInput);
+      const expectedVersion = checkVersion(expectedVersionInput);
+      const requestId = parseRequestId(options?.requestId);
+      return transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        const faq = await faqAt(tx, faqId, expectedVersion);
+        if (faq.status !== "needs_review") {
+          return fail("invalid_input", "This FAQ does not need review.");
+        }
+        const review = faq.review as { policyVersionId: ObjectId } | undefined;
+        const against = review
+          ? await tx.policyVersions.findOne({ _id: review.policyVersionId })
+          : null;
+        const reason = against
+          ? `Reviewed against version ${against.number} of the policy`
+          : "Reviewed";
+        const snapshot = Object.fromEntries(
+          contentKeys.map((key) => [key, faq[key]]),
+        ) as unknown as Snapshot;
+        const now = new Date();
+        const written = await writeVersion(tx, faq as never, snapshot, {
+          actor,
+          reason,
+          kind: "edit",
+          at: now,
+          reviewed: true,
+        });
+        await record(tx, actor, {
+          action: "faq.confirm_review",
+          faqId,
+          before: { version: expectedVersion, number: faq.current.number, status: faq.status },
+          after: { version: written.version, number: written.number, status: "active" },
+          kind: "faq.reviewed",
           versionId: written.versionId,
           at: now,
           requestId,
