@@ -30,7 +30,7 @@ export default async function PolicyHistoryPage({
           Back to the policy
         </Link>
       </p>
-      <VersionList versions={versions} />
+      <VersionList policyId={policy.id} versions={versions} />
     </>
   );
 }

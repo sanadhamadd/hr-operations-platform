@@ -10,8 +10,10 @@ import {
   type EditableSection,
 } from "@/components/policies/policy-forms";
 import { formatWhen } from "@/components/policies/policy-list";
+import { PublishImpact } from "@/components/policies/publish-impact";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
+import { listFaqsFlaggedByPublish } from "@/lib/data/access/faqs";
 import { getPolicyForEdit, getPublishedPolicy } from "@/lib/data/access/policies";
 
 export const metadata: Metadata = { title: "Policy" };
@@ -38,11 +40,16 @@ export default async function PolicyPage({
 
   // With no draft, editing starts from the published text, keeping each section's id; the
   // published version is unchanged until the next publish.
-  let start: { title: string; sections: EditableSection[] } | null = policy.draft;
-  if (!start) {
-    const published = await getPublishedPolicy(capabilities, policy.slug);
-    start = { title: published?.title ?? policy.title, sections: published?.sections ?? [] };
-  }
+  const published = policy.published ? await getPublishedPolicy(capabilities, policy.slug) : null;
+  const start: { title: string; sections: EditableSection[] } = policy.draft ?? {
+    title: published?.title ?? policy.title,
+    sections: published?.sections ?? [],
+  };
+  // Before publishing, the FAQs the saved draft would mark for review.
+  const impact = policy.draft ? await listFaqsFlaggedByPublish(capabilities, policy.id) : [];
+  const headings = new Map(
+    (published?.sections ?? []).map((section) => [section.sectionId, section.heading]),
+  );
 
   return (
     <>
@@ -86,6 +93,7 @@ export default async function PolicyPage({
                 Publishing makes this draft the version every member reads. It asks for a recent
                 code.
               </p>
+              <PublishImpact faqs={impact} headings={headings} />
               <PublishForm
                 key={`publish-${policy.version}`}
                 id={policy.id}

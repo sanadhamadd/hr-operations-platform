@@ -4,7 +4,14 @@ import type { FaqListing, FaqVersionEntry } from "@/lib/data/access/faqs";
 
 import { lineDiff } from "./diff";
 import styles from "./faq.module.css";
-import { audienceWord, kindWords, statusWords, type Option } from "./labels";
+import {
+  audienceWord,
+  kindWords,
+  missingSection,
+  statusWords,
+  type LinkedSectionView,
+  type Option,
+} from "./labels";
 
 const dateTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
@@ -122,6 +129,35 @@ export function VersionEntry({
           <pre className={styles.diff}>{entry.answer}</pre>
         </>
       )}
+      {children}
+    </section>
+  );
+}
+
+/** Why an FAQ needs review: the linked sections a policy publish changed or removed. */
+export function ReviewNotice({
+  sections,
+  flaggedAt,
+  children,
+}: {
+  sections: readonly LinkedSectionView[];
+  flaggedAt: Date;
+  children?: React.ReactNode;
+}) {
+  return (
+    <section aria-labelledby="review-heading" className={styles.review}>
+      <h2 id="review-heading">Needs review</h2>
+      <p>
+        Since {formatWhen(flaggedAt)}, a policy this FAQ links to has changed. Check the answer
+        against these sections, then confirm it or save an edit:
+      </p>
+      <ul>
+        {sections.map((section) => (
+          <li key={`${section.policyId}:${section.sectionId}`}>
+            {section.label ?? missingSection}
+          </li>
+        ))}
+      </ul>
       {children}
     </section>
   );

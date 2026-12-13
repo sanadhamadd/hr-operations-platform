@@ -19,7 +19,12 @@ import { actingUserFor } from "./acting-user";
  */
 
 /** How recent the code behind each change must be, in seconds. */
-export const freshFaqChanges = Object.freeze({ createFaq: 300, editFaq: 300, restoreFaq: 300 });
+export const freshFaqChanges = Object.freeze({
+  createFaq: 300,
+  editFaq: 300,
+  restoreFaq: 300,
+  confirmFaq: 300,
+});
 
 export type FaqChangeRefusalCode = ContentServiceError["code"] | "unavailable";
 
@@ -92,6 +97,20 @@ export function editFaq(
       reason: options.reason,
       requestId: options.requestId,
     }),
+  );
+}
+
+/** Confirms that an FAQ a policy publish marked needs_review is still right. */
+export function confirmFaq(
+  proof: FreshProof,
+  caps: Capabilities,
+  faqId: string,
+  version: number,
+  options: { requestId: string },
+) {
+  const user = actorFor(proof, caps, freshFaqChanges.confirmFaq);
+  return change(() =>
+    contentService().confirmFaq(user, faqId, version, { requestId: options.requestId }),
   );
 }
 

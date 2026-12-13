@@ -14,11 +14,13 @@ vi.mock("@/app/admin/faq/actions", () => ({
   createFaqAction: vi.fn(),
   editFaqAction: vi.fn(),
   restoreFaqAction: vi.fn(),
+  confirmFaqAction: vi.fn(),
 }));
 
-const { FaqEditor, listFields, RestoreForm, toggled, withLink } = await import("./faq-forms");
+const { ConfirmReviewForm, FaqEditor, listFields, RestoreForm, toggled, withLink } =
+  await import("./faq-forms");
 const { FaqResult } = await import("./faq-result");
-const { FaqTable, TextDiff, VersionEntry } = await import("./faq-views");
+const { FaqTable, ReviewNotice, TextDiff, VersionEntry } = await import("./faq-views");
 const { lineDiff } = await import("./diff");
 const { audienceWord } = await import("./labels");
 
@@ -157,6 +159,37 @@ describe("the restore form", () => {
     expect(namesIn(html)).toEqual(["id", "number", "reason", "version"]);
     expect(html).toContain('name="number" value="1"');
     expect(html).toContain("Restore version 1");
+  });
+});
+
+describe("an FAQ that needs review", () => {
+  it("names each stale section, a removed one as missing, and holds the confirm form", () => {
+    const html = renderToStaticMarkup(
+      <ReviewNotice
+        sections={[
+          { policyId, sectionId: "0123456789abcdef", label: "Leave: Booking" },
+          { policyId, sectionId: "aaaaaaaaaaaaaaaa", label: null },
+        ]}
+        flaggedAt={new Date("2026-12-01T10:00:00Z")}
+      >
+        <ConfirmReviewForm id={id} version={4} />
+      </ReviewNotice>,
+    );
+    expect(html).toContain(">Needs review</h2>");
+    expect(html).toContain("<li>Leave: Booking</li>");
+    expect(html).toContain("<li>No longer in the published policy</li>");
+    expect(html).toContain('data-action="confirmFaq"');
+  });
+
+  it("confirms with only the FAQ and its version", () => {
+    const html = renderToStaticMarkup(<ConfirmReviewForm id={id} version={4} />);
+    expect(namesIn(html)).toEqual(["id", "version"]);
+    expect(html).toContain('name="version" value="4"');
+    expect(html).toContain("Still right: confirm");
+    state.pending = true;
+    expect(renderToStaticMarkup(<ConfirmReviewForm id={id} version={4} />)).toContain(
+      'disabled="">Confirming…',
+    );
   });
 });
 

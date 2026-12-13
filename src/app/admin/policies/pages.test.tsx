@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   getPolicyForEdit: vi.fn(),
   getPublishedPolicy: vi.fn(),
   listPolicyVersions: vi.fn(),
+  getPolicyVersion: vi.fn(),
+  listFaqsFlaggedByPublish: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -21,6 +23,10 @@ vi.mock("@/lib/data/access/policies", () => ({
   getPolicyForEdit: mocks.getPolicyForEdit,
   getPublishedPolicy: mocks.getPublishedPolicy,
   listPolicyVersions: mocks.listPolicyVersions,
+  getPolicyVersion: mocks.getPolicyVersion,
+}));
+vi.mock("@/lib/data/access/faqs", () => ({
+  listFaqsFlaggedByPublish: mocks.listFaqsFlaggedByPublish,
 }));
 // The forms are client components tested on their own; here each renders what it was given.
 vi.mock("@/components/policies/policy-forms", () => {
@@ -43,6 +49,9 @@ const list = (await import("./page")).default as Page;
 const create = (await import("./new/page")).default as Page;
 const edit = (await import("./[id]/page")).default as Page;
 const history = (await import("./[id]/history/page")).default as Page;
+const pastVersion = (await import("./[id]/history/[number]/page")).default as unknown as (props: {
+  params: Promise<{ id: string; number: string }>;
+}) => Promise<ReactElement>;
 
 const id = "64b7f0c2a1b2c3d4e5f60710";
 const caps = { isHr: true };
@@ -88,6 +97,7 @@ beforeEach(() => {
   mocks.getPolicyForEdit.mockResolvedValue(policy());
   mocks.getPublishedPolicy.mockResolvedValue({ title: "Annual leave", sections });
   mocks.listPolicyVersions.mockResolvedValue([]);
+  mocks.listFaqsFlaggedByPublish.mockResolvedValue([]);
 });
 
 describe("every policy page", () => {
@@ -147,8 +157,35 @@ describe("the policy editor", () => {
     });
     expect(formProps(markup, "publish")).toMatchObject({ id, version: 3 });
     expect(formProps(markup, "discard")).toMatchObject({ id, version: 3 });
-    expect(mocks.getPublishedPolicy).not.toHaveBeenCalled();
+    expect(mocks.listFaqsFlaggedByPublish).toHaveBeenCalledWith(caps, id);
+    expect(markup).toContain("No FAQ will be marked for review");
     expect(markup).toContain("Version 1 published");
+  });
+
+  it("lists, above the publish form, the FAQs publishing would mark for review", async () => {
+    const draft = { title: "Annual leave", sections: [], updatedBy: "u", updatedAt: new Date() };
+    mocks.getPolicyForEdit.mockResolvedValue(policy({ draft }));
+    const faqId = "64b7f0c2a1b2c3d4e5f60770";
+    mocks.listFaqsFlaggedByPublish.mockResolvedValue([
+      {
+        id: faqId,
+        question: "When do I book leave?",
+        status: "active",
+        staleSections: [{ policyId: id, sectionId: "0123456789abcdef" }],
+      },
+    ]);
+    const markup = await html(edit);
+    expect(markup).toContain("Publishing marks this FAQ for review");
+    expect(markup).toContain(`href="/admin/faq/${faqId}"`);
+    expect(markup).toContain("(Booking)");
+    expect(markup.indexOf("When do I book leave?")).toBeLessThan(
+      markup.indexOf('data-form="publish"'),
+    );
+  });
+
+  it("previews nothing, and offers no publish, without a draft", async () => {
+    await html(edit);
+    expect(mocks.listFaqsFlaggedByPublish).not.toHaveBeenCalled();
   });
 
   it("starts a draft from the published text, ids kept, with nothing to publish yet", async () => {
@@ -191,6 +228,41 @@ describe("the policy history", () => {
     expect(markup).toContain("First issue");
     expect(markup).toContain(`href="/admin/policies/${id}"`);
     expect(mocks.listPolicyVersions).toHaveBeenCalledWith(caps, id);
+  });
+});
+
+describe("a past policy version", () => {
+  const props = (number: string) => ({ params: Promise.resolve({ id, number }) });
+
+  it("shows the version's text, number and change note, read-only", async () => {
+    mocks.getPolicyVersion.mockResolvedValue({
+      number: 2,
+      title: "Annual leave",
+      sections,
+      changeNote: "Booking moved to two weeks",
+      publishedBy: "00000000-0000-4000-8000-0000000000a1",
+      publishedAt: new Date("2026-12-01T10:00:00Z"),
+    });
+    const markup = renderToStaticMarkup(await pastVersion(props("2")));
+    expect(mocks.getPolicyVersion).toHaveBeenCalledWith(caps, id, 2);
+    expect(markup).toContain("Two weeks ahead.");
+    expect(markup).toContain("Booking moved to two weeks");
+    expect(markup).not.toContain("<form");
+    expect(markup).toContain(`href="/admin/policies/${id}/history"`);
+  });
+
+  it.each(["0", "x", "1e3", "12345678901"])("is not found for the number %s", async (number) => {
+    await expect(pastVersion(props(number))).rejects.toThrow("NOT_FOUND");
+    expect(mocks.getPolicyVersion).not.toHaveBeenCalled();
+  });
+
+  it("is not found for a version that does not exist, and reads nothing without access", async () => {
+    mocks.getPolicyVersion.mockResolvedValue(null);
+    await expect(pastVersion(props("9"))).rejects.toThrow("NOT_FOUND");
+    mocks.requireHrAccess.mockRejectedValue(new Error("REDIRECT /access-denied"));
+    mocks.getPolicyVersion.mockClear();
+    await expect(pastVersion(props("1"))).rejects.toThrow("REDIRECT");
+    expect(mocks.getPolicyVersion).not.toHaveBeenCalled();
   });
 });
 

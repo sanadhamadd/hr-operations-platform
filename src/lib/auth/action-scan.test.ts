@@ -62,10 +62,12 @@ export const freshActionPrefixes = [
   "grant",
   "revoke",
   "publish",
-  // An FAQ has no draft: creating, editing or restoring one reaches members at once.
+  // An FAQ has no draft: creating, editing or restoring one reaches members at once, and
+  // confirming a review is treated the same way.
   "createFaq",
   "editFaq",
   "restore",
+  "confirmFaq",
 ];
 
 /**
