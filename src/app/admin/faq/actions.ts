@@ -6,7 +6,13 @@ import { revalidatePath } from "next/cache";
 
 import { safeReturnTo } from "@/lib/auth/redirect";
 import { requireHrAction } from "@/lib/auth/session";
-import { createFaq, editFaq, FaqChangeRefused, restoreFaq } from "@/lib/data/access/faq-changes";
+import {
+  confirmFaq,
+  createFaq,
+  editFaq,
+  FaqChangeRefused,
+  restoreFaq,
+} from "@/lib/data/access/faq-changes";
 
 import { logAction, sameOriginAction, toGateResult } from "../people/action-gate";
 import { readFields, type ActionResult } from "../people/action-results";
@@ -33,6 +39,7 @@ const fields = {
   createFaq: [...content],
   editFaq: ["id", "version", ...content, "reason"],
   restoreFaq: ["id", "version", "number", "reason"],
+  confirmFaq: ["id", "version"],
 } as const;
 
 const objectIdPattern = /^[0-9a-f]{24}$/;
@@ -205,6 +212,25 @@ export async function editFaqAction(_previous: Previous, form: FormData) {
         reason: input.reason,
         requestId,
       }),
+  );
+}
+
+/** Confirms, from the FAQ's page, that an FAQ marked for review is still right. */
+export async function confirmFaqAction(_previous: Previous, form: FormData) {
+  if (!(await sameOriginAction())) return crossSite("confirmFaq");
+  const gate = await requireHrAction({ freshWithin: 300, returnTo: faqPage(form) });
+  if (gate.response) {
+    return refused("confirmFaq", toGateResult(gate.response, faqPage(form)));
+  }
+  return run(
+    "confirmFaq",
+    form,
+    (values) => ({
+      id: recordId(values),
+      version: positive(values, "version", "This is not a record version."),
+    }),
+    (input, requestId) =>
+      confirmFaq(gate.proof!, gate.capabilities, input.id, input.version, { requestId }),
   );
 }
 

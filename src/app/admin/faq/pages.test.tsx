@@ -34,7 +34,11 @@ vi.mock("@/components/faq/faq-forms", () => {
     function MockForm(props: object) {
       return <form data-form={name}>{JSON.stringify(props)}</form>;
     };
-  return { FaqEditor: form("editor"), RestoreForm: form("restore") };
+  return {
+    FaqEditor: form("editor"),
+    RestoreForm: form("restore"),
+    ConfirmReviewForm: form("confirm"),
+  };
 });
 
 type Props = { params?: Promise<{ id: string }>; searchParams?: Promise<Record<string, unknown>> };
@@ -61,6 +65,7 @@ const faq = (change: object = {}) => ({
   ],
   status: "active",
   mergedInto: null,
+  review: null,
   number: 3,
   version: 5,
   ...change,
@@ -145,15 +150,27 @@ describe("the FAQ list", () => {
     expect(markup.match(/<h1[\s>]/g)).toHaveLength(1);
     expect(markup).toContain(">FAQ</h1>");
     expect(markup).toContain('href="/admin/faq/new"');
-    expect(mocks.listFaqsForHr).toHaveBeenLastCalledWith(caps, {
+    expect(mocks.listFaqsForHr).toHaveBeenCalledWith(caps, {
       status: "merged",
       audience: departmentId,
     });
     await html(list, { status: "deleted", audience: ["nobody", "all"] });
-    expect(mocks.listFaqsForHr).toHaveBeenLastCalledWith(caps, {
+    expect(mocks.listFaqsForHr).toHaveBeenCalledWith(caps, {
       status: undefined,
       audience: undefined,
     });
+  });
+
+  it("links to the review queue with its count", async () => {
+    mocks.listFaqsForHr.mockImplementation(async (_caps, filter: { status?: string }) =>
+      filter.status === "needs_review" ? [faq(), faq()] : [],
+    );
+    const markup = await html(list);
+    expect(markup).toContain('href="/admin/faq?status=needs_review"');
+    expect(markup).toContain("Needs review (2)");
+    mocks.listFaqsForHr.mockClear();
+    expect(await html(list, { status: "needs_review" })).toContain("Needs review (2)");
+    expect(mocks.listFaqsForHr).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -182,6 +199,30 @@ describe("the FAQ editor", () => {
         ],
       },
     });
+  });
+
+  it("asks for a review of an FAQ marked needs_review, above the editor", async () => {
+    mocks.getFaqForEdit.mockResolvedValue(
+      faq({
+        status: "needs_review",
+        review: {
+          staleSections: [{ policyId, sectionId: "0123456789abcdef" }],
+          flaggedAt: new Date("2026-12-01T10:00:00Z"),
+        },
+      }),
+    );
+    const markup = await html(edit);
+    expect(markup).toContain("Leave: Booking</li>");
+    expect(formProps(markup, "confirm")).toEqual([{ id, version: 5 }]);
+    expect(markup.indexOf('data-form="confirm"')).toBeLessThan(
+      markup.indexOf('data-form="editor"'),
+    );
+  });
+
+  it("asks for no review of an active FAQ", async () => {
+    const markup = await html(edit);
+    expect(formProps(markup, "confirm")).toEqual([]);
+    expect(markup).not.toContain("Needs review</h2>");
   });
 
   it("offers no form for a merged FAQ, and links to where it went", async () => {

@@ -28,6 +28,11 @@ export default async function FaqListPage({ searchParams }: PageProps<"/admin/fa
       audience && audiences.some((option) => option.value === audience) ? audience : undefined,
   };
   const faqs = await listFaqsForHr(capabilities, filter);
+  // The review queue: FAQs a policy publish marked, until each is confirmed or edited.
+  const waiting =
+    filter.status === "needs_review"
+      ? faqs.length
+      : (await listFaqsForHr(capabilities, { status: "needs_review" })).length;
 
   return (
     <>
@@ -38,6 +43,10 @@ export default async function FaqListPage({ searchParams }: PageProps<"/admin/fa
       <p>
         <Link href="/admin/faq/new" prefetch={false}>
           New FAQ
+        </Link>
+        {" · "}
+        <Link href="/admin/faq?status=needs_review" prefetch={false}>
+          Needs review ({waiting})
         </Link>
       </p>
       <form method="get" action="/admin/faq" className={styles.filters}>

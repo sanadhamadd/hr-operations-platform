@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import {
+  confirmFaqAction,
   createFaqAction,
   editFaqAction,
   restoreFaqAction,
@@ -278,6 +279,28 @@ export function FaqEditor({
         <Link href={editing ? faqPage(id) : "/admin/faq"} prefetch={false}>
           Cancel
         </Link>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Confirms that an FAQ marked for review is still right as it stands. To change it instead,
+ * saving an edit ends the mark too.
+ */
+export function ConfirmReviewForm({ id, version }: { id: string; version: number }) {
+  const [result, submit, pending] = useActionState(confirmFaqAction as Action, null);
+  const page = faqPage(id);
+  useDone(result, () => `${page}?saved=1`);
+  return (
+    <form action={submit} className={styles.form} data-action="confirmFaq">
+      <FaqResult result={result} page={page} />
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="version" value={String(version)} />
+      <div className={styles.actions}>
+        <button type="submit" disabled={pending}>
+          {pending ? "Confirming…" : "Still right: confirm"}
+        </button>
       </div>
     </form>
   );

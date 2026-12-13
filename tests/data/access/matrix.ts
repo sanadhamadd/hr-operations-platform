@@ -78,6 +78,7 @@ const faqEditKeys = [
   "mergedInto",
   "number",
   "phrasings",
+  "review",
   "status",
   "version",
 ].sort();
@@ -366,6 +367,20 @@ export const matrix: Entry[] = [
     module: "policies",
     fn: "listPolicyVersions",
     case: "a policy id with no policy",
+    call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never),
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
+  },
+  {
+    module: "policies",
+    fn: "getPolicyVersion",
+    case: "a version of a policy id with no policy",
+    call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never, 1 as never),
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
+  },
+  {
+    module: "faqs",
+    fn: "listFaqsFlaggedByPublish",
+    case: "publishing a policy id with no policy",
     call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never),
     expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
   },

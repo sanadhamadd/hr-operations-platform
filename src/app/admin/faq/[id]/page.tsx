@@ -3,7 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import styles from "@/components/faq/faq.module.css";
-import { FaqEditor } from "@/components/faq/faq-forms";
+import { ConfirmReviewForm, FaqEditor } from "@/components/faq/faq-forms";
+import { ReviewNotice } from "@/components/faq/faq-views";
 import { statusWords } from "@/components/faq/labels";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
@@ -57,20 +58,30 @@ export default async function FaqPage({ params, searchParams }: PageProps<"/admi
           .
         </p>
       ) : (
-        <FaqEditor
-          key={faq.version}
-          id={faq.id}
-          version={faq.version}
-          initial={{
-            question: faq.question,
-            answer: faq.answer,
-            audiences: faq.audiences,
-            phrasings: faq.phrasings.map((phrasing) => phrasing.text),
-            linkedSections: linkedViews(faq.linkedSections, sections),
-          }}
-          departments={departments}
-          sections={sections}
-        />
+        <>
+          {faq.status === "needs_review" && faq.review ? (
+            <ReviewNotice
+              sections={linkedViews(faq.review.staleSections, sections)}
+              flaggedAt={faq.review.flaggedAt}
+            >
+              <ConfirmReviewForm key={faq.version} id={faq.id} version={faq.version} />
+            </ReviewNotice>
+          ) : null}
+          <FaqEditor
+            key={faq.version}
+            id={faq.id}
+            version={faq.version}
+            initial={{
+              question: faq.question,
+              answer: faq.answer,
+              audiences: faq.audiences,
+              phrasings: faq.phrasings.map((phrasing) => phrasing.text),
+              linkedSections: linkedViews(faq.linkedSections, sections),
+            }}
+            departments={departments}
+            sections={sections}
+          />
+        </>
       )}
     </>
   );
