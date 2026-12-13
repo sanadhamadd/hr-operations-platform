@@ -38,6 +38,8 @@ vi.mock("@/components/faq/faq-forms", () => {
     FaqEditor: form("editor"),
     RestoreForm: form("restore"),
     ConfirmReviewForm: form("confirm"),
+    MergeForm: form("merge"),
+    SplitForm: form("split"),
   };
 });
 
@@ -48,6 +50,8 @@ const list = (await import("./page")).default as Page;
 const create = (await import("./new/page")).default as Page;
 const edit = (await import("./[id]/page")).default as Page;
 const history = (await import("./[id]/history/page")).default as Page;
+const mergePage = (await import("./[id]/merge/page")).default as Page;
+const splitPage = (await import("./[id]/split/page")).default as Page;
 
 const id = "64b7f0c2a1b2c3d4e5f60710";
 const policyId = "64b7f0c2a1b2c3d4e5f60720";
@@ -120,6 +124,8 @@ describe("every FAQ page", () => {
     ["new", create],
     ["the editor", edit],
     ["the history", history],
+    ["merge", mergePage],
+    ["split", splitPage],
   ])("%s reads nothing when the session refuses HR access", async (_, page) => {
     mocks.requireHrAccess.mockRejectedValue(new Error("REDIRECT /access-denied"));
     await expect(page(props())).rejects.toThrow("REDIRECT /access-denied");
@@ -138,6 +144,8 @@ describe("every FAQ page", () => {
   it.each([
     ["the editor", edit],
     ["the history", history],
+    ["merge", mergePage],
+    ["split", splitPage],
   ])("%s is not found for an FAQ that does not exist", async (_, page) => {
     mocks.getFaqForEdit.mockResolvedValue(null);
     await expect(page(props())).rejects.toThrow("NOT_FOUND");
@@ -259,6 +267,98 @@ describe("the FAQ history", () => {
 
   it("says Restored. once it has happened", async () => {
     expect(await html(history, { restored: "1" })).toContain("Restored.");
+  });
+});
+
+describe("merging an FAQ", () => {
+  const other = "64b7f0c2a1b2c3d4e5f60799";
+  const listing = (fields: object) => ({
+    audiences: ["all"],
+    number: 1,
+    updatedAt: new Date(),
+    ...fields,
+  });
+
+  it("offers every unmerged FAQ but this one to keep, and no merge yet", async () => {
+    mocks.listFaqsForHr.mockResolvedValue([
+      listing({ id, question: "This one", status: "active" }),
+      listing({ id: other, question: "The other", status: "needs_review" }),
+      listing({ id: "64b7f0c2a1b2c3d4e5f60798", question: "Gone", status: "merged" }),
+    ]);
+    const markup = await html(mergePage);
+    expect(markup).toContain(`<option value="${other}">The other</option>`);
+    expect(markup).not.toContain(`value="${id}"`);
+    expect(markup).not.toContain("Gone");
+    expect(formProps(markup, "merge")).toEqual([]);
+  });
+
+  it("compares the two and posts both versions once the FAQ to keep is chosen", async () => {
+    mocks.getFaqForEdit.mockImplementation(async (_caps: unknown, wanted: string) =>
+      wanted === id
+        ? faq()
+        : faq({
+            id: other,
+            question: "Leave allowance?",
+            phrasings: [{ text: "LEAVE  days", addedBy: "u", addedAt: new Date() }],
+            version: 9,
+          }),
+    );
+    const markup = await html(mergePage, { into: other });
+    expect(formProps(markup, "merge")).toEqual([{ id, version: 5, into: other, intoVersion: 9 }]);
+    // The kept FAQ gains this one's question; a phrasing it already says is not repeated.
+    expect(markup).toContain("<li>How many days of leave?</li>");
+    expect(markup).not.toContain("<li>leave days</li>");
+  });
+
+  it.each([
+    ["itself", id],
+    ["a malformed id", "../x"],
+  ])("does not merge into %s", async (_, into) => {
+    const markup = await html(mergePage, { into });
+    expect(formProps(markup, "merge")).toEqual([]);
+  });
+
+  it("offers nothing for an FAQ already merged", async () => {
+    mocks.getFaqForEdit.mockResolvedValue(faq({ status: "merged", mergedInto: other }));
+    const markup = await html(mergePage, { into: other });
+    expect(formProps(markup, "merge")).toEqual([]);
+    expect(markup).toContain("already merged");
+  });
+});
+
+describe("splitting an FAQ", () => {
+  it("offers its phrasings and starts from its answer, audiences and live links", async () => {
+    const [props] = formProps(await html(splitPage), "split");
+    expect(props).toMatchObject({
+      id,
+      version: 5,
+      phrasings: ["leave days"],
+      initial: {
+        question: "",
+        answer: "Twenty-five.",
+        audiences: ["all"],
+        linkedSections: [{ policyId, sectionId: "0123456789abcdef", label: "Leave: Booking" }],
+      },
+    });
+  });
+
+  it("offers nothing for an FAQ with no phrasings, or a merged one", async () => {
+    mocks.getFaqForEdit.mockResolvedValue(faq({ phrasings: [] }));
+    expect(formProps(await html(splitPage), "split")).toEqual([]);
+    mocks.getFaqForEdit.mockResolvedValue(faq({ status: "merged", mergedInto: id }));
+    expect(formProps(await html(splitPage), "split")).toEqual([]);
+  });
+});
+
+describe("the editor's links to merge and split", () => {
+  it("appear for an FAQ that can be merged or split, and not once merged", async () => {
+    const markup = await html(edit);
+    expect(markup).toContain(`href="/admin/faq/${id}/merge"`);
+    expect(markup).toContain(`href="/admin/faq/${id}/split"`);
+    mocks.getFaqForEdit.mockResolvedValue(faq({ status: "merged", mergedInto: id }));
+    const merged = await html(edit);
+    expect(merged).not.toContain("/merge");
+    expect(merged).not.toContain("/split");
   });
 });
 

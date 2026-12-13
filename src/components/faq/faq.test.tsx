@@ -15,10 +15,20 @@ vi.mock("@/app/admin/faq/actions", () => ({
   editFaqAction: vi.fn(),
   restoreFaqAction: vi.fn(),
   confirmFaqAction: vi.fn(),
+  mergeFaqAction: vi.fn(),
+  splitFaqAction: vi.fn(),
 }));
 
-const { ConfirmReviewForm, FaqEditor, listFields, RestoreForm, toggled, withLink } =
-  await import("./faq-forms");
+const {
+  ConfirmReviewForm,
+  FaqEditor,
+  listFields,
+  MergeForm,
+  RestoreForm,
+  SplitForm,
+  toggled,
+  withLink,
+} = await import("./faq-forms");
 const { FaqResult } = await import("./faq-result");
 const { FaqTable, ReviewNotice, TextDiff, VersionEntry } = await import("./faq-views");
 const { lineDiff } = await import("./diff");
@@ -303,6 +313,55 @@ describe("the FAQ views", () => {
     expect(html).toContain(`href="/admin/faq/${id}"`);
     expect(renderToStaticMarkup(<FaqTable faqs={[]} departments={[]} />)).toContain("No FAQs");
     expect(audienceWord("all", [])).toBe("Everyone");
+  });
+});
+
+describe("the merge and split forms", () => {
+  const other = "64b7f0c2a1b2c3d4e5f60799";
+
+  it("merge with exactly both FAQs, both versions and a reason", () => {
+    const html = renderToStaticMarkup(
+      <MergeForm id={id} version={4} into={other} intoVersion={7} />,
+    );
+    expect(namesIn(html)).toEqual(["id", "into", "intoVersion", "reason", "version"]);
+    expect(html).toContain(`name="into" value="${other}"`);
+    expect(html).toContain('name="intoVersion" value="7"');
+    expect(html).toContain('data-action="mergeFaq"');
+  });
+
+  it("split with the editor's fields, moving no phrasing until one is ticked", () => {
+    const html = renderToStaticMarkup(
+      <SplitForm
+        id={id}
+        version={4}
+        phrasings={["leave days", "holiday count"]}
+        initial={{ ...initial, question: "" }}
+        departments={departments}
+      />,
+    );
+    expect(namesIn(html)).toEqual(
+      [
+        "answer",
+        "audiences",
+        "id",
+        "linkedSections",
+        "phrasings",
+        "question",
+        "reason",
+        "version",
+      ].sort(),
+    );
+    expect(html).toContain('name="phrasings" value="[]"');
+    expect(html).toContain("holiday count");
+    expect(html).toMatch(/<button type="submit" disabled="">Split<\/button>/);
+  });
+
+  it("show a refusal and keep the entries", () => {
+    state.result = { kind: "invalid", message: "Merged, the FAQ would have too many phrasings." };
+    const html = renderToStaticMarkup(
+      <MergeForm id={id} version={4} into={other} intoVersion={7} />,
+    );
+    expect(html).toContain("Merged, the FAQ would have too many phrasings.");
   });
 });
 

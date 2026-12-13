@@ -30,6 +30,8 @@ const service = vi.hoisted(() => ({
   editFaq: vi.fn(),
   restoreFaq: vi.fn(),
   confirmFaq: vi.fn(),
+  mergeFaq: vi.fn(),
+  splitFaq: vi.fn(),
 }));
 vi.mock("../internal/privileged/content-service", () => {
   class ContentServiceError extends Error {
@@ -61,6 +63,7 @@ const freshProof = (ageSeconds = 0) => {
 };
 
 const faqId = "64b7f0c2a1b2c3d4e5f60710";
+const otherId = "64b7f0c2a1b2c3d4e5f60711";
 const input = {
   question: "How many days of leave?",
   answer: "Twenty-five.",
@@ -140,6 +143,16 @@ describe("FAQ changes", () => {
       "restore",
       (proof: never) => changes.restoreFaq(proof, hr(), faqId, 2, 1, { reason: "Undo", requestId }),
     ],
+    [
+      "merge",
+      (proof: never) =>
+        changes.mergeFaq(proof, hr(), faqId, 1, otherId, 1, { reason: "Same", requestId }),
+    ],
+    [
+      "split",
+      (proof: never) =>
+        changes.splitFaq(proof, hr(), faqId, 1, input, { reason: "Two", requestId }),
+    ],
   ])("%s only with a fresh proof no older than five minutes", (_, call) => {
     expect(() => call(freshProof(301))).toThrow(/too old/);
     expect(() => call({ at: Date.now() / 1000 } as never)).toThrow(/fresh proof/);
@@ -152,6 +165,8 @@ describe("FAQ changes", () => {
       editFaq: 300,
       restoreFaq: 300,
       confirmFaq: 300,
+      mergeFaq: 300,
+      splitFaq: 300,
     });
   });
 
@@ -165,6 +180,30 @@ describe("FAQ changes", () => {
       /Only HR/,
     );
     expect(service.confirmFaq).toHaveBeenCalledTimes(1);
+  });
+
+  it("merge and split with a fresh code, passing the request id, and refuse anyone else", async () => {
+    await changes.mergeFaq(freshProof(), hr(), faqId, 2, otherId, 3, { reason: "Same", requestId });
+    expect(service.mergeFaq).toHaveBeenCalledWith(user, faqId, 2, otherId, 3, {
+      reason: "Same",
+      requestId,
+    });
+    await changes.splitFaq(freshProof(), hr(), faqId, 2, { ...input, extra: "x" } as never, {
+      reason: "Two",
+      requestId,
+    });
+    expect(service.splitFaq).toHaveBeenCalledWith(user, faqId, 2, input, {
+      reason: "Two",
+      requestId,
+    });
+    expect(() =>
+      changes.mergeFaq(freshProof(), employee(), faqId, 2, otherId, 3, { reason: "x", requestId }),
+    ).toThrow(/Only HR/);
+    expect(() =>
+      changes.splitFaq(freshProof(), employee(), faqId, 2, input, { reason: "x", requestId }),
+    ).toThrow(/Only HR/);
+    expect(service.mergeFaq).toHaveBeenCalledTimes(1);
+    expect(service.splitFaq).toHaveBeenCalledTimes(1);
   });
 
   it("turn the service's refusals and an unreachable database into their own error", async () => {

@@ -24,6 +24,8 @@ export const freshFaqChanges = Object.freeze({
   editFaq: 300,
   restoreFaq: 300,
   confirmFaq: 300,
+  mergeFaq: 300,
+  splitFaq: 300,
 });
 
 export type FaqChangeRefusalCode = ContentServiceError["code"] | "unavailable";
@@ -125,6 +127,46 @@ export function restoreFaq(
   const user = actorFor(proof, caps, freshFaqChanges.restoreFaq);
   return change(() =>
     contentService().restoreFaq(user, faqId, version, number, {
+      reason: options.reason,
+      requestId: options.requestId,
+    }),
+  );
+}
+
+/**
+ * Merges one FAQ into another, which survives; members who open the merged FAQ are taken to the
+ * survivor. Neither may be merged already.
+ */
+export function mergeFaq(
+  proof: FreshProof,
+  caps: Capabilities,
+  faqId: string,
+  version: number,
+  intoId: string,
+  intoVersion: number,
+  options: { reason: string; requestId: string },
+) {
+  const user = actorFor(proof, caps, freshFaqChanges.mergeFaq);
+  return change(() =>
+    contentService().mergeFaq(user, faqId, version, intoId, intoVersion, {
+      reason: options.reason,
+      requestId: options.requestId,
+    }),
+  );
+}
+
+/** Moves some of an FAQ's phrasings to a new FAQ with its own question and answer. */
+export function splitFaq(
+  proof: FreshProof,
+  caps: Capabilities,
+  faqId: string,
+  version: number,
+  input: FaqInput,
+  options: { reason: string; requestId: string },
+) {
+  const user = actorFor(proof, caps, freshFaqChanges.splitFaq);
+  return change(() =>
+    contentService().splitFaq(user, faqId, version, contentOf(input), {
       reason: options.reason,
       requestId: options.requestId,
     }),
