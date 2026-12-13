@@ -63,11 +63,13 @@ export const freshActionPrefixes = [
   "revoke",
   "publish",
   // An FAQ has no draft: creating, editing or restoring one reaches members at once, and
-  // confirming a review is treated the same way.
+  // confirming a review, merging and splitting are treated the same way.
   "createFaq",
   "editFaq",
   "restore",
   "confirmFaq",
+  "merge",
+  "split",
 ];
 
 /**
