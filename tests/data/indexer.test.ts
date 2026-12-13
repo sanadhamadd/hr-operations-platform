@@ -1,0 +1,495 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { collections } from "@/lib/data/internal/collections";
+import type { Db, Document } from "@/lib/data/internal/connection";
+import { streamStateId } from "@/lib/data/internal/migrations/0014-knowledge-chunks";
+import {
+  createContentService,
+  type ContentService,
+  type FaqInput,
+} from "@/lib/data/internal/privileged/content-service";
+import {
+  createIndexer,
+  indexerEnvironment,
+  indexerUser,
+  phrasingKey,
+  sourceOf,
+  type Indexer,
+} from "@/lib/data/internal/indexer/indexer";
+import { actingUser } from "@/lib/data/internal/privileged/people-service";
+import { userNames } from "@/lib/data/internal/setup";
+
+import { addMember, addOrg, useAppDatabase, type Org } from "./access/fixtures";
+import type { TestDatabase } from "./support";
+
+// The services are server-only; outside Next.js the marker would throw.
+vi.mock("server-only", () => ({}));
+
+/*
+ * The indexer. Chunks come only from each policy's published version and from FAQs that are not
+ * merged, always rebuilt from the current record, so a rebuild repeated, replayed or racing
+ * another ends in the same chunks. The outbox follower stores its place and resumes from it.
+ */
+
+let db: TestDatabase;
+let root: Db;
+let org: Org;
+let service: ContentService;
+let indexer: Indexer;
+let indexerDb: Db;
+let writer: ReturnType<typeof actingUser>;
+
+beforeAll(async () => {
+  ({ db, root } = await useAppDatabase(import.meta.url));
+  const contentAdmin = await db.as("contentAdmin");
+  service = createContentService({ client: contentAdmin.client, database: db.name });
+  indexerDb = await db.as("indexer");
+  indexer = createIndexer({ client: indexerDb.client, database: db.name });
+  org = await addOrg(root);
+  const hr = await addMember(root, org, { role: "hr", permissions: [] });
+  writer = actingUser({ userId: hr.authUserId });
+});
+
+afterAll(async () => {
+  await db?.drop();
+});
+
+let sequence = 0;
+const requestId = () => `req-indexer-${++sequence}`;
+const oid = (id: string) => {
+  const ObjectIdClass = (org.newId() as object).constructor as new (hex: string) => unknown;
+  return new ObjectIdClass(id) as never;
+};
+
+const chunksOf = (id: string) =>
+  root
+    .collection(collections.knowledgeChunks)
+    .find({ sourceId: oid(id) }, { sort: { kind: 1, key: 1 } })
+    .toArray();
+const stateOf = (kind: "policy" | "faq", id: string) =>
+  root.collection(collections.indexerState).findOne({ _id: `${kind}:${id}` as never });
+const policyVersion = async (id: string) =>
+  Number((await root.collection(collections.policies).findOne({ _id: oid(id) }))!.version);
+
+/** A policy with two published sections, and its section ids. */
+async function publishedPolicy(slug: string) {
+  const { policyId, version } = await service.createPolicy(writer, { slug, title: "Leave" });
+  const draft = await service.saveDraft(writer, policyId, version, {
+    title: "Leave",
+    sections: [
+      { heading: "Allowance", body: "Twenty-five days a year." },
+      { heading: "Carry over", body: "Up to five days." },
+    ],
+  });
+  const published = await service.publish(writer, policyId, draft.version, "First version");
+  return { policyId, version: published.version, sectionIds: draft.sectionIds };
+}
+
+const faq = (change: Partial<FaqInput> = {}): FaqInput => ({
+  question: "How many days of leave do I get?",
+  answer: "Twenty-five days a year.",
+  audiences: ["all"],
+  phrasings: ["How much holiday do I get?", "What is my leave allowance?"],
+  linkedSections: [],
+  ...change,
+});
+
+describe("the indexer user", () => {
+  it("is the one setup creates", () => {
+    expect(indexerUser).toBe(userNames.indexer);
+  });
+
+  it("is the only user the indexer connects as", async () => {
+    const contentAdmin = await db.as("contentAdmin");
+    expect(() => createIndexer({ client: contentAdmin.client, database: db.name })).toThrow(
+      /indexer user/,
+    );
+    expect(() => createIndexer({ client: indexerDb.client, database: "other_db" })).toThrow(
+      /indexer user/,
+    );
+  });
+});
+
+describe("policy chunks", () => {
+  it("are none for a policy that was never published, whatever its draft says", async () => {
+    const { policyId, version } = await service.createPolicy(writer, {
+      slug: "draft-only",
+      title: "Draft only",
+    });
+    await service.saveDraft(writer, policyId, version, {
+      title: "Draft only",
+      sections: [{ heading: "Secret", body: "Not yet published." }],
+    });
+
+    await expect(indexer.rebuild("policy", oid(policyId))).resolves.toBe("rebuilt");
+    expect(await chunksOf(policyId)).toEqual([]);
+    expect((await stateOf("policy", policyId))?.sourceVersion).toBe(await policyVersion(policyId));
+  });
+
+  it("are the published sections, for everyone, with heading and body", async () => {
+    const { policyId, version, sectionIds } = await publishedPolicy("published-sections");
+
+    await indexer.rebuild("policy", oid(policyId));
+
+    const chunks = await chunksOf(policyId);
+    expect(chunks.map((chunk) => chunk.key).sort()).toEqual([...sectionIds].sort());
+    const allowance = chunks.find((chunk) => chunk.key === sectionIds[0])!;
+    expect(allowance).toMatchObject({
+      kind: "policy_section",
+      heading: "Allowance",
+      text: "Allowance\n\nTwenty-five days a year.",
+      audiences: ["all"],
+      sourceVersion: version,
+      needsReview: false,
+    });
+    expect(allowance.embedding).toBeUndefined();
+  });
+
+  it("keep the published text while a new draft is saved, and never read the draft", async () => {
+    const { policyId, version, sectionIds } = await publishedPolicy("draft-not-read");
+    await indexer.rebuild("policy", oid(policyId));
+    const draft = await service.saveDraft(writer, policyId, version, {
+      title: "Leave",
+      sections: [{ sectionId: sectionIds[0], heading: "Allowance", body: "Thirty days a year." }],
+    });
+
+    await indexer.rebuild("policy", oid(policyId));
+
+    const chunks = await chunksOf(policyId);
+    expect(chunks).toHaveLength(2);
+    expect(chunks.every((chunk) => chunk.sourceVersion === draft.version)).toBe(true);
+    expect(chunks.map((chunk) => chunk.text).join(" ")).not.toContain("Thirty");
+  });
+
+  it("follow a new publish: changed text, removed sections gone", async () => {
+    const { policyId, version, sectionIds } = await publishedPolicy("republished");
+    await indexer.rebuild("policy", oid(policyId));
+    const draft = await service.saveDraft(writer, policyId, version, {
+      title: "Leave",
+      sections: [{ sectionId: sectionIds[0], heading: "Allowance", body: "Thirty days a year." }],
+    });
+    await service.publish(writer, policyId, draft.version, "Longer leave");
+
+    await indexer.rebuild("policy", oid(policyId));
+
+    const chunks = await chunksOf(policyId);
+    expect(chunks.map((chunk) => [chunk.key, chunk.text])).toEqual([
+      [sectionIds[0], "Allowance\n\nThirty days a year."],
+    ]);
+  });
+
+  it("keep an embedding while their text is unchanged, and drop it when the text changes", async () => {
+    const { policyId, version, sectionIds } = await publishedPolicy("embeddings");
+    await indexer.rebuild("policy", oid(policyId));
+    await root
+      .collection(collections.knowledgeChunks)
+      .updateMany(
+        { sourceId: oid(policyId) },
+        { $set: { embedding: [0.25, 0.5], embeddingModel: "test-model" } },
+      );
+
+    const draft = await service.saveDraft(writer, policyId, version, {
+      title: "Leave",
+      sections: [
+        { sectionId: sectionIds[0], heading: "Allowance", body: "Thirty days a year." },
+        { sectionId: sectionIds[1], heading: "Carry over", body: "Up to five days." },
+      ],
+    });
+    await indexer.rebuild("policy", oid(policyId));
+    expect((await chunksOf(policyId)).every((chunk) => chunk.embedding?.length === 2)).toBe(true);
+
+    await service.publish(writer, policyId, draft.version, "Longer leave");
+    await indexer.rebuild("policy", oid(policyId));
+    const chunks = await chunksOf(policyId);
+    const changed = chunks.find((chunk) => chunk.key === sectionIds[0])!;
+    const unchanged = chunks.find((chunk) => chunk.key === sectionIds[1])!;
+    expect(changed.embedding).toBeUndefined();
+    expect(changed.embeddingModel).toBeUndefined();
+    expect(unchanged).toMatchObject({ embedding: [0.25, 0.5], embeddingModel: "test-model" });
+  });
+});
+
+describe("FAQ chunks", () => {
+  it("are the answer and each phrasing, with the FAQ's audiences", async () => {
+    const { faqId, version } = await service.createFaq(
+      writer,
+      faq({ audiences: ["managers", "hr"] }),
+      { requestId: requestId() },
+    );
+
+    await indexer.rebuild("faq", oid(faqId));
+
+    const chunks = await chunksOf(faqId);
+    expect(chunks.map((chunk) => [chunk.kind, chunk.key, chunk.text])).toEqual(
+      [
+        ["faq_answer", "answer", "How many days of leave do I get?\n\nTwenty-five days a year."],
+        ["faq_phrasing", phrasingKey("How much holiday do I get?"), "How much holiday do I get?"],
+        ["faq_phrasing", phrasingKey("What is my leave allowance?"), "What is my leave allowance?"],
+      ].sort((a, b) => `${a[0]}${a[1]}`.localeCompare(`${b[0]}${b[1]}`)),
+    );
+    for (const chunk of chunks) {
+      expect(chunk).toMatchObject({
+        audiences: ["managers", "hr"],
+        sourceVersion: version,
+        needsReview: false,
+      });
+    }
+  });
+
+  it("follow an edit: new audiences, a removed phrasing gone", async () => {
+    const { faqId, version } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await indexer.rebuild("faq", oid(faqId));
+    await service.editFaq(
+      writer,
+      faqId,
+      version,
+      faq({ audiences: ["managers"], phrasings: ["How much holiday do I get?"] }),
+      { reason: "Managers only", requestId: requestId() },
+    );
+
+    await indexer.rebuild("faq", oid(faqId));
+
+    const chunks = await chunksOf(faqId);
+    expect(chunks.map((chunk) => chunk.kind).sort()).toEqual(["faq_answer", "faq_phrasing"]);
+    expect(chunks.every((chunk) => chunk.audiences.join() === "managers")).toBe(true);
+  });
+
+  it("carry the needs-review mark while an FAQ waits for review", async () => {
+    const { policyId, version, sectionIds } = await publishedPolicy("faq-review");
+    const { faqId } = await service.createFaq(
+      writer,
+      faq({ linkedSections: [{ policyId, sectionId: sectionIds[0] }] }),
+      { requestId: requestId() },
+    );
+    const current = await policyVersion(policyId);
+    const draft = await service.saveDraft(writer, policyId, current, {
+      title: "Leave",
+      sections: [{ sectionId: sectionIds[0], heading: "Allowance", body: "Thirty days a year." }],
+    });
+    expect(version).toBeLessThan(draft.version);
+    const published = await service.publish(writer, policyId, draft.version, "Longer leave");
+    expect(published.flaggedFaqIds).toEqual([faqId]);
+
+    await indexer.rebuild("faq", oid(faqId));
+
+    const chunks = await chunksOf(faqId);
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(chunks.every((chunk) => chunk.needsReview === true)).toBe(true);
+  });
+
+  it("are removed when the FAQ is merged, and the survivor gains the merged phrasings", async () => {
+    const loser = await service.createFaq(
+      writer,
+      faq({ question: "Can I take a day off?", phrasings: ["Day off request"] }),
+      { requestId: requestId() },
+    );
+    const survivor = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await indexer.rebuild("faq", oid(loser.faqId));
+    await indexer.rebuild("faq", oid(survivor.faqId));
+    expect(await chunksOf(loser.faqId)).not.toEqual([]);
+
+    await service.mergeFaq(writer, loser.faqId, loser.version, survivor.faqId, survivor.version, {
+      reason: "Same question",
+      requestId: requestId(),
+    });
+    await indexer.rebuild("faq", oid(loser.faqId));
+    await indexer.rebuild("faq", oid(survivor.faqId));
+
+    expect(await chunksOf(loser.faqId)).toEqual([]);
+    const texts = (await chunksOf(survivor.faqId)).map((chunk) => chunk.text);
+    expect(texts).toEqual(expect.arrayContaining(["Day off request", "Can I take a day off?"]));
+  });
+
+  it("key phrasings by their words, whatever their case or spacing", () => {
+    expect(phrasingKey("How  much Holiday?")).toBe(phrasingKey(" how much holiday? "));
+    expect(phrasingKey("How much holiday?")).toMatch(/^[0-9a-f]{16}$/);
+    expect(phrasingKey("How much holiday?")).not.toBe(phrasingKey("How much leave?"));
+  });
+});
+
+describe("rebuilding", () => {
+  it("again changes nothing", async () => {
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await indexer.rebuild("faq", oid(faqId));
+    const before = await chunksOf(faqId);
+
+    await expect(indexer.rebuild("faq", oid(faqId))).resolves.toBe("unchanged");
+    expect(await chunksOf(faqId)).toEqual(before);
+  });
+
+  it("from a read older than the last one built changes nothing", async () => {
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await indexer.rebuild("faq", oid(faqId));
+    const before = await chunksOf(faqId);
+    // As if a later version had already been built by another rebuild.
+    await root
+      .collection(collections.indexerState)
+      .updateOne({ _id: `faq:${faqId}` as never }, { $set: { sourceVersion: 99 } });
+
+    await expect(indexer.rebuild("faq", oid(faqId))).resolves.toBe("older");
+    expect(await chunksOf(faqId)).toEqual(before);
+  });
+
+  it("many times at once ends in the same chunks", async () => {
+    const { faqId, version } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => indexer.rebuild("faq", oid(faqId))),
+    );
+
+    expect(results.filter((result) => result === "rebuilt")).toHaveLength(1);
+    const chunks = await chunksOf(faqId);
+    expect(chunks).toHaveLength(3);
+    expect(chunks.every((chunk) => chunk.sourceVersion === version)).toBe(true);
+  });
+
+  it("of a source that does not exist leaves no chunks and no record", async () => {
+    const missing = String(org.newId());
+    await root.collection(collections.knowledgeChunks).insertOne({
+      kind: "faq_answer",
+      sourceId: oid(missing),
+      key: "answer",
+      audiences: ["all"],
+      sourceVersion: 1,
+      text: "Left behind",
+      needsReview: false,
+      updatedAt: new Date(),
+    });
+
+    await indexer.rebuild("faq", oid(missing));
+
+    expect(await chunksOf(missing)).toEqual([]);
+    expect(await stateOf("faq", missing)).toBeNull();
+  });
+});
+
+describe("reconcile", () => {
+  it("rebuilds every source and removes chunks whose source is gone", async () => {
+    const { policyId } = await publishedPolicy("reconciled");
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    const orphan = String(org.newId());
+    await root.collection(collections.knowledgeChunks).insertOne({
+      kind: "policy_section",
+      sourceId: oid(orphan),
+      key: phrasingKey("orphan"),
+      audiences: ["all"],
+      sourceVersion: 1,
+      text: "Orphan",
+      needsReview: false,
+      updatedAt: new Date(),
+    });
+
+    const result = await indexer.reconcile();
+
+    expect(result.removed).toBe(1);
+    expect(result.sources).toBe(
+      (await root.collection(collections.policies).countDocuments()) +
+        (await root.collection(collections.faqs).countDocuments()),
+    );
+    expect(await chunksOf(orphan)).toEqual([]);
+    expect(await chunksOf(policyId)).toHaveLength(2);
+    expect(await chunksOf(faqId)).toHaveLength(3);
+  });
+
+  it("with force rebuilds sources already built, restoring chunks removed by hand", async () => {
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await indexer.rebuild("faq", oid(faqId));
+    await root.collection(collections.knowledgeChunks).deleteMany({ sourceId: oid(faqId) });
+
+    await indexer.reconcile();
+    expect(await chunksOf(faqId)).toEqual([]);
+
+    await indexer.reconcile({ force: true });
+    expect(await chunksOf(faqId)).toHaveLength(3);
+  });
+});
+
+describe("following the outbox", () => {
+  const waitFor = <T>(check: () => Promise<T>) =>
+    vi.waitFor(check, { timeout: 15_000, interval: 100 });
+
+  async function start() {
+    const controller = new AbortController();
+    let idle = 0;
+    const running = indexer.follow({ signal: controller.signal, onIdle: () => idle++ });
+    await waitFor(async () => expect(idle).toBeGreaterThan(0));
+    return {
+      async stop() {
+        controller.abort();
+        await running;
+      },
+    };
+  }
+
+  it("rebuilds what each change names, stores its place, and resumes from it", async () => {
+    await root.collection(collections.indexerState).deleteOne({ _id: streamStateId as never });
+    // A change made before the follower ever ran is picked up by its first full rebuild.
+    const early = await service.createFaq(writer, faq(), { requestId: requestId() });
+
+    const first = await start();
+    expect(await chunksOf(early.faqId)).toHaveLength(3);
+    const { faqId, version } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await waitFor(async () => expect(await chunksOf(faqId)).toHaveLength(3));
+    await waitFor(async () =>
+      expect(
+        await root.collection(collections.indexerState).findOne({ _id: streamStateId as never }),
+      ).toMatchObject({ resumeToken: expect.any(Object) }),
+    );
+    await first.stop();
+
+    // Made while stopped: the follower resumes after its stored place and still sees it.
+    await service.editFaq(writer, faqId, version, faq({ phrasings: [] }), {
+      reason: "Fewer phrasings",
+      requestId: requestId(),
+    });
+    expect(await chunksOf(faqId)).toHaveLength(3);
+
+    const second = await start();
+    await waitFor(async () => expect(await chunksOf(faqId)).toHaveLength(1));
+    await second.stop();
+  });
+});
+
+describe("the indexer's settings", () => {
+  const directory = () => mkdtempSync(join(tmpdir(), "hr-indexer-env-"));
+
+  it("come from the environment, else .env.local and .env.data, and nothing else is read", () => {
+    const dir = directory();
+    writeFileSync(join(dir, ".env.local"), "MONGODB_DATABASE=hr_local\nMONGODB_URL=app-url\n");
+    writeFileSync(
+      join(dir, ".env.data"),
+      'MONGODB_ADMIN_PASSWORD=admin\nMONGODB_INDEXER_URL="mongodb://hr-indexer@x"\n',
+    );
+
+    expect(indexerEnvironment(dir, {})).toEqual({
+      MONGODB_DATABASE: "hr_local",
+      MONGODB_INDEXER_URL: "mongodb://hr-indexer@x",
+    });
+    expect(indexerEnvironment(dir, { MONGODB_DATABASE: "hr_env" }).MONGODB_DATABASE).toBe("hr_env");
+    expect(indexerEnvironment(directory(), {})).toEqual({
+      MONGODB_DATABASE: undefined,
+      MONGODB_INDEXER_URL: undefined,
+    });
+  });
+
+  it("refuse a setting written twice", () => {
+    const dir = directory();
+    writeFileSync(join(dir, ".env.data"), "MONGODB_INDEXER_URL=a\nMONGODB_INDEXER_URL=b\n");
+    expect(() => indexerEnvironment(dir, {})).toThrow(/more than once in \.env\.data/);
+  });
+});
+
+describe("outbox records", () => {
+  it("name their source by kind", () => {
+    const sourceId = org.newId();
+    expect(sourceOf({ kind: "policy.published", sourceId })).toEqual({ kind: "policy", sourceId });
+    expect(sourceOf({ kind: "faq.flagged", sourceId })).toEqual({ kind: "faq", sourceId });
+    expect(sourceOf({ kind: "people.changed", sourceId } as Document)).toBeNull();
+    expect(sourceOf({ kind: "faq.edited", sourceId: "not an id" })).toBeNull();
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
