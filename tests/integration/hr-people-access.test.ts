@@ -127,12 +127,21 @@ async function pageOf(path: string): Promise<string> {
   return page.body;
 }
 
-/** A new code for the member who manages people, just before a change, so its window is open. */
+/** When the member who manages people last entered a code: signing in counts. */
+let codedAt: number;
+
+/**
+ * A new code for the member who manages people when the last one is near the five-minute window,
+ * so a change is never refused for its age. Each new code waits for the next 30-second step, so it
+ * is entered only when needed.
+ */
 async function freshCode(page: string) {
+  if (Date.now() - codedAt < (freshSeconds - 100) * 1000) return;
   await passFreshChallenge(managerBrowser, enrolledFactorOf(manager), {
     challenge: freshChallengePath(page),
     returnTo: page,
   });
+  codedAt = Date.now();
 }
 
 /** Posts a change from its page after a new code, and expects it saved. */
@@ -153,6 +162,7 @@ beforeAll(async () => {
   startedAt = Date.now();
   manager = await seedHrAccount("people-access", true);
   managerBrowser = await signedInBrowser(manager);
+  codedAt = Date.now();
   agedBrowser = await signedInBrowser(manager);
   const root = await stores.provisioner.findPerson({ employeeNumber: fixtureManager });
   if (!root) throw new Error("The seeded root is missing.");
@@ -164,7 +174,8 @@ afterAll(async () => {
   await deleteTestUsers();
 });
 
-describe("a member who manages people", () => {
+// A new code can wait for the next 30-second step, so these allow more than the default time.
+describe("a member who manages people", { timeout: 120_000 }, () => {
   it("invites a person, changes the role both ways, then disables and enables the account", async () => {
     const { personId } = await newPerson("invite");
     const page = `/admin/people/${personId}/account`;
@@ -210,14 +221,28 @@ describe("a member who manages people", () => {
     expect(await pageOf(page)).toContain("<dt>Role</dt><dd>Manager</dd>");
   });
 
-  it("asks who the reports move to before recording a leaver, then returns them", async () => {
-    const leaver = await newPerson("leaver");
-    const report = await newPerson("report", leaver.employeeNumber);
-    const page = `/admin/people/${leaver.personId}/status`;
-    let html = await pageOf(page);
+  it("moves a report to a manager, then records the manager's leaving and returns them", async () => {
+    const leaverUser = await createTestUser("manager", "people-access-leaver");
+    const leaverId = await personOf(leaverUser);
+    const { personId: reportId } = await newPerson("report");
+
+    const reportPage = `/admin/people/${reportId}/status`;
+    let html = await pageOf(`${reportPage}?manager=${leaverId}`);
+    expect(formsOn(html)).toEqual(["changeManager", "terminate"]);
+    await change("changeManagerAction", reportPage, {
+      id: reportId,
+      version: fieldOn(html, "version")!,
+      managerId: leaverId,
+    });
+    expect(visibleText(await pageOf(`/admin/people/${reportId}`))).toContain(
+      "people-access-leaver",
+    );
+
+    const page = `/admin/people/${leaverId}/status`;
+    html = await pageOf(page);
     expect(formsOn(html)).toEqual(["terminate"]);
     const leftOn = new Date().toISOString().slice(0, 10);
-    const terminate = { id: leaver.personId, version: fieldOn(html, "version")!, leftOn };
+    const terminate = { id: leaverId, version: fieldOn(html, "version")!, leftOn };
 
     await freshCode(page);
     const asked = await post(managerBrowser, "terminateAction", page, terminate);
@@ -226,9 +251,11 @@ describe("a member who manages people", () => {
     html = await pageOf(`${page}?reassignTo=${rootId}`);
     expect(fieldOn(html, "reassignTo")).toBe(rootId);
     await change("terminateAction", page, { ...terminate, reassignTo: rootId });
-    expect(visibleText(await pageOf(`/admin/people/${report.personId}`))).not.toContain(
-      "FixtureLeaver",
+    expect(visibleText(await pageOf(`/admin/people/${reportId}`))).not.toContain(
+      "people-access-leaver",
     );
+    // The leaver's account is disabled with them, and enabling is offered on the account page.
+    expect(formsOn(await pageOf(`/admin/people/${leaverId}/account`))).toEqual(["enable"]);
 
     html = await pageOf(page);
     expect(formsOn(html)).toEqual([]);
@@ -236,26 +263,12 @@ describe("a member who manages people", () => {
     html = await pageOf(`${page}?manager=${rootId}`);
     expect(formsOn(html)).toEqual(["returnPerson"]);
     await change("returnPersonAction", page, {
-      id: leaver.personId,
+      id: leaverId,
       version: fieldOn(html, "version")!,
       status: "active",
       managerId: rootId,
     });
     expect(formsOn(await pageOf(page))).toEqual(["terminate"]);
-  });
-
-  it("changes a person's manager", async () => {
-    const boss = await newPerson("boss");
-    const { personId } = await newPerson("moved");
-    const page = `/admin/people/${personId}/status`;
-    const html = await pageOf(`${page}?manager=${boss.personId}`);
-    expect(formsOn(html)).toEqual(["changeManager", "terminate"]);
-    await change("changeManagerAction", page, {
-      id: personId,
-      version: fieldOn(html, "version")!,
-      managerId: boss.personId,
-    });
-    expect(visibleText(await pageOf(`/admin/people/${personId}`))).toContain("FixtureBoss");
   });
 
   it("is offered nothing on their own account, and a forged change to it is refused", async () => {
