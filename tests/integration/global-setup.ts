@@ -97,6 +97,8 @@ function setUpMongo(): Record<string, string> {
     return {
       MONGODB_URL: settings.appUrl,
       MONGODB_PEOPLE_ADMIN_URL: settings.peopleAdminUrl,
+      // The content service's connection, for the HR policy pages' changes.
+      MONGODB_CONTENT_ADMIN_URL: settings.contentAdminUrl,
       MONGODB_DATABASE: settings.database,
       provisionerUrl: settings.provisionerUrl,
     };
