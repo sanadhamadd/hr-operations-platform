@@ -71,6 +71,7 @@ const listingLeaver = [...listing, "leftOn"].sort();
 const membershipKeys = ["accountId", "holdsPeopleManage", "role", "status", "version"];
 const history = ["action", "actor", "after", "at", "before", "id", "requestId", "target"];
 const faqKeys = ["answer", "id", "linkedSections", "question"];
+const faqListKeys = ["audiences", "id", "number", "question", "status", "updatedAt"];
 const faqEditKeys = [
   ...faqKeys,
   "audiences",
@@ -381,6 +382,23 @@ export const matrix: Entry[] = [
         });
       return { ...everyone(listed(false)), hr: listed(true), peopleHr: listed(true) };
     })(),
+  },
+  {
+    module: "faqs",
+    fn: "listFaqsForHr",
+    case: "every FAQ for HR, whatever its audience",
+    call: (fn, caps) => fn(caps as never),
+    expect: {
+      ...everyone(refused),
+      ...unresolved,
+      ...(() => {
+        const listed = allow(faqListKeys, (result, world) => {
+          const found = ids(result);
+          return found.includes(world.faqForAllId) && found.includes(world.faqForHrId);
+        });
+        return { hr: listed, peopleHr: listed };
+      })(),
+    },
   },
   {
     module: "faqs",
