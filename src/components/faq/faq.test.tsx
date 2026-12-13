@@ -1,0 +1,276 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { FaqActionResult } from "@/app/admin/faq/actions";
+
+// The form state is set by each test, so a result can be rendered without posting anything.
+const state = vi.hoisted(() => ({ result: null as unknown, pending: false }));
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useActionState: () => [state.result, () => undefined, state.pending],
+}));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
+vi.mock("@/app/admin/faq/actions", () => ({
+  createFaqAction: vi.fn(),
+  editFaqAction: vi.fn(),
+  restoreFaqAction: vi.fn(),
+}));
+
+const { FaqEditor, listFields, RestoreForm, toggled, withLink } = await import("./faq-forms");
+const { FaqResult } = await import("./faq-result");
+const { FaqTable, TextDiff, VersionEntry } = await import("./faq-views");
+const { lineDiff } = await import("./diff");
+const { audienceWord } = await import("./labels");
+
+const id = "64b7f0c2a1b2c3d4e5f60710";
+const policyId = "64b7f0c2a1b2c3d4e5f60720";
+const departmentId = "64b7f0c2a1b2c3d4e5f60730";
+const departments = [{ value: departmentId, label: "Payroll" }];
+const sections = [
+  { policyId, sectionId: "0123456789abcdef", label: "Leave: Booking" },
+  { policyId, sectionId: "fedcba9876543210", label: "Leave: Carry-over" },
+];
+const initial = {
+  question: "How many days of leave?",
+  answer: "Twenty-five.",
+  audiences: ["all", departmentId],
+  phrasings: ["leave days"],
+  linkedSections: [{ ...sections[0]! }, { policyId, sectionId: "aaaaaaaaaaaaaaaa", label: null }],
+};
+
+/** The names of the fields a form posts. */
+const namesIn = (html: string) =>
+  [...html.matchAll(/<(?:input|textarea|select)[^>]*\sname="([^"]+)"/g)]
+    .map((match) => match[1])
+    .sort();
+const decode = (value: string) =>
+  value
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/&#x27;/g, "'");
+const hidden = (html: string, name: string) =>
+  JSON.parse(decode(new RegExp(`name="${name}" value="([^"]*)"`).exec(html)![1]!));
+
+beforeEach(() => {
+  state.result = null;
+  state.pending = false;
+});
+
+describe("the FAQ editor", () => {
+  it("posts exactly the fields create and edit read", () => {
+    const create = renderToStaticMarkup(
+      <FaqEditor initial={initial} departments={departments} sections={sections} />,
+    );
+    expect(namesIn(create)).toEqual(
+      ["answer", "audiences", "linkedSections", "phrasings", "question"].sort(),
+    );
+    expect(create).toContain('data-action="createFaq"');
+    const edit = renderToStaticMarkup(
+      <FaqEditor
+        id={id}
+        version={4}
+        initial={initial}
+        departments={departments}
+        sections={sections}
+      />,
+    );
+    expect(namesIn(edit)).toEqual(
+      [
+        "answer",
+        "audiences",
+        "id",
+        "linkedSections",
+        "phrasings",
+        "question",
+        "reason",
+        "version",
+      ].sort(),
+    );
+    expect(edit).toContain('name="version" value="4"');
+  });
+
+  it("starts from the FAQ's content, posting its lists as JSON without labels", () => {
+    const html = renderToStaticMarkup(
+      <FaqEditor
+        id={id}
+        version={4}
+        initial={initial}
+        departments={departments}
+        sections={sections}
+      />,
+    );
+    expect(hidden(html, "audiences")).toEqual(["all", departmentId]);
+    expect(hidden(html, "phrasings")).toEqual(["leave days"]);
+    expect(hidden(html, "linkedSections")).toEqual([
+      { policyId, sectionId: "0123456789abcdef" },
+      { policyId, sectionId: "aaaaaaaaaaaaaaaa" },
+    ]);
+    expect(html).toMatch(/<input type="checkbox" checked=""\/> Payroll/);
+    expect(html).toMatch(/<input type="checkbox"\/> Managers/);
+  });
+
+  it("shows a linked section the published policy no longer has, rather than hiding it", () => {
+    const html = renderToStaticMarkup(
+      <FaqEditor
+        id={id}
+        version={4}
+        initial={initial}
+        departments={departments}
+        sections={sections}
+      />,
+    );
+    expect(html).toContain("Leave: Booking");
+    expect(html).toContain("No longer in the published policy");
+    expect(html).toContain('aria-label="Remove linked section 2"');
+  });
+
+  it("says when there is nothing to link yet", () => {
+    const html = renderToStaticMarkup(
+      <FaqEditor initial={{ ...initial, linkedSections: [] }} departments={[]} sections={[]} />,
+    );
+    expect(html).toContain("nothing to link yet");
+  });
+
+  it("changes its lists one entry at a time", () => {
+    expect(toggled(["all"], "hr", true)).toEqual(["all", "hr"]);
+    expect(toggled(["all", "hr"], "all", false)).toEqual(["hr"]);
+    expect(toggled(["all"], "all", true)).toEqual(["all"]);
+    const one = withLink([], sections[0]!);
+    expect(withLink(one, sections[0]!)).toEqual(one);
+    expect(withLink(one, sections[1]!)).toHaveLength(2);
+    expect(
+      JSON.parse(listFields({ audiences: [], phrasings: [], linkedSections: one }).linkedSections),
+    ).toEqual([{ policyId, sectionId: "0123456789abcdef" }]);
+  });
+
+  it("disables saving while the change is sent", () => {
+    state.pending = true;
+    expect(
+      renderToStaticMarkup(<FaqEditor initial={initial} departments={[]} sections={[]} />),
+    ).toContain('disabled="">Saving…');
+  });
+});
+
+describe("the restore form", () => {
+  it("posts the FAQ, its version, the version to restore and why", () => {
+    const html = renderToStaticMarkup(<RestoreForm id={id} version={3} number={1} />);
+    expect(namesIn(html)).toEqual(["id", "number", "reason", "version"]);
+    expect(html).toContain('name="number" value="1"');
+    expect(html).toContain("Restore version 1");
+  });
+});
+
+describe("a refused FAQ change", () => {
+  const render = (result: FaqActionResult) =>
+    renderToStaticMarkup(<FaqResult result={result} page={`/admin/faq/${id}/history`} />);
+
+  it("links to the fresh-code challenge it was given", () => {
+    const to = `/auth/two-factor?fresh=1&returnTo=${encodeURIComponent(`/admin/faq/${id}/history`)}`;
+    const html = render({ kind: "reauthenticate", to });
+    expect(html).toContain("Confirm with a code");
+    expect(html).toContain(`href="${to.replace(/&/g, "&amp;")}"`);
+  });
+
+  it("shows fixed words, the service's own words only for invalid input, and nothing for success", () => {
+    expect(render({ kind: "forbidden" })).toContain("Only HR members may change FAQs.");
+    expect(render({ kind: "conflict", message: "Version 3 by someone else." })).not.toContain(
+      "someone else",
+    );
+    expect(render({ kind: "conflict", message: "x" })).toContain("Your entries are kept");
+    expect(render({ kind: "invalid", message: "question is required." })).toContain(
+      "question is required.",
+    );
+    expect(render({ kind: "ok", requestId: "r" })).toBe("");
+  });
+});
+
+describe("the line diff", () => {
+  it("marks the lines kept, removed and added, in order", () => {
+    expect(lineDiff("a\nb\nc", "a\nx\nc")).toEqual([
+      { kind: "same", text: "a" },
+      { kind: "removed", text: "b" },
+      { kind: "added", text: "x" },
+      { kind: "same", text: "c" },
+    ]);
+    expect(lineDiff("a\r\nb", "a\nb").every((line) => line.kind === "same")).toBe(true);
+    expect(lineDiff("", "new")).toEqual([
+      { kind: "removed", text: "" },
+      { kind: "added", text: "new" },
+    ]);
+  });
+
+  it("falls back to the whole old and new text when either is very long", () => {
+    const long = Array.from({ length: 401 }, (_, n) => `line ${n}`).join("\n");
+    const lines = lineDiff(long, "short");
+    expect(lines.filter((line) => line.kind === "removed")).toHaveLength(401);
+    expect(lines.at(-1)).toEqual({ kind: "added", text: "short" });
+  });
+
+  it("renders as text, never as markup, and not at all when nothing changed", () => {
+    const html = renderToStaticMarkup(
+      <TextDiff label="The answer" before="Old" after={'<script>alert("x")</script>'} />,
+    );
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
+    expect(renderToStaticMarkup(<TextDiff label="The answer" before="Same" after="Same" />)).toBe(
+      "",
+    );
+  });
+});
+
+describe("the FAQ views", () => {
+  const entry = (number: number, answer: string) => ({
+    id: `v${number}`,
+    number,
+    kind: number === 1 ? "create" : "edit",
+    reason: number === 1 ? "Created" : "Clearer",
+    changedBy: "00000000-0000-4000-8000-0000000000a1",
+    at: new Date("2026-12-01T10:00:00Z"),
+    question: "How many days of leave?",
+    answer,
+    audiences: ["all"],
+    phrasings: [],
+    linkedSections: [],
+  });
+
+  it("show each version's author, reason and what changed since the one before", () => {
+    const html = renderToStaticMarkup(
+      <VersionEntry
+        entry={entry(2, "Twenty-five.")}
+        previous={entry(1, "Twenty.")}
+        departments={[]}
+        current
+      />,
+    );
+    expect(html).toContain("Version 2 (current)");
+    expect(html).toContain("00000000-0000-4000-8000-0000000000a1");
+    expect(html).toContain("Clearer");
+    expect(html).toContain("The answer changed");
+    expect(html).not.toContain("The question changed");
+  });
+
+  it("list each FAQ's status and audiences, naming a department that has gone", () => {
+    const html = renderToStaticMarkup(
+      <FaqTable
+        faqs={[
+          {
+            id,
+            question: "How many days of leave?",
+            status: "needs_review",
+            audiences: ["managers", departmentId, "64b7f0c2a1b2c3d4e5f60799"],
+            number: 2,
+            updatedAt: new Date("2026-12-01T10:00:00Z"),
+          },
+        ]}
+        departments={departments}
+      />,
+    );
+    expect(html).toContain("Needs review");
+    expect(html).toContain("Managers, Payroll, A department that no longer exists");
+    expect(html).toContain(`href="/admin/faq/${id}"`);
+    expect(renderToStaticMarkup(<FaqTable faqs={[]} departments={[]} />)).toContain("No FAQs");
+    expect(audienceWord("all", [])).toBe("Everyone");
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

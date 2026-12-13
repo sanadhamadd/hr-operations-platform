@@ -51,6 +51,22 @@ export type FaqVersionEntry = {
   linkedSections: LinkedSection[];
 };
 
+/** An FAQ in HR's list: enough to find it, filter it and see when it last changed. */
+export type FaqListing = {
+  id: string;
+  question: string;
+  status: "active" | "needs_review" | "merged";
+  audiences: string[];
+  number: number;
+  updatedAt: Date;
+};
+
+/** HR's list filters; a value that is not a status or an audience is ignored. */
+export type FaqListFilter = { status?: string; audience?: string };
+
+const statuses = ["active", "needs_review", "merged"];
+const namedAudiences = ["all", "managers", "hr"];
+
 const listLimit = 500;
 const historyLimit = 200;
 const readable = { status: { $in: ["active", "needs_review"] } };
@@ -107,6 +123,43 @@ export async function listFaqs(caps: Capabilities): Promise<Faq[]> {
       .toArray(),
   );
   return rows.map(toFaq);
+}
+
+/** Every FAQ for HR, merged ones included, by question, narrowed by status and audience. */
+export async function listFaqsForHr(
+  caps: Capabilities,
+  filter: FaqListFilter = {},
+): Promise<FaqListing[]> {
+  assertHr(caps, "the FAQ list");
+  const query: Document = {};
+  if (typeof filter.status === "string" && statuses.includes(filter.status)) {
+    query.status = filter.status;
+  }
+  const audience = filter.audience;
+  if (
+    typeof audience === "string" &&
+    (namedAudiences.includes(audience) || /^[0-9a-f]{24}$/.test(audience))
+  ) {
+    query.audiences = audience;
+  }
+  const rows = await readAccessData(() =>
+    faqs()
+      .find(query, {
+        projection: { question: 1, status: 1, audiences: 1, current: 1, updatedAt: 1 },
+        sort: { question: 1, _id: 1 },
+        limit: listLimit,
+        maxTimeMS: readTimeLimitMs,
+      })
+      .toArray(),
+  );
+  return rows.map((row) => ({
+    id: String(row._id),
+    question: String(row.question),
+    status: row.status,
+    audiences: (row.audiences as unknown[]).map(String),
+    number: Number(row.current.number),
+    updatedAt: row.updatedAt as Date,
+  }));
 }
 
 /**

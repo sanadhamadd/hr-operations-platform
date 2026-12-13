@@ -42,8 +42,8 @@ const adminPages: Record<string, AsyncPage> = {
 };
 
 const pagesByHref = { ...employeePages, ...adminPages };
-// The People and Policies pages read data, so their own tests beside them cover them.
-const coveredElsewhere = ["/admin/people", "/admin/policies", "/policies"];
+// The People, Policies and FAQ pages read data, so their own tests beside them cover them.
+const coveredElsewhere = ["/admin/people", "/admin/policies", "/admin/faq", "/policies"];
 const allNavItems = [...employeePortal.navigation, ...adminPortal.navigation];
 const navItems = allNavItems.filter((item) => !coveredElsewhere.includes(item.href));
 const viewer = {
@@ -82,6 +82,10 @@ describe("portal pages", () => {
         "(employee)/policies/page.tsx",
         "(employee)/policies/[slug]/page.tsx",
         "admin/analytics/page.tsx",
+        "admin/faq/page.tsx",
+        "admin/faq/new/page.tsx",
+        "admin/faq/[id]/page.tsx",
+        "admin/faq/[id]/history/page.tsx",
         "admin/inbox/page.tsx",
         "admin/page.tsx",
         "admin/people/page.tsx",

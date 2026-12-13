@@ -61,6 +61,7 @@ describe("portal navigation", () => {
       "HR Inbox",
       "People",
       "Policies",
+      "FAQ",
       "Questions",
       "Analytics",
     ]);

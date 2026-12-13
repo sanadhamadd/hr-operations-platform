@@ -1,0 +1,234 @@
+import { NextResponse } from "next/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+// The request's headers, as the browser sent them; only origin, host and sec-fetch-site are read.
+let requestHeaders = new Headers();
+vi.mock("next/headers", () => ({ headers: async () => requestHeaders }));
+
+const revalidatePath = vi.fn();
+vi.mock("next/cache", () => ({ revalidatePath: (...args: unknown[]) => revalidatePath(...args) }));
+
+const requireHrAction = vi.fn();
+vi.mock("@/lib/auth/session", () => ({
+  requireHrAction: (...a: unknown[]) => requireHrAction(...a),
+}));
+
+const changes = vi.hoisted(() => {
+  class FaqChangeRefused extends Error {
+    constructor(
+      readonly code: string,
+      message: string,
+    ) {
+      super(message);
+    }
+  }
+  const names = ["createFaq", "editFaq", "restoreFaq"] as const;
+  const fns = Object.fromEntries(names.map((name) => [name, vi.fn()])) as Record<
+    (typeof names)[number],
+    ReturnType<typeof vi.fn>
+  >;
+  return { FaqChangeRefused, fns };
+});
+vi.mock("@/lib/data/access/faq-changes", () => ({
+  FaqChangeRefused: changes.FaqChangeRefused,
+  ...changes.fns,
+}));
+
+const actions = await import("./actions");
+const { fns, FaqChangeRefused } = changes;
+
+const faqId = "64b7f0c2a1b2c3d4e5f60710";
+const policyId = "64b7f0c2a1b2c3d4e5f60720";
+const viewerId = "00000000-0000-4000-8000-0000000000e1";
+const caps = { authUserId: viewerId };
+const proof = { authUserId: viewerId, at: 1 };
+const content = {
+  question: "How many days of leave?",
+  answer: "Twenty-five.",
+  audiences: ["all", "managers"],
+  phrasings: ["leave days"],
+  linkedSections: [{ policyId, sectionId: "0123456789abcdef" }],
+};
+const posted = {
+  question: content.question,
+  answer: content.answer,
+  audiences: JSON.stringify(content.audiences),
+  phrasings: JSON.stringify(content.phrasings),
+  linkedSections: JSON.stringify(content.linkedSections),
+};
+
+const form = (fields: Record<string, string>) => {
+  const data = new FormData();
+  for (const [name, value] of Object.entries(fields)) data.append(name, value);
+  return data;
+};
+
+const valid: Record<string, Record<string, string>> = {
+  createFaqAction: posted,
+  editFaqAction: { id: faqId, version: "2", ...posted, reason: "Clearer answer" },
+  restoreFaqAction: { id: faqId, version: "3", number: "1", reason: "Back to the first" },
+};
+const kinds: [string, keyof typeof fns, string][] = [
+  ["createFaqAction", "createFaq", "/admin/faq/new"],
+  ["editFaqAction", "editFaq", `/admin/faq/${faqId}`],
+  ["restoreFaqAction", "restoreFaq", `/admin/faq/${faqId}/history`],
+];
+
+type Action = (previous: null, data: FormData) => Promise<Record<string, unknown>>;
+const action = (name: string) => (actions as unknown as Record<string, Action>)[name]!;
+
+const sameSite = () =>
+  new Headers({
+    origin: "http://127.0.0.1:3100",
+    host: "127.0.0.1:3100",
+    "sec-fetch-site": "same-origin",
+  });
+
+let logged: string[];
+
+beforeEach(() => {
+  requestHeaders = sameSite();
+  requireHrAction.mockReset().mockResolvedValue({ viewer: {}, capabilities: caps, proof });
+  revalidatePath.mockReset();
+  for (const fn of Object.values(fns)) fn.mockReset().mockResolvedValue({ version: 4, number: 3 });
+  fns.createFaq.mockResolvedValue({ faqId, version: 1, number: 1 });
+  logged = [];
+  vi.spyOn(console, "warn").mockImplementation((line: unknown) => void logged.push(String(line)));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("each HR FAQ action", () => {
+  it.each(kinds)("%s makes its one change when everything is in order", async (name, change) => {
+    const result = await action(name)(null, form(valid[name]!));
+    expect(result).toMatchObject({ kind: "ok" });
+    expect(fns[change]).toHaveBeenCalledTimes(1);
+    expect(revalidatePath).toHaveBeenCalledWith("/admin/faq", "layout");
+  });
+
+  it.each(kinds)("%s asks for a code from the last five minutes", async (name, _, page) => {
+    await action(name)(null, form(valid[name]!));
+    expect(requireHrAction.mock.calls[0]![0]).toEqual({ freshWithin: 300, returnTo: page });
+  });
+
+  it("passes the proof, the content and the action's request id", async () => {
+    const created = await action("createFaqAction")(null, form(valid.createFaqAction!));
+    expect(fns.createFaq).toHaveBeenCalledWith(proof, caps, content, {
+      requestId: created.requestId,
+    });
+    expect(created).toMatchObject({ kind: "ok", faqId, version: 1, number: 1 });
+
+    const edited = await action("editFaqAction")(null, form(valid.editFaqAction!));
+    expect(fns.editFaq).toHaveBeenCalledWith(proof, caps, faqId, 2, content, {
+      reason: "Clearer answer",
+      requestId: edited.requestId,
+    });
+
+    const restored = await action("restoreFaqAction")(null, form(valid.restoreFaqAction!));
+    expect(fns.restoreFaq).toHaveBeenCalledWith(proof, caps, faqId, 3, 1, {
+      reason: "Back to the first",
+      requestId: restored.requestId,
+    });
+    expect(restored).toMatchObject({ kind: "ok", version: 4, number: 3 });
+    expect(new Set([created.requestId, edited.requestId, restored.requestId]).size).toBe(3);
+  });
+});
+
+describe("a post from another site", () => {
+  it.each(kinds)("%s is refused before the session is asked", async (name, change) => {
+    requestHeaders = new Headers({ origin: "https://evil.example", host: "127.0.0.1:3100" });
+    expect(await action(name)(null, form(valid[name]!))).toEqual({ kind: "forbidden" });
+    expect(requireHrAction).not.toHaveBeenCalled();
+    expect(fns[change]).not.toHaveBeenCalled();
+  });
+});
+
+describe("a session the gate refuses", () => {
+  it.each(kinds)("%s reads no field and makes no change", async (name, change) => {
+    requireHrAction.mockResolvedValue({
+      response: NextResponse.json({ error: "forbidden" }, { status: 403 }),
+    });
+    const data = form(valid[name]!);
+    const read = vi.spyOn(data, "get");
+    const readAll = vi.spyOn(data, "entries");
+    expect(await action(name)(null, data)).toEqual({ kind: "forbidden" });
+    expect(fns[change]).not.toHaveBeenCalled();
+    // Only the id, for the page a fresh code returns to, is looked at before the gate.
+    for (const [field] of read.mock.calls) expect(field).toBe("id");
+    expect(readAll).not.toHaveBeenCalled();
+  });
+
+  it("asks for a fresh code back on the history page for a restore", async () => {
+    requireHrAction.mockResolvedValue({
+      response: NextResponse.json({ error: "reauthenticate" }, { status: 403 }),
+    });
+    const result = await action("restoreFaqAction")(null, form(valid.restoreFaqAction!));
+    expect(result).toMatchObject({ kind: "reauthenticate" });
+    expect(String(result.to)).toContain(encodeURIComponent(`/admin/faq/${faqId}/history`));
+  });
+
+  it("returns a bad id to the list, not to a page made from it", async () => {
+    await action("editFaqAction")(null, form({ ...valid.editFaqAction!, id: "../people" }));
+    expect(requireHrAction.mock.calls[0]![0]).toMatchObject({ returnTo: "/admin/faq" });
+  });
+});
+
+describe("a form that does not hold", () => {
+  it.each([
+    ["an unknown field", { ...valid.createFaqAction, status: "merged" }, "createFaqAction"],
+    ["a missing reason", { ...valid.editFaqAction, reason: undefined }, "editFaqAction"],
+    ["a bad id", { ...valid.restoreFaqAction, id: "nope" }, "restoreFaqAction"],
+    ["a bad version", { ...valid.editFaqAction, version: "0" }, "editFaqAction"],
+    ["a bad number", { ...valid.restoreFaqAction, number: "-1" }, "restoreFaqAction"],
+    [
+      "audiences that are not JSON",
+      { ...valid.createFaqAction, audiences: "[" },
+      "createFaqAction",
+    ],
+    ["phrasings that are not a list", { ...valid.editFaqAction, phrasings: "{}" }, "editFaqAction"],
+    [
+      "links that are far too long",
+      { ...valid.createFaqAction, linkedSections: `[${"0,".repeat(150_000)}0]` },
+      "createFaqAction",
+    ],
+  ])("is refused for %s, and makes no change", async (_, fields, name) => {
+    const defined = Object.fromEntries(
+      Object.entries(fields).filter(([, value]) => value !== undefined),
+    ) as Record<string, string>;
+    const result = await action(name)(null, form(defined));
+    expect(result).toMatchObject({ kind: "invalid" });
+    for (const fn of Object.values(fns)) expect(fn).not.toHaveBeenCalled();
+  });
+});
+
+describe("a refused change", () => {
+  it.each([
+    ["not_authorized", { kind: "forbidden" }],
+    ["invalid_input", { kind: "invalid", message: "Nope." }],
+    ["conflict", { kind: "conflict", message: "Nope." }],
+    ["not_found", { kind: "not_found" }],
+    ["busy", { kind: "busy" }],
+    ["unavailable", { kind: "unavailable" }],
+  ])("%s becomes its result, logged with the request id only", async (code, expected) => {
+    fns.editFaq.mockRejectedValue(new FaqChangeRefused(code, "Nope."));
+    const result = await action("editFaqAction")(null, form(valid.editFaqAction!));
+    expect(result).toEqual(expected);
+    expect(logged).toHaveLength(1);
+    expect(JSON.parse(logged[0]!)).toMatchObject({ action: "editFaq", outcome: code });
+    expect(logged[0]).not.toContain("Nope.");
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("an unexpected failure is unavailable, and nothing of it reaches the form", async () => {
+    fns.restoreFaq.mockRejectedValue(new Error("connection string leaked"));
+    const result = await action("restoreFaqAction")(null, form(valid.restoreFaqAction!));
+    expect(result).toEqual({ kind: "unavailable" });
+    expect(logged.join("")).not.toContain("leaked");
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

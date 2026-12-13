@@ -1,0 +1,115 @@
+.form {
+  display: grid;
+  gap: 1rem;
+  max-width: 48rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.field input,
+.field textarea,
+.field select {
+  font: inherit;
+  padding: 0.4rem 0.5rem;
+}
+
+.field textarea {
+  min-height: 8rem;
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  border: 0;
+  padding: 0;
+}
+
+.items {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.missing {
+  color: #b42318;
+}
+
+.message {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #b42318;
+  background: #fef3f2;
+}
+
+.saved {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #067647;
+  background: #ecfdf3;
+}
+
+.actions {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+}
+
+.filters {
+  display: flex;
+  gap: 1rem;
+  align-items: end;
+  margin-bottom: 1rem;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 0.5rem;
+  border-bottom: 1px solid #eaecf0;
+  vertical-align: top;
+}
+
+.version {
+  display: grid;
+  gap: 0.5rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid #eaecf0;
+}
+
+.diff {
+  margin: 0;
+  padding: 0.5rem;
+  white-space: pre-wrap;
+  font-family: ui-monospace, monospace;
+  font-size: 0.9rem;
+  background: #f9fafb;
+}
+
+.diff span {
+  display: block;
+}
+
+.added {
+  background: #ecfdf3;
+}
+
+.removed {
+  background: #fef3f2;
+  text-decoration: line-through;
+}
+
+/* Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. */

@@ -516,6 +516,48 @@ describe("reading FAQs by audience", () => {
     expect(await reads.getFaq(viewers.hr, mergedIntoHr)).toMatchObject({ id: ids.hr });
     expect(await reads.getFaq(viewers.payrollEmployee, twoHops)).toBeNull();
   });
+
+  it("lists every FAQ for HR alone, merged ones included, by status and audience", async () => {
+    await expect(reads.listFaqsForHr(viewers.payrollEmployee)).rejects.toThrow(/Only HR/);
+    await expect(reads.listFaqsForHr(viewers.engineeringManager)).rejects.toThrow(/Only HR/);
+    const { faqId: merged } = await service.createFaq(writer, input({ audiences: ["hr"] }), {
+      requestId: requestId(),
+    });
+    await root
+      .collection(collections.faqs)
+      .updateOne({ _id: oid(merged) }, { $set: { status: "merged", mergedInto: oid(ids.hr) } });
+
+    const all = await reads.listFaqsForHr(viewers.hr);
+    const found = all.map((faq) => faq.id);
+    for (const id of [...Object.values(ids), merged]) expect(found).toContain(id);
+    expect(all.find((faq) => faq.id === ids.payroll)).toEqual({
+      id: ids.payroll,
+      question: expect.stringContaining("Audience payroll"),
+      status: "active",
+      audiences: [String(org.departmentId)],
+      number: 1,
+      updatedAt: expect.any(Date),
+    });
+    const questions = all.map((faq) => faq.question);
+    expect(questions).toEqual([...questions].sort());
+
+    const mergedOnly = await reads.listFaqsForHr(viewers.hr, { status: "merged" });
+    expect(mergedOnly.map((faq) => faq.id)).toContain(merged);
+    expect(mergedOnly.every((faq) => faq.status === "merged")).toBe(true);
+    const forHr = (await reads.listFaqsForHr(viewers.hr, { audience: "hr" })).map((faq) => faq.id);
+    expect(forHr).toEqual(expect.arrayContaining([ids.hr, merged]));
+    expect(forHr).not.toContain(ids.all);
+    const forPayroll = await reads.listFaqsForHr(viewers.hr, {
+      audience: String(org.departmentId),
+    });
+    expect(forPayroll.map((faq) => faq.id)).toEqual([ids.payroll]);
+    // A value that is neither a status nor an audience narrows nothing and matches no field.
+    const ignored = await reads.listFaqsForHr(viewers.hr, {
+      status: { $ne: "x" } as never,
+      audience: "everyone",
+    });
+    expect(ignored.map((faq) => faq.id).sort()).toEqual([...found].sort());
+  });
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

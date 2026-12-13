@@ -1,0 +1,52 @@
+import type { LinkedSectionView, Option, SectionOption } from "@/components/faq/labels";
+
+/*
+ * Shaping for the FAQ pages. Nothing here reads data: each page reads what it shows after its own
+ * HR check, and passes the results in.
+ */
+
+/** The departments an FAQ may be for, by name. */
+export function departmentOptions(departments: readonly { id: string; name: string }[]): Option[] {
+  return departments.map((department) => ({ value: department.id, label: department.name }));
+}
+
+/**
+ * Every section of every published policy, from each policy's current published version, as
+ * "Policy: heading". `published` holds each listed policy's published text, in the same order;
+ * a section only a draft has is never offered, since the service refuses it.
+ */
+export function sectionOptions(
+  policies: readonly { id: string; title: string }[],
+  published: readonly ({ sections: readonly { sectionId: string; heading: string }[] } | null)[],
+): SectionOption[] {
+  return policies.flatMap((summary, index) =>
+    (published[index]?.sections ?? []).map((section) => ({
+      policyId: summary.id,
+      sectionId: section.sectionId,
+      label: `${summary.title}: ${section.heading}`,
+    })),
+  );
+}
+
+/** An FAQ's links with their labels; one the published policies no longer have gets null. */
+export function linkedViews(
+  links: readonly { policyId: string; sectionId: string }[],
+  options: readonly SectionOption[],
+): LinkedSectionView[] {
+  return links.map((link) => ({
+    policyId: link.policyId,
+    sectionId: link.sectionId,
+    label:
+      options.find(
+        (option) => option.policyId === link.policyId && option.sectionId === link.sectionId,
+      )?.label ?? null,
+  }));
+}
+
+/** The first value of a query parameter, if it is a non-empty string. */
+export function firstValue(value: string | string[] | undefined): string | undefined {
+  const one = Array.isArray(value) ? value[0] : value;
+  return typeof one === "string" && one.length > 0 ? one : undefined;
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
