@@ -88,6 +88,8 @@ describe("portal pages", () => {
         "admin/faq/new/page.tsx",
         "admin/faq/[id]/page.tsx",
         "admin/faq/[id]/history/page.tsx",
+        "admin/faq/[id]/merge/page.tsx",
+        "admin/faq/[id]/split/page.tsx",
         "admin/inbox/page.tsx",
         "admin/page.tsx",
         "admin/people/page.tsx",
