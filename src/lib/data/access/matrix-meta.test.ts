@@ -39,7 +39,8 @@ const constantModules = ["read-limits"];
  * reads nothing and takes no capabilities: it uses up a reset's password expiry for the account
  * the session verified, and tests/data/provisioner-reset.test.ts covers it. people-changes makes
  * HR's changes, each through the people service, and tests/data/access/people-changes.test.ts
- * checks each one for every viewer kind.
+ * checks each one for every viewer kind. policy-changes makes HR's changes to policies through the
+ * content service, and policy-changes.test.ts checks who may make each.
  */
 const writeModules: Record<string, readonly string[]> = {
   "password-expiry": ["consumePasswordExpiry"],
@@ -57,6 +58,7 @@ const writeModules: Record<string, readonly string[]> = {
     "disable",
     "enable",
   ],
+  "policy-changes": ["createPolicy", "savePolicyDraft", "publishPolicy", "discardPolicyDraft"],
 };
 const moduleNames = readdirSync(accessDirectory)
   .filter((file) => /\.ts$/.test(file) && !/\.test\.ts$/.test(file))
@@ -74,7 +76,7 @@ async function accessModules(): Promise<Record<string, Record<string, unknown>>>
 
 describe("the access matrix", () => {
   it("covers every module in src/lib/data/access", async () => {
-    expect(moduleNames.sort()).toEqual(["acting-user", "audit", "org", "people"]);
+    expect(moduleNames.sort()).toEqual(["acting-user", "audit", "org", "people", "policies"]);
     expect(Object.keys(await accessModules()).sort()).toEqual(
       [...new Set(matrix.map((entry) => entry.module))].sort(),
     );

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import {
@@ -10,15 +11,18 @@ import {
 import { actingUser } from "@/lib/data/internal/privileged/people-service";
 import { userNames } from "@/lib/data/internal/setup";
 
-import {
-  createTestDatabase,
-  insertMembership,
-  unauthorized,
-  validationFailed,
-  type TestDatabase,
-} from "./support";
+import * as reads from "@/lib/data/access/policies";
 
-// The people service, which defines the acting user, is server-only; outside Next.js it would throw.
+import {
+  addMember as addAppMember,
+  addOrg,
+  capsFor,
+  sessionFor,
+  useAppDatabase,
+} from "./access/fixtures";
+import { insertMembership, unauthorized, validationFailed, type TestDatabase } from "./support";
+
+// The people service and the reads are server-only; outside Next.js the marker would throw.
 vi.mock("server-only", () => ({}));
 
 let db: TestDatabase;
@@ -30,10 +34,10 @@ let ObjectIdClass: new (id?: string) => unknown;
 const objectId = (id?: string) => new ObjectIdClass(id) as never;
 
 beforeAll(async () => {
-  db = await createTestDatabase(import.meta.url);
-  root = await db.as("root");
+  // The app user's connection string goes into the environment, so the reads run as the app does.
+  ({ db, root } = await useAppDatabase(import.meta.url));
   contentAdmin = await db.as("contentAdmin");
-  app = await db.as("app");
+  app = getDatabase();
   const { insertedId } = await root.collection("idSource").insertOne({});
   ObjectIdClass = insertedId.constructor as new (id?: string) => unknown;
   service = createContentService({ client: contentAdmin.client, database: db.name });
@@ -45,7 +49,7 @@ afterAll(async () => {
 
 let sequence = 0;
 const next = () => (++sequence).toString().padStart(4, "0");
-const uuid = () => `00000000-0000-4000-8000-${next().padStart(12, "0")}`;
+const uuid = () => `00000000-0000-4000-9000-${next().padStart(12, "0")}`;
 const tracked = () => ({ createdAt: new Date(), updatedAt: new Date(), version: 1 });
 
 async function addMember(membership: Document = {}, person: Document = {}) {
@@ -53,9 +57,9 @@ async function addMember(membership: Document = {}, person: Document = {}) {
   const personId = objectId();
   await root.collection(collections.people).insertOne({
     _id: personId,
-    employeeNumber: `E-${n}`,
+    employeeNumber: `W-${n}`,
     name: { given: "Rowan", family: `Ellis ${n}` },
-    workEmail: `person.${n}@example.com`,
+    workEmail: `writer.${n}@example.com`,
     departmentId: objectId(),
     locationId: objectId(),
     jobTitle: "HR partner",
@@ -283,6 +287,25 @@ describe("creating, drafting and publishing a policy", () => {
     expect((await policyOf(policyId))?.version).toBe(2);
   });
 
+  it("lets only one of two concurrent publishes through, with exactly one snapshot", async () => {
+    const user = await addMember();
+    const { policyId } = await service.createPolicy(user, { slug: slug(), title: "Leave" });
+    await service.saveDraft(user, policyId, 1, { title: "Leave", sections });
+    const results = await Promise.allSettled([
+      service.publish(user, policyId, 2, "First"),
+      service.publish(user, policyId, 2, "Also first"),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((result) => result.status === "rejected")).toMatchObject({
+      reason: { code: "conflict" },
+    });
+    const versions = await versionsOf(policyId);
+    expect(versions).toHaveLength(1);
+    expect((await policyOf(policyId))?.published.versionId).toEqual(versions[0]._id);
+    const kinds = (await eventsOf(policyId)).map((event) => event.kind);
+    expect(kinds.filter((kind) => kind === "policy.published")).toHaveLength(1);
+  });
+
   it("publishes the draft as a snapshot, and keeps every earlier one", async () => {
     const user = await addMember();
     const { policyId } = await service.createPolicy(user, { slug: slug(), title: "Leave" });
@@ -435,6 +458,92 @@ describe("the policy validators", () => {
         .collection(collections.contentEvents)
         .insertOne({ kind: "policy.deleted", sourceId: objectId(), at: new Date() }),
     ).rejects.toMatchObject(validationFailed);
+  });
+});
+
+describe("reading policies", () => {
+  let hrCaps: Awaited<ReturnType<typeof capsFor>>;
+  let employeeCaps: Awaited<ReturnType<typeof capsFor>>;
+  let publishedId: string;
+  let draftOnlyId: string;
+  let publishedSlug: string;
+  let draftOnlySlug: string;
+  let sectionIds: string[];
+
+  beforeAll(async () => {
+    const org = await addOrg(root);
+    const hr = await addAppMember(root, org, { role: "hr", permissions: [] });
+    const employee = await addAppMember(root, org);
+    hrCaps = await capsFor(sessionFor(hr.authUserId));
+    employeeCaps = await capsFor(sessionFor(employee.authUserId));
+
+    const writer = actingUser({ userId: hr.authUserId });
+    publishedSlug = slug();
+    draftOnlySlug = slug();
+    ({ policyId: publishedId } = await service.createPolicy(writer, {
+      slug: publishedSlug,
+      title: "Annual leave",
+    }));
+    ({ sectionIds } = await service.saveDraft(writer, publishedId, 1, {
+      title: "Annual leave",
+      sections,
+    }));
+    await service.publish(writer, publishedId, 2, "First issue");
+    await service.saveDraft(writer, publishedId, 3, {
+      title: "Annual leave (draft)",
+      sections: [{ heading: "Unpublished", body: "Draft text no employee may read." }],
+    });
+    ({ policyId: draftOnlyId } = await service.createPolicy(writer, {
+      slug: draftOnlySlug,
+      title: "Remote work",
+    }));
+  });
+
+  it("show every member the published version only, never a draft", async () => {
+    const listed = await reads.listPublishedPolicies(employeeCaps);
+    const mine = listed.filter((policy) => [publishedId, draftOnlyId].includes(policy.id));
+    expect(mine).toEqual([
+      {
+        id: publishedId,
+        slug: publishedSlug,
+        title: "Annual leave",
+        number: 1,
+        publishedAt: expect.any(Date),
+      },
+    ]);
+    const policy = await reads.getPublishedPolicy(employeeCaps, publishedSlug);
+    expect(policy).toMatchObject({ title: "Annual leave", number: 1, changeNote: "First issue" });
+    expect(policy?.sections).toEqual(
+      sections.map((section, index) => ({ sectionId: sectionIds[index], ...section })),
+    );
+    expect(JSON.stringify(policy)).not.toContain("Draft text");
+    expect(await reads.getPublishedPolicy(employeeCaps, draftOnlySlug)).toBeNull();
+    expect(await reads.getPublishedPolicy(employeeCaps, "Not A Slug")).toBeNull();
+  });
+
+  it("show HR every policy with its draft and history", async () => {
+    const listed = await reads.listPolicies(hrCaps);
+    expect(listed.find((policy) => policy.id === publishedId)).toMatchObject({
+      hasDraft: true,
+      publishedNumber: 1,
+      version: 4,
+    });
+    expect(listed.find((policy) => policy.id === draftOnlyId)).toMatchObject({
+      hasDraft: true,
+      publishedNumber: null,
+    });
+    const edit = await reads.getPolicyForEdit(hrCaps, publishedId);
+    expect(edit?.draft?.title).toBe("Annual leave (draft)");
+    expect(edit?.published?.number).toBe(1);
+    const history = await reads.listPolicyVersions(hrCaps, publishedId);
+    expect(history.map((entry) => [entry.number, entry.changeNote])).toEqual([[1, "First issue"]]);
+    expect(await reads.getPolicyForEdit(hrCaps, "not-an-id")).toBeNull();
+  });
+
+  it("refuse drafts and history to a member who is not HR", async () => {
+    await expect(reads.listPolicies(employeeCaps)).rejects.toThrow(/Only HR/);
+    await expect(reads.getPolicyForEdit(employeeCaps, publishedId)).rejects.toThrow(/Only HR/);
+    await expect(reads.listPolicyVersions(employeeCaps, publishedId)).rejects.toThrow(/Only HR/);
   });
 });
 
