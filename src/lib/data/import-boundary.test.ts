@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 
 import { ESLint } from "eslint";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 const root = process.cwd();
 const toPosix = (path: string) => path.split(sep).join("/");
@@ -367,8 +367,15 @@ describe("data access boundary", () => {
   });
 });
 
-describe("the no-restricted-imports rule", () => {
+// Each case lints real source with the project's configuration. The first lint loads the
+// configuration and its plugins, which alone can take several seconds, so that is done once
+// before the cases, and each case is allowed more than one lint takes on a loaded machine.
+describe("the no-restricted-imports rule", { timeout: 30_000 }, () => {
   const eslint = new ESLint({ cwd: root });
+
+  beforeAll(async () => {
+    await eslint.lintText("export const warm = 1;\n", { filePath: join(root, "src/warm-up.ts") });
+  }, 120_000);
 
   async function restrictedImportErrors(filePath: string, code: string): Promise<number> {
     const [result] = await eslint.lintText(`${code}\nexport const used = value;\n`, { filePath });

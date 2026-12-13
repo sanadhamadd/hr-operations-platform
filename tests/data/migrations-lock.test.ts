@@ -60,10 +60,13 @@ describe("migration test hooks", () => {
   });
 });
 
-describe("the migration lock lease", () => {
+// Each case runs real lock writes and sleeps past several leases; under a loaded machine a lock
+// write has taken 1.5 s, so the cases get room well beyond their own waits. The waits and the
+// assertions are unchanged.
+describe("the migration lock lease", { timeout: 60_000 }, () => {
   it(
     "is renewed past several leases, and holds off a second runner meanwhile",
-    { timeout: 20_000 },
+    { timeout: 60_000 },
     async () => {
       const { db, admin, root } = await freshDatabase("renewed");
       const calls: number[] = [];
