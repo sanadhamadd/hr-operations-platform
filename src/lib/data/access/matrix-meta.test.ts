@@ -76,7 +76,14 @@ async function accessModules(): Promise<Record<string, Record<string, unknown>>>
 
 describe("the access matrix", () => {
   it("covers every module in src/lib/data/access", async () => {
-    expect(moduleNames.sort()).toEqual(["acting-user", "audit", "org", "people", "policies"]);
+    expect(moduleNames.sort()).toEqual([
+      "acting-user",
+      "audit",
+      "faqs",
+      "org",
+      "people",
+      "policies",
+    ]);
     expect(Object.keys(await accessModules()).sort()).toEqual(
       [...new Set(matrix.map((entry) => entry.module))].sort(),
     );

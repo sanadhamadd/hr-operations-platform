@@ -5,6 +5,7 @@ import { ObjectId, type MongoClient } from "mongodb";
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import { policyLimits, sectionIdPattern, slugPattern } from "../migrations/0010-policies";
+import { audienceKinds, faqLimits } from "../migrations/0011-faqs";
 import type { ActingUser } from "./people-service";
 import {
   auditActor,
@@ -19,13 +20,15 @@ import { inContentTransaction, TransactionTimeLimit, type ContentTx } from "./tr
 export { PeopleServiceError as ContentServiceError };
 
 /*
- * The privileged writer of policies, and the only module that reads MONGODB_CONTENT_ADMIN_URL.
+ * The privileged writer of policies and FAQs, and the only module that reads
+ * MONGODB_CONTENT_ADMIN_URL.
  * Any active HR member may write (the owner: HR admins control the content); the action that
  * calls publish also asks for a fresh second factor. Each operation is one transaction that
  * re-checks the acting user, guards the policy by its version, and writes its audit event and its
  * outbox record with the change, so a change is never recorded without happening or the reverse.
  *
- * Published text is a snapshot in policyVersions, which this service may only insert into.
+ * Published text is a snapshot in policyVersions, and every FAQ change a snapshot in faqVersions;
+ * this service may only insert into either, so history is never rewritten.
  */
 
 /** The content admin database user, as setup.ts creates it; a data test keeps the two equal. */
@@ -64,6 +67,44 @@ export type ContentService = {
     policyId: string,
     expectedVersion: number,
   ): Promise<{ version: number }>;
+  /** A new FAQ, active, with its first version. */
+  createFaq(
+    user: ActingUser,
+    input: FaqInput,
+    options: { requestId: string },
+  ): Promise<{ faqId: string; version: number; number: number }>;
+  /**
+   * Replaces the FAQ's content as its next version. Phrasings kept from the current FAQ keep who
+   * added them and when; new ones are attributed to the acting user.
+   */
+  editFaq(
+    user: ActingUser,
+    faqId: string,
+    expectedVersion: number,
+    input: FaqInput,
+    options: { reason: string; requestId: string },
+  ): Promise<{ version: number; number: number }>;
+  /**
+   * Makes the FAQ's next version a copy of version `number`, attributed to the acting user. No
+   * version is ever changed; the restored one stays in the history as it was.
+   */
+  restoreFaq(
+    user: ActingUser,
+    faqId: string,
+    expectedVersion: number,
+    number: number,
+    options: { reason: string; requestId: string },
+  ): Promise<{ version: number; number: number }>;
+};
+
+/** An FAQ's content as received. Anything else in the input is ignored. */
+export type FaqInput = {
+  question: string;
+  answer: string;
+  /** "all", "managers", "hr" or department ids. */
+  audiences: readonly string[];
+  phrasings: readonly string[];
+  linkedSections: readonly { policyId: string; sectionId: string }[];
 };
 
 const text = (value: unknown, field: string, max: number): string => {
@@ -189,7 +230,9 @@ export function createContentService({
         const slug = /slug/.test(String((error as Error).message));
         fail(
           "conflict",
-          slug ? "Another policy already has this slug." : "The policy changed meanwhile.",
+          slug
+            ? "Another policy already has this slug."
+            : "The record changed meanwhile; reload it and try again.",
         );
       }
       if (error instanceof TransactionTimeLimit) {
@@ -225,34 +268,92 @@ export function createContentService({
     return expectedVersion + 1;
   }
 
+  /** Writes a change's audit event and its outbox record, in the change's transaction. */
   async function record(
     tx: ContentTx,
     actor: Actor,
     event: {
       action: string;
-      policyId: ObjectId;
+      policyId?: ObjectId;
+      faqId?: ObjectId;
       before: Record<string, unknown> | null;
       after: Record<string, unknown>;
-      kind: "policy.created" | "policy.draft_saved" | "policy.published" | "policy.draft_discarded";
+      kind:
+        | "policy.created"
+        | "policy.draft_saved"
+        | "policy.published"
+        | "policy.draft_discarded"
+        | "faq.created"
+        | "faq.edited"
+        | "faq.restored";
       versionId?: ObjectId;
       at: Date;
+      /** The action's request id; policy changes do not pass one yet and get their own. */
+      requestId?: string;
     },
   ): Promise<void> {
+    const target = event.faqId
+      ? { type: "faq", id: event.faqId }
+      : { type: "policy", id: event.policyId };
     await tx.auditEvents.insertOne({
       at: event.at,
       actor: auditActor(actor),
       action: event.action,
-      target: { type: "policy", id: event.policyId },
+      target,
       before: event.before,
       after: event.after,
-      requestId: randomUUID(),
+      requestId: event.requestId ?? randomUUID(),
     });
     await tx.contentEvents.insertOne({
       kind: event.kind,
-      sourceId: event.policyId,
+      sourceId: target.id,
       ...(event.versionId ? { versionId: event.versionId } : {}),
       at: event.at,
     });
+  }
+
+  /** The FAQ at the expected version, refusing a merged one, which only redirects. */
+  async function faqAt(tx: ContentTx, faqId: ObjectId, expectedVersion: number) {
+    const faq = await tx.faqs.findOne({ _id: faqId });
+    if (!faq) return fail("not_found", "No such FAQ.");
+    if (faq.version !== expectedVersion) {
+      return fail("conflict", "The FAQ changed meanwhile; reload it and try again.");
+    }
+    if (faq.status === "merged") return fail("invalid_input", "A merged FAQ cannot be changed.");
+    return faq;
+  }
+
+  /**
+   * Inserts the FAQ's next snapshot and moves the FAQ to it, only if no one else has meanwhile.
+   * The unique { faqId, number } index refuses a second snapshot of the same number as well.
+   */
+  async function writeVersion(
+    tx: ContentTx,
+    faq: { _id: ObjectId; version: number; current: { number: number } },
+    snapshot: Snapshot,
+    meta: { actor: Actor; reason: string; kind: "edit" | "restore"; at: Date },
+  ): Promise<{ versionId: ObjectId; version: number; number: number }> {
+    const number = faq.current.number + 1;
+    const versionId = new ObjectId();
+    await tx.faqVersions.insertOne({
+      _id: versionId,
+      faqId: faq._id,
+      number,
+      snapshot,
+      changedBy: meta.actor.authUserId,
+      reason: meta.reason,
+      kind: meta.kind,
+      at: meta.at,
+    });
+    const { matchedCount } = await tx.faqs.updateOne(
+      { _id: faq._id, version: faq.version },
+      {
+        $set: { ...snapshot, current: { versionId, number }, updatedAt: meta.at },
+        $inc: { version: 1 },
+      },
+    );
+    if (matchedCount === 0) fail("conflict", "The FAQ changed meanwhile; reload it and try again.");
+    return { versionId, version: faq.version + 1, number };
   }
 
   return {
@@ -407,7 +508,280 @@ export function createContentService({
         return { version };
       });
     },
+
+    async createFaq(user, input, options) {
+      const parsed = parseFaqInput(input);
+      const requestId = parseRequestId(options?.requestId);
+      return transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        await checkReferences(tx, parsed);
+        const now = new Date();
+        const snapshot = withPhrasings(parsed, [], actor, now);
+        const faqId = new ObjectId();
+        const versionId = new ObjectId();
+        await tx.faqVersions.insertOne({
+          _id: versionId,
+          faqId,
+          number: 1,
+          snapshot,
+          changedBy: actor.authUserId,
+          reason: "Created",
+          kind: "create",
+          at: now,
+        });
+        await tx.faqs.insertOne({
+          _id: faqId,
+          ...snapshot,
+          status: "active",
+          current: { versionId, number: 1 },
+          createdBy: actor.authUserId,
+          createdAt: now,
+          updatedAt: now,
+          version: 1,
+        });
+        await record(tx, actor, {
+          action: "faq.create",
+          faqId,
+          before: null,
+          after: { version: 1, number: 1 },
+          kind: "faq.created",
+          versionId,
+          at: now,
+          requestId,
+        });
+        return { faqId: String(faqId), version: 1, number: 1 };
+      });
+    },
+
+    async editFaq(user, faqIdInput, expectedVersionInput, input, options) {
+      const faqId = parseFaqId(faqIdInput);
+      const expectedVersion = checkVersion(expectedVersionInput);
+      const parsed = parseFaqInput(input);
+      const reason = text(options?.reason, "reason", faqLimits.reason);
+      const requestId = parseRequestId(options?.requestId);
+      return transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        const faq = await faqAt(tx, faqId, expectedVersion);
+        await checkReferences(tx, parsed);
+        const now = new Date();
+        const snapshot = withPhrasings(parsed, faq.phrasings as Phrasing[], actor, now);
+        const changed = contentKeys.filter(
+          (key) => JSON.stringify(snapshot[key]) !== JSON.stringify(faq[key]),
+        );
+        const written = await writeVersion(tx, faq as never, snapshot, {
+          actor,
+          reason,
+          kind: "edit",
+          at: now,
+        });
+        await record(tx, actor, {
+          action: "faq.edit",
+          faqId,
+          before: { version: expectedVersion, number: faq.current.number },
+          after: { version: written.version, number: written.number, changed },
+          kind: "faq.edited",
+          versionId: written.versionId,
+          at: now,
+          requestId,
+        });
+        return { version: written.version, number: written.number };
+      });
+    },
+
+    async restoreFaq(user, faqIdInput, expectedVersionInput, numberInput, options) {
+      const faqId = parseFaqId(faqIdInput);
+      const expectedVersion = checkVersion(expectedVersionInput);
+      if (!Number.isInteger(numberInput) || numberInput < 1) {
+        fail("invalid_input", "The version to restore must be a positive integer.");
+      }
+      const reason = text(options?.reason, "reason", faqLimits.reason);
+      const requestId = parseRequestId(options?.requestId);
+      return transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        const faq = await faqAt(tx, faqId, expectedVersion);
+        const chosen = await tx.faqVersions.findOne({ faqId, number: numberInput });
+        if (!chosen) return fail("not_found", "This FAQ has no such version.");
+        const snapshot = chosen.snapshot as Snapshot;
+        // What was valid then may not be now: a department or a policy section may be gone.
+        await checkReferences(tx, {
+          audiences: snapshot.audiences,
+          linkedSections: snapshot.linkedSections.map((link) => ({
+            policyId: link.policyId,
+            sectionId: link.sectionId,
+          })),
+        });
+        const now = new Date();
+        const written = await writeVersion(tx, faq as never, snapshot, {
+          actor,
+          reason,
+          kind: "restore",
+          at: now,
+        });
+        await record(tx, actor, {
+          action: "faq.restore",
+          faqId,
+          before: { version: expectedVersion, number: faq.current.number },
+          after: { version: written.version, number: written.number, restoredFrom: numberInput },
+          kind: "faq.restored",
+          versionId: written.versionId,
+          at: now,
+          requestId,
+        });
+        return { version: written.version, number: written.number };
+      });
+    },
   };
+}
+
+type Phrasing = { text: string; addedBy: string; addedAt: Date };
+type Link = { policyId: ObjectId; sectionId: string };
+type Snapshot = {
+  question: string;
+  answer: string;
+  audiences: string[];
+  phrasings: Phrasing[];
+  linkedSections: Link[];
+};
+type ParsedFaq = Omit<Snapshot, "phrasings"> & { phrasings: string[] };
+
+const contentKeys = ["question", "answer", "audiences", "phrasings", "linkedSections"] as const;
+const objectIdText = /^[0-9a-f]{24}$/;
+
+/** Text compared without case or repeated spaces, to find two phrasings that say the same. */
+const sameWords = (value: string) => value.toLowerCase().replace(/\s+/g, " ");
+
+function parseFaqId(value: unknown): ObjectId {
+  if (typeof value !== "string" || !objectIdText.test(value))
+    return fail("not_found", "No such FAQ.");
+  return new ObjectId(value);
+}
+
+function parseRequestId(value: unknown): string {
+  if (typeof value !== "string" || value.length < 1 || value.length > 100) {
+    return fail("invalid_input", "A request id is required.");
+  }
+  return value;
+}
+
+function list(value: unknown, field: string, max: number): unknown[] {
+  if (!Array.isArray(value)) return fail("invalid_input", `${field} must be a list.`);
+  if (value.length > max) return fail("invalid_input", `${field} has more than ${max} entries.`);
+  return value;
+}
+
+/** Checks an FAQ's content: its shape, limits, audiences and phrasings, but not references. */
+export function parseFaqInput(input: FaqInput): ParsedFaq {
+  const question = text(input?.question, "question", faqLimits.question);
+  const answer = text(input?.answer, "answer", faqLimits.answer);
+
+  const audiences = [
+    ...new Set(
+      list(input?.audiences, "audiences", faqLimits.audiences).map((audience) => {
+        const known = (audienceKinds as readonly unknown[]).includes(audience);
+        if (!known && !(typeof audience === "string" && objectIdText.test(audience))) {
+          return fail("invalid_input", "An audience is not all, managers, hr or a department.");
+        }
+        return audience as string;
+      }),
+    ),
+  ];
+  if (audiences.length === 0) fail("invalid_input", "An FAQ needs at least one audience.");
+
+  const seen = new Set([sameWords(question)]);
+  const phrasings = list(input?.phrasings, "phrasings", faqLimits.phrasings).map((value) => {
+    const phrasing = text(value, "A phrasing", faqLimits.phrasing);
+    const key = sameWords(phrasing);
+    if (seen.has(key)) {
+      return fail("invalid_input", "A phrasing repeats the question or another phrasing.");
+    }
+    seen.add(key);
+    return phrasing;
+  });
+
+  const linked = new Set<string>();
+  const linkedSections = list(
+    input?.linkedSections,
+    "linkedSections",
+    faqLimits.linkedSections,
+  ).map((value) => {
+    const { policyId, sectionId } = (value ?? {}) as Record<string, unknown>;
+    if (
+      typeof policyId !== "string" ||
+      !objectIdText.test(policyId) ||
+      typeof sectionId !== "string" ||
+      !sectionIdPattern.test(sectionId)
+    ) {
+      return fail("invalid_input", "A linked section is not a policy section.");
+    }
+    const key = `${policyId}:${sectionId}`;
+    if (linked.has(key)) return fail("invalid_input", "A section is linked twice.");
+    linked.add(key);
+    return { policyId: new ObjectId(policyId), sectionId };
+  });
+
+  return { question, answer, audiences, phrasings, linkedSections };
+}
+
+/**
+ * The snapshot for `parsed`: each phrasing that the current FAQ already has (in the same words)
+ * keeps who added it and when; any other is added now by the actor.
+ */
+function withPhrasings(parsed: ParsedFaq, current: Phrasing[], actor: Actor, now: Date): Snapshot {
+  const existing = new Map(current.map((phrasing) => [sameWords(phrasing.text), phrasing]));
+  return {
+    ...parsed,
+    phrasings: parsed.phrasings.map((phrasing) => {
+      const kept = existing.get(sameWords(phrasing));
+      return kept
+        ? { text: phrasing, addedBy: kept.addedBy, addedAt: kept.addedAt }
+        : { text: phrasing, addedBy: actor.authUserId, addedAt: now };
+    }),
+  };
+}
+
+/**
+ * Refuses an audience naming a department that does not exist, and a linked section that is not
+ * in its policy's current published version. Read in the change's transaction.
+ */
+async function checkReferences(
+  tx: ContentTx,
+  { audiences, linkedSections }: Pick<Snapshot, "audiences" | "linkedSections">,
+): Promise<void> {
+  const departmentIds = audiences
+    .filter((audience) => objectIdText.test(audience))
+    .map((id) => new ObjectId(id));
+  if (departmentIds.length > 0) {
+    const found = await tx.departments.countDocuments({ _id: { $in: departmentIds } });
+    if (found !== departmentIds.length) {
+      fail("invalid_input", "An audience names a department that does not exist.");
+    }
+  }
+
+  const byPolicy = new Map<string, Set<string>>();
+  for (const link of linkedSections) {
+    const key = String(link.policyId);
+    byPolicy.set(key, (byPolicy.get(key) ?? new Set()).add(link.sectionId));
+  }
+  for (const [policyId, sectionIds] of byPolicy) {
+    const policy = await tx.policies.findOne(
+      { _id: new ObjectId(policyId) },
+      { projection: { published: 1 } },
+    );
+    const published = policy?.published
+      ? await tx.policyVersions.findOne(
+          { _id: policy.published.versionId, policyId: policy._id },
+          { projection: { "sections.sectionId": 1 } },
+        )
+      : null;
+    const present = new Set(
+      ((published?.sections ?? []) as { sectionId: string }[]).map((section) => section.sectionId),
+    );
+    for (const sectionId of sectionIds) {
+      if (!present.has(sectionId)) {
+        fail("invalid_input", "A linked section is not in its policy's published version.");
+      }
+    }
+  }
 }
 
 let shared: ContentService | undefined;

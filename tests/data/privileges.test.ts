@@ -60,6 +60,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("permissions", ["find"]),
       on("policies", ["find"]),
       on("policyVersions", ["find"]),
+      on("faqs", ["find"]),
+      on("faqVersions", ["find"]),
     ],
     hrPeopleAdmin: [
       on("auditEvents", ["insert"]),
@@ -100,6 +102,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("departments", ["find"]),
       on("enrolmentGrants", ["find"]),
       on("exampleItems", ["find"]),
+      on("faqVersions", ["find"]),
+      on("faqs", ["find"]),
       on("factorTrust", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find"]),
@@ -115,6 +119,10 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
     hrContentAdmin: [
       on("auditEvents", ["insert"]),
       on("contentEvents", ["insert"]),
+      on("departments", ["find"]),
+      on("faqs", ["find", "insert", "update"]),
+      // Insert and read only: FAQ history is never rewritten.
+      on("faqVersions", ["find", "insert"]),
       on("memberships", ["find"]),
       on("people", ["find"]),
       on("policies", ["find", "insert", "update"]),
