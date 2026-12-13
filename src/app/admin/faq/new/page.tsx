@@ -11,7 +11,8 @@ import { departmentOptions, sectionOptions } from "../shared";
 export const metadata: Metadata = { title: "New FAQ" };
 export const dynamic = "force-dynamic";
 
-const empty = { question: "", answer: "", audiences: ["all"], phrasings: [], linkedSections: [] };
+// No audience is ticked: who an FAQ is for is always chosen, never assumed to be everyone.
+const empty = { question: "", answer: "", audiences: [], phrasings: [], linkedSections: [] };
 
 export default async function NewFaqPage() {
   const { capabilities } = await requireHrAccess();
