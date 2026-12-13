@@ -394,6 +394,40 @@ describe("reconcile", () => {
     expect(await chunksOf(faqId)).toHaveLength(3);
   });
 
+  it("keeps the chunks of a source created after it listed the sources", async () => {
+    const orphan = String(org.newId());
+    await root.collection(collections.knowledgeChunks).insertOne({
+      kind: "faq_answer",
+      sourceId: oid(orphan),
+      key: "answer",
+      audiences: ["all"],
+      sourceVersion: 1,
+      text: "Orphan",
+      needsReview: false,
+      updatedAt: new Date(),
+    });
+    await root
+      .collection(collections.indexerState)
+      .insertOne({ _id: `faq:${orphan}` as never, sourceVersion: 1, updatedAt: new Date() });
+    let created = "";
+
+    const result = await indexer.reconcile({
+      // As the running indexer would: a new FAQ, built before the sweep starts.
+      beforeSweep: async () => {
+        ({ faqId: created } = await service.createFaq(writer, faq(), { requestId: requestId() }));
+        await indexer.rebuild("faq", oid(created));
+      },
+    });
+
+    expect(result.removed).toBe(1);
+    expect(await chunksOf(created)).toHaveLength(3);
+    expect(await stateOf("faq", created)).not.toBeNull();
+    await expect(indexer.rebuild("faq", oid(created))).resolves.toBe("unchanged");
+    // The source that is really gone loses its built version too, so nothing says it is current.
+    expect(await chunksOf(orphan)).toEqual([]);
+    expect(await stateOf("faq", orphan)).toBeNull();
+  });
+
   it("with force rebuilds sources already built, restoring chunks removed by hand", async () => {
     const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
     await indexer.rebuild("faq", oid(faqId));
@@ -452,6 +486,61 @@ describe("following the outbox", () => {
     await second.stop();
   });
 });
+
+describe("following the outbox past a source it cannot build", () => {
+  it("reports it, forgets its built version, and goes on to the next change", async () => {
+    const failures: string[] = [];
+    const follower = await startFollowing((source) => failures.push(String(source.sourceId)));
+    // An FAQ no chunk can hold: written as root, past the validators, with its outbox record.
+    const broken = String(org.newId());
+    await root
+      .collection(collections.indexerState)
+      .insertOne({ _id: `faq:${broken}` as never, sourceVersion: 1, updatedAt: new Date() });
+    await root.collection(collections.faqs).insertOne(
+      {
+        _id: oid(broken),
+        question: "Broken?",
+        answer: "Yes.",
+        audiences: [],
+        phrasings: [],
+        status: "active",
+        version: 2,
+      },
+      { bypassDocumentValidation: true },
+    );
+    await root
+      .collection(collections.contentEvents)
+      .insertOne(
+        { kind: "faq.edited", sourceId: oid(broken), at: new Date() },
+        { bypassDocumentValidation: true },
+      );
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+
+    await vi.waitFor(async () => expect(await chunksOf(faqId)).toHaveLength(3), {
+      timeout: 15_000,
+      interval: 100,
+    });
+    await follower.stop();
+
+    expect(failures).toEqual([broken]);
+    expect(await chunksOf(broken)).toEqual([]);
+    expect(await stateOf("faq", broken)).toBeNull();
+  });
+});
+
+/** Starts following, and returns once it has caught up with the outbox. */
+async function startFollowing(onFailure: Parameters<Indexer["follow"]>[0]["onFailure"]) {
+  const controller = new AbortController();
+  let idle = 0;
+  const running = indexer.follow({ signal: controller.signal, onIdle: () => idle++, onFailure });
+  await vi.waitFor(() => expect(idle).toBeGreaterThan(0), { timeout: 15_000, interval: 100 });
+  return {
+    async stop() {
+      controller.abort();
+      await running;
+    },
+  };
+}
 
 describe("the indexer's settings", () => {
   const directory = () => mkdtempSync(join(tmpdir(), "hr-indexer-env-"));

@@ -61,15 +61,38 @@ export type Indexer = {
   rebuild(kind: SourceKind, sourceId: ObjectId): Promise<RebuildResult>;
   /**
    * Rebuilds every policy and FAQ and removes the chunks of sources that no longer exist. With
-   * `force`, sources already built at their current version are rebuilt too.
+   * `force`, sources already built at their current version are rebuilt too. `beforeSweep` runs
+   * after the rebuilds and before the removal, so a test can make a change in between.
    */
-  reconcile(options?: { force?: boolean }): Promise<{ sources: number; removed: number }>;
+  reconcile(options?: {
+    force?: boolean;
+    beforeSweep?: () => Promise<void>;
+  }): Promise<{ sources: number; removed: number }>;
   /**
    * Follows the content outbox until `signal` aborts, rebuilding each event's source and storing
-   * the place after it. `onIdle` is called whenever it has caught up.
+   * the place after it. `onIdle` is called whenever it has caught up. A source that cannot be
+   * rebuilt does not stop it: its built version is forgotten, so the next reconcile retries it,
+   * `onFailure` hears of it, and following goes on. Losing the connection still stops it.
    */
-  follow(options: { signal: AbortSignal; onIdle?: () => void }): Promise<void>;
+  follow(options: {
+    signal: AbortSignal;
+    onIdle?: () => void;
+    onFailure?: (source: { kind: SourceKind; sourceId: ObjectId }, error: unknown) => void;
+  }): Promise<void>;
 };
+
+type FollowOptions = Parameters<Indexer["follow"]>[0];
+
+/** Errors that mean the server could not be reached, after which no rebuild can succeed. */
+const connectionErrors = new Set([
+  "MongoNetworkError",
+  "MongoNetworkTimeoutError",
+  "MongoServerSelectionError",
+  "MongoNotConnectedError",
+  "MongoTopologyClosedError",
+]);
+const connectionLost = (error: unknown) =>
+  error instanceof Error && connectionErrors.has(error.name);
 
 /** How long one wait for new outbox records lasts, so an abort is noticed promptly. */
 const followWaitMs = 500;
@@ -293,7 +316,30 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
     }
   }
 
-  async function reconcile({ force = false }: { force?: boolean } = {}) {
+  /**
+   * Removes the chunks and built versions of `sourceId` if, read in one transaction, neither a
+   * policy nor an FAQ has that id. A source created since the ids were listed is then seen and
+   * kept; its chunks, if any, were built after it existed, so a snapshot that misses the source
+   * misses them too and removes nothing of it.
+   */
+  async function sweep(sourceId: ObjectId): Promise<number> {
+    return inTransaction(async (session) => {
+      const exists = async (collection: string) =>
+        (await db.collection(collection).findOne({ _id: sourceId }, { session })) !== null;
+      if ((await exists(collections.policies)) || (await exists(collections.faqs))) return 0;
+      const { deletedCount } = await chunks.deleteMany({ sourceId }, { session });
+      await state.deleteMany(
+        { _id: { $in: [stateId("policy", sourceId), stateId("faq", sourceId)] as never[] } },
+        { session },
+      );
+      return deletedCount;
+    });
+  }
+
+  async function reconcile({
+    force = false,
+    beforeSweep,
+  }: { force?: boolean; beforeSweep?: () => Promise<void> } = {}) {
     const sources: [SourceKind, ObjectId[]][] = [
       ["policy", await idsOf(collections.policies)],
       ["faq", await idsOf(collections.faqs)],
@@ -306,14 +352,13 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
         count++;
       }
     }
+    await beforeSweep?.();
     // Policies and FAQs are never deleted, but a chunk whose source is gone must not be found.
+    // The list above may be stale by now, so each candidate is checked again as it is removed.
     const known = new Set(sources.flatMap(([, ids]) => ids.map(String)));
     const stored = (await chunks.distinct("sourceId")) as ObjectId[];
-    const orphans = stored.filter((id) => !known.has(String(id)));
-    const removed =
-      orphans.length > 0
-        ? (await chunks.deleteMany({ sourceId: { $in: orphans } })).deletedCount
-        : 0;
+    let removed = 0;
+    for (const id of stored.filter((id) => !known.has(String(id)))) removed += await sweep(id);
     return { sources: count, removed };
   }
 
@@ -342,14 +387,28 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
       .watch([{ $match: { operationType: "insert" } }], { ...from, maxAwaitTimeMS: followWaitMs });
   }
 
-  async function drain(stream: ChangeStream, signal: AbortSignal, onIdle?: () => void) {
+  /** Rebuilds an event's source; a failure other than a lost connection is reported, not thrown. */
+  async function rebuildOrReport(
+    source: { kind: SourceKind; sourceId: ObjectId },
+    onFailure: FollowOptions["onFailure"],
+  ): Promise<void> {
+    try {
+      await rebuild(source.kind, source.sourceId);
+    } catch (error) {
+      if (connectionLost(error)) throw error;
+      await state.deleteOne({ _id: stateId(source.kind, source.sourceId) as never });
+      onFailure?.(source, error);
+    }
+  }
+
+  async function drain(stream: ChangeStream, signal: AbortSignal, options: FollowOptions) {
     let last = stream.resumeToken ? JSON.stringify(stream.resumeToken) : null;
     let storedAt = Date.now();
     while (!signal.aborted) {
       const change = await stream.tryNext();
       if (change) {
         const source = sourceOf((change as { fullDocument?: Document }).fullDocument ?? {});
-        if (source) await rebuild(source.kind, source.sourceId);
+        if (source) await rebuildOrReport(source, options.onFailure);
       }
       // The place is stored after the rebuild, so a crash between the two repeats one rebuild.
       // While idle the place still moves with the cluster's clock; storing that now and then
@@ -361,11 +420,12 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
         last = JSON.stringify(token);
         storedAt = Date.now();
       }
-      if (!change) onIdle?.();
+      if (!change) options.onIdle?.();
     }
   }
 
-  async function follow({ signal, onIdle }: { signal: AbortSignal; onIdle?: () => void }) {
+  async function follow(options: FollowOptions) {
+    const { signal } = options;
     while (!signal.aborted) {
       const place = await storedPlace();
       let stream: ChangeStream;
@@ -377,7 +437,7 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
         stream = watch({ startAtOperationTime: since });
       }
       try {
-        await drain(stream, signal, onIdle);
+        await drain(stream, signal, options);
       } catch (error) {
         if (!isServerError(error, historyLost)) throw error;
         // The stored place is too old for the server: start again from a full rebuild.
@@ -459,7 +519,14 @@ async function main(args: string[]): Promise<void> {
       process.once(signal, () => controller.abort());
     }
     console.log("Indexer running; press Ctrl-C to stop.");
-    await indexer.follow({ signal: controller.signal });
+    await indexer.follow({
+      signal: controller.signal,
+      onFailure: ({ kind, sourceId }, error) =>
+        console.error(
+          `Could not rebuild ${kind} ${String(sourceId)}: ` +
+            `${error instanceof Error ? error.message : "unknown error"}; reconcile will retry it.`,
+        ),
+    });
     console.log("Indexer stopped.");
   } finally {
     await client.close();
