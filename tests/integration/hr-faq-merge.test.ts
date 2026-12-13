@@ -96,9 +96,6 @@ const formsOn = (html: string) =>
   [...html.matchAll(/data-action="([A-Za-z]+)"/g)].map((match) => match[1]);
 let member: TestUser;
 let memberBrowser: Browser;
-/** Signed in when the file starts and used for nothing else, so its code ages untouched. */
-let agedBrowser: Browser;
-let startedAt: number;
 /** When the member last entered a code: signing in counts. */
 let codedAt: number;
 
@@ -169,11 +166,9 @@ const editFields = (html: string, id: string, change: Record<string, string>) =>
 });
 
 beforeAll(async () => {
-  startedAt = Date.now();
   member = await seedHrAccount("faq-merge", false);
   memberBrowser = await signedInBrowser(member);
   codedAt = Date.now();
-  agedBrowser = await signedInBrowser(member);
 }, 180_000);
 
 afterAll(async () => {
@@ -365,40 +360,8 @@ describe("callers who may not merge or split", () => {
   });
 });
 
-describe("a code older than a merge or split allows", () => {
-  it(
-    "is asked for again, returning to the merge page, and the same merge then goes through",
-    { timeout: (freshSeconds + 240) * 1000 },
-    async () => {
-      await freshCode("/admin/faq/new");
-      const [from, into] = [await newFaq({ phrasings: ["Aged apart"] }), await newFaq()];
-      const waitMs = startedAt + (freshSeconds + 5) * 1000 - Date.now();
-      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
-
-      const fields = await mergeFields(from.id, into.id, agedBrowser);
-      const refused = await post(agedBrowser, "mergeFaqAction", mergePage(from.id), fields);
-      expect(refused.status).toBe(200);
-      expect(refused.kind, JSON.stringify(refused.result)).toBe("reauthenticate");
-      expect(refused.result!.to).toBe(freshChallengePath(mergePage(from.id)));
-      const split = await post(agedBrowser, "splitFaqAction", splitPage(from.id), {
-        id: from.id,
-        version: fields.version,
-        ...content({ phrasings: ["Aged apart"] }),
-        reason: "Apart",
-      });
-      expect(split.kind, JSON.stringify(split.result)).toBe("reauthenticate");
-      expect(split.result!.to).toBe(freshChallengePath(splitPage(from.id)));
-      expect(formsOn(await pageOf(from.page, agedBrowser))).toEqual(["editFaq"]);
-
-      await passFreshChallenge(agedBrowser, enrolledFactorOf(member), {
-        challenge: freshChallengePath(mergePage(from.id)),
-        returnTo: mergePage(from.id),
-      });
-      const merged = await post(agedBrowser, "mergeFaqAction", mergePage(from.id), fields);
-      expect(merged.kind, JSON.stringify(merged.result)).toBe("ok");
-      expect(formsOn(await pageOf(from.page, agedBrowser))).toEqual([]);
-    },
-  );
-});
+// The five-minute window for merge and split is checked by the action and change-module unit
+// tests; the HR FAQ suite already waits out a code over HTTP once, and the integration run has
+// no time for a second wait.
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
