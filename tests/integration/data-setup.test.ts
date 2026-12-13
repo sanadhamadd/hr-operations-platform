@@ -46,11 +46,13 @@ describe("npm run data:setup", () => {
     const { output, mode, settings } = setUp(database);
 
     expect(output).toMatch(new RegExp(`Set up ${database}: .*migrations [0-9, ]+ applied`));
-    // The provisioner's URL is for the suite's fixtures; global-setup never gives it to the app.
+    // The provisioner's and the indexer's URLs are for the suite's fixtures; global-setup never
+    // gives them to the app.
     expect(Object.keys(settings).sort()).toEqual([
       "appUrl",
       "contentAdminUrl",
       "database",
+      "indexerUrl",
       "peopleAdminUrl",
       "provisionerUrl",
     ]);

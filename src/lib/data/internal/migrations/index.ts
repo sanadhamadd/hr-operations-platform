@@ -11,6 +11,7 @@ import { policiesMigration } from "./0010-policies";
 import { faqsMigration } from "./0011-faqs";
 import { faqReviewMigration } from "./0012-faq-review";
 import { policyLinkGuardMigration } from "./0013-policy-link-guard";
+import { knowledgeChunksMigration } from "./0014-knowledge-chunks";
 import type { Migration } from "./types";
 
 export {
@@ -38,6 +39,7 @@ export const migrations: readonly Migration[] = [
   faqsMigration,
   faqReviewMigration,
   policyLinkGuardMigration,
+  knowledgeChunksMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

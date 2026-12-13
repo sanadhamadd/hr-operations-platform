@@ -5,6 +5,7 @@ import { applicationCollections, collections } from "../collections";
 /** The privilege actions this project grants. Anything not listed here is never granted. */
 export type PrivilegeAction =
   | "find"
+  | "changeStream"
   | "insert"
   | "update"
   | "remove"
@@ -157,12 +158,30 @@ export const adminRole: RoleSpec = {
   ],
 };
 
+/**
+ * The indexer: it follows the content outbox and rebuilds the searchable chunks. It reads
+ * published content and FAQs, watches the outbox, and writes only the chunks and its own place in
+ * the outbox. It cannot change any content, history, audit event or outbox record.
+ */
+export const indexerRole: RoleSpec = {
+  name: "hrIndexer",
+  grants: [
+    { collection: collections.policies, actions: ["find"] },
+    { collection: collections.policyVersions, actions: ["find"] },
+    { collection: collections.faqs, actions: ["find"] },
+    { collection: collections.contentEvents, actions: ["find", "changeStream"] },
+    { collection: collections.knowledgeChunks, actions: ["find", "insert", "update", "remove"] },
+    { collection: collections.indexerState, actions: ["find", "insert", "update", "remove"] },
+  ],
+};
+
 export const roleSpecs: readonly RoleSpec[] = [
   appRole,
   peopleAdminRole,
   provisionerRole,
   adminRole,
   contentAdminRole,
+  indexerRole,
 ];
 
 /** The privileges a role spec grants in `database`, in MongoDB's own format, sorted. */

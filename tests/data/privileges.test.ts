@@ -5,6 +5,8 @@ import type { Db } from "@/lib/data/internal/connection";
 import {
   adminRole,
   appRole,
+  contentAdminRole,
+  indexerRole,
   peopleAdminRole,
   provisionerRole,
   privilegesFor,
@@ -105,6 +107,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("faqVersions", ["find"]),
       on("faqs", ["find"]),
       on("factorTrust", ["find"]),
+      on("indexerState", ["find"]),
+      on("knowledgeChunks", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find"]),
       on("orgGuards", ["find", "insert"]),
@@ -128,6 +132,15 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("policies", ["find", "insert", "update"]),
       // Insert and read only: a published version can never be changed or removed.
       on("policyVersions", ["find", "insert"]),
+    ],
+    // Reads content and follows the outbox; writes only the chunks and its own state.
+    hrIndexer: [
+      on("contentEvents", ["changeStream", "find"]),
+      on("faqs", ["find"]),
+      on("indexerState", ["find", "insert", "remove", "update"]),
+      on("knowledgeChunks", ["find", "insert", "remove", "update"]),
+      on("policies", ["find"]),
+      on("policyVersions", ["find"]),
     ],
   };
 }
@@ -169,7 +182,14 @@ describe("custom roles", () => {
 
   it("gives each user exactly one role", async () => {
     const info = await root.command({
-      usersInfo: [userNames.app, userNames.peopleAdmin, userNames.provisioner, userNames.admin],
+      usersInfo: [
+        userNames.app,
+        userNames.peopleAdmin,
+        userNames.provisioner,
+        userNames.admin,
+        userNames.contentAdmin,
+        userNames.indexer,
+      ],
     });
     const roles = Object.fromEntries(
       (info.users as { user: string; roles: unknown[] }[]).map((user) => [user.user, user.roles]),
@@ -180,7 +200,75 @@ describe("custom roles", () => {
       [userNames.peopleAdmin]: [{ role: peopleAdminRole.name, db: db.name }],
       [userNames.provisioner]: [{ role: provisionerRole.name, db: db.name }],
       [userNames.admin]: [{ role: adminRole.name, db: db.name }],
+      [userNames.contentAdmin]: [{ role: contentAdminRole.name, db: db.name }],
+      [userNames.indexer]: [{ role: indexerRole.name, db: db.name }],
     });
+  });
+
+  it("lets only the indexer write the searchable chunks", async () => {
+    const writers = [];
+    for (const spec of roleSpecs) {
+      for (const grant of spec.grants) {
+        const onChunks = (
+          [null, collections.knowledgeChunks, collections.indexerState] as (string | null)[]
+        ).includes(grant.collection);
+        const writes = grant.actions.filter((a) => ["insert", "update", "remove"].includes(a));
+        if (onChunks && writes.length > 0) writers.push([spec.name, grant.collection]);
+      }
+    }
+    expect(writers).toEqual([
+      ["hrIndexer", collections.knowledgeChunks],
+      ["hrIndexer", collections.indexerState],
+    ]);
+  });
+});
+
+describe("the indexer user", () => {
+  let indexer: Db;
+  beforeAll(async () => {
+    indexer = await db.as("indexer");
+  });
+
+  it.each([
+    collections.policies,
+    collections.policyVersions,
+    collections.faqs,
+    collections.faqVersions,
+    collections.contentEvents,
+    collections.auditEvents,
+  ])("cannot write %s", async (name) => {
+    await expect(indexer.collection(name).insertOne({})).rejects.toMatchObject(unauthorized);
+    await expect(indexer.collection(name).updateOne({}, { $set: { x: 1 } })).rejects.toMatchObject(
+      unauthorized,
+    );
+    await expect(indexer.collection(name).deleteOne({})).rejects.toMatchObject(unauthorized);
+  });
+
+  it.each([
+    collections.faqVersions,
+    collections.people,
+    collections.memberships,
+    collections.auditEvents,
+  ])("cannot read %s", async (name) => {
+    await expect(indexer.collection(name).findOne({})).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot change schema or indexes", async () => {
+    await expect(
+      indexer.collection(collections.knowledgeChunks).createIndex({ text: 1 }),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(
+      indexer.command({ collMod: collections.knowledgeChunks, validator: {} }),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(indexer.collection(collections.knowledgeChunks).drop()).rejects.toMatchObject(
+      unauthorized,
+    );
+  });
+
+  it("cannot watch any collection but the outbox", async () => {
+    const stream = indexer.collection(collections.faqs).watch();
+    await expect(stream.tryNext()).rejects.toMatchObject(unauthorized);
+    await stream.close();
   });
 });
 
