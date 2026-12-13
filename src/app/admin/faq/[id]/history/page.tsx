@@ -8,6 +8,7 @@ import { VersionEntry } from "@/components/faq/faq-views";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getFaqForEdit, listFaqVersions } from "@/lib/data/access/faqs";
+import { listDepartments } from "@/lib/data/access/org";
 
 import { departmentOptions, firstValue } from "../../shared";
 
@@ -23,10 +24,11 @@ export default async function FaqHistoryPage({
   const restored = firstValue((await searchParams).restored) === "1";
   const faq = await getFaqForEdit(capabilities, id);
   if (!faq) notFound();
-  const [versions, departments] = await Promise.all([
+  const [versions, departmentRows] = await Promise.all([
     listFaqVersions(capabilities, id),
-    departmentOptions(capabilities),
+    listDepartments(capabilities),
   ]);
+  const departments = departmentOptions(departmentRows);
   const restorable = faq.status !== "merged";
 
   return (

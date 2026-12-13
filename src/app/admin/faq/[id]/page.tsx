@@ -8,6 +8,8 @@ import { statusWords } from "@/components/faq/labels";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getFaqForEdit } from "@/lib/data/access/faqs";
+import { listDepartments } from "@/lib/data/access/org";
+import { getPublishedPolicy, listPublishedPolicies } from "@/lib/data/access/policies";
 
 import { departmentOptions, firstValue, linkedViews, sectionOptions } from "../shared";
 
@@ -20,10 +22,15 @@ export default async function FaqPage({ params, searchParams }: PageProps<"/admi
   const saved = firstValue((await searchParams).saved) === "1";
   const faq = await getFaqForEdit(capabilities, id);
   if (!faq) notFound();
-  const [departments, sections] = await Promise.all([
-    departmentOptions(capabilities),
-    sectionOptions(capabilities),
+  const [departmentRows, policies] = await Promise.all([
+    listDepartments(capabilities),
+    listPublishedPolicies(capabilities),
   ]);
+  const published = await Promise.all(
+    policies.map((policy) => getPublishedPolicy(capabilities, policy.slug)),
+  );
+  const departments = departmentOptions(departmentRows);
+  const sections = sectionOptions(policies, published);
 
   return (
     <>

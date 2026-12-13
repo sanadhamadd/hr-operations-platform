@@ -1,32 +1,26 @@
-import "server-only";
-
 import type { LinkedSectionView, Option, SectionOption } from "@/components/faq/labels";
-import type { AuthorizedViewer } from "@/lib/auth/session";
-import { listDepartments } from "@/lib/data/access/org";
-import { getPublishedPolicy, listPublishedPolicies } from "@/lib/data/access/policies";
 
-type Capabilities = AuthorizedViewer["capabilities"];
+/*
+ * Shaping for the FAQ pages. Nothing here reads data: each page reads what it shows after its own
+ * HR check, and passes the results in.
+ */
 
 /** The departments an FAQ may be for, by name. */
-export async function departmentOptions(caps: Capabilities): Promise<Option[]> {
-  const departments = await listDepartments(caps);
+export function departmentOptions(departments: readonly { id: string; name: string }[]): Option[] {
   return departments.map((department) => ({ value: department.id, label: department.name }));
 }
 
 /**
  * Every section of every published policy, from each policy's current published version, as
- * "Policy: heading". A section only a draft has is not offered: the service refuses it.
+ * "Policy: heading". `published` holds each listed policy's published text, in the same order;
+ * a section only a draft has is never offered, since the service refuses it.
  */
-export async function sectionOptions(caps: Capabilities): Promise<SectionOption[]> {
-  const policies = await listPublishedPolicies(caps);
-  const published = await Promise.all(
-    policies.map(async (summary) => ({
-      summary,
-      policy: await getPublishedPolicy(caps, summary.slug),
-    })),
-  );
-  return published.flatMap(({ summary, policy }) =>
-    (policy?.sections ?? []).map((section) => ({
+export function sectionOptions(
+  policies: readonly { id: string; title: string }[],
+  published: readonly ({ sections: readonly { sectionId: string; heading: string }[] } | null)[],
+): SectionOption[] {
+  return policies.flatMap((summary, index) =>
+    (published[index]?.sections ?? []).map((section) => ({
       policyId: summary.id,
       sectionId: section.sectionId,
       label: `${summary.title}: ${section.heading}`,

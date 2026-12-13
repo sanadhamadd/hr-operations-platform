@@ -7,6 +7,7 @@ import { namedAudiences, statusWords } from "@/components/faq/labels";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listFaqsForHr } from "@/lib/data/access/faqs";
+import { listDepartments } from "@/lib/data/access/org";
 
 import { departmentOptions, firstValue } from "./shared";
 
@@ -16,7 +17,7 @@ export const dynamic = "force-dynamic";
 export default async function FaqListPage({ searchParams }: PageProps<"/admin/faq">) {
   const { capabilities } = await requireHrAccess();
   const query = await searchParams;
-  const departments = await departmentOptions(capabilities);
+  const departments = departmentOptions(await listDepartments(capabilities));
   // A filter that is not a status or an audience is dropped, so the list shows every FAQ.
   const status = firstValue(query.status);
   const audience = firstValue(query.audience);
