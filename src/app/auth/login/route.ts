@@ -26,7 +26,7 @@ const sessionCookie = /^sb-.+-auth-token(?:\.\d+)?$/;
 /**
  * Ends the session a refused sign-in just created. The sign-out is local, so the account's other
  * sessions are untouched, and the cookies are cleared on the response directly as well: a sign-out
- * that fails on the Auth server leaves them in place (Hunter T6b2c 1).
+ * that fails on the Auth server leaves them in place.
  */
 async function endRefusedSession(supabase: Awaited<ReturnType<typeof createClient>>) {
   try {

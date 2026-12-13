@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 /*
  * Memberships live in MongoDB only, and PostgreSQL's copy is dropped: its schema, table, functions
  * and owner roles. Nothing may name them again, in any spelling: an RPC call with either quote, a
- * variable function name, a REST path, the private schema or a role (Hunter T6b2c 4, T7a L1).
+ * variable function name, a REST path, the private schema or a role.
  * Application, script, test and CI files are scanned. A file that only mentions a name (a scan, an
  * absence test) builds it from parts, so it does not match.
  *

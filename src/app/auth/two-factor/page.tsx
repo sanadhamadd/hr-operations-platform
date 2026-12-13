@@ -19,7 +19,7 @@ const firstValue = (value: string | string[] | undefined) =>
 
 /**
  * The second-factor challenge. The code field is always empty: nothing a member typed is ever
- * sent back (B's T10a2 note 5). The POST goes to ./verify, which checks the same gate again.
+ * sent back. The POST goes to ./verify, which checks the same gate again.
  */
 type TwoFactorPageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;

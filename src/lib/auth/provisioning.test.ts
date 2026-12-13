@@ -82,8 +82,7 @@ function fakeStores(
     }
   };
   // Only auth.admin and the one database function the command line still calls: any other RPC,
-  // and any table access (schema, from), is refused, so a PostgreSQL write cannot pass unnoticed
-  // (Engineer A's T7a note 4).
+  // and any table access (schema, from), is refused, so a PostgreSQL write cannot pass unnoticed.
   const admin = {
     rpc: async (name: string) => {
       if (name !== "end_user_sessions") throw new Error(`Unexpected database call: ${name}.`);
@@ -167,7 +166,7 @@ function fakeStores(
   return { stores: { admin, provisioner } satisfies Stores, log, failing, state };
 }
 
-describe("the store order of each command (Engineer A's T7a note 2)", () => {
+describe("the store order of each command", () => {
   const created =
     'mongo {"personId":"64b7f0c2a1b2c3d4e5f60718","role":"employee","status":"active"}';
 
@@ -445,7 +444,7 @@ describe("create with role hr", () => {
   });
 });
 
-describe("an account with no MongoDB membership (Engineer A's T7a note 3)", () => {
+describe("an account with no MongoDB membership", () => {
   it("is still banned and its sessions ended on disable, and the command fails", async () => {
     const { stores, log } = fakeStores(null);
     await expect(runCommand(stores, ["disable", "target@example.com"])).rejects.toThrow(
@@ -490,7 +489,7 @@ describe("the command line's arguments", () => {
     expect(() => parseArguments(["grant", "--operator"])).toThrow("--operator needs a value.");
   });
 
-  it("prints the accounts move-permissions dropped (Hunter T6a3 L2)", async () => {
+  it("prints the accounts move-permissions dropped", async () => {
     const { stores } = fakeStores();
     await expect(runCommand(stores, ["move-permissions"])).resolves.toMatch(
       new RegExp(`dropped 1 \\(accounts ${operatorId}\\).*data:setup`),
@@ -498,7 +497,7 @@ describe("the command line's arguments", () => {
   });
 });
 
-describe("what a command loads (Hunter T6a4 L4)", () => {
+describe("what a command loads", () => {
   it("reads exactly four settings, and none of the other passwords in the files", () => {
     const directory = mkdtempSync(join(tmpdir(), "hr-provision-env-"));
     writeFileSync(
@@ -530,7 +529,7 @@ describe("what a command loads (Hunter T6a4 L4)", () => {
     );
   });
 
-  it("strips matching quotes and refuses a key given twice (Hunter T6a5 L2)", () => {
+  it("strips matching quotes and refuses a key given twice", () => {
     const directory = mkdtempSync(join(tmpdir(), "hr-provision-env-"));
     writeFileSync(
       join(directory, ".env.local"),
@@ -550,7 +549,7 @@ describe("what a command loads (Hunter T6a4 L4)", () => {
     });
   });
 
-  it("refuses unknown options, so a typo is never dropped (Hunter T6a5 L3)", async () => {
+  it("refuses unknown options, so a typo is never dropped", async () => {
     const { stores, log } = fakeStores();
     await expect(
       runCommand(stores, ["disable", "target@example.com", "--reasign-to", "LW-0003"]),

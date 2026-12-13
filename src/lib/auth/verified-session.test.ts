@@ -117,20 +117,17 @@ describe("a verified session", () => {
   it.each([
     ["a rate limit", 429],
     ["a server error", 500],
-  ])(
-    "throws on %s, rather than reading as signed out (A's T6b2b note 1)",
-    async (_case, status) => {
-      const failing = {
-        auth: {
-          getUser: async () => ({
-            data: { user: null },
-            error: new AuthApiError("trouble", status, "unexpected_failure"),
-          }),
-        },
-      };
-      await expect(verifySession(failing as never)).rejects.toThrow(/could not verify/);
-    },
-  );
+  ])("throws on %s, rather than reading as signed out", async (_case, status) => {
+    const failing = {
+      auth: {
+        getUser: async () => ({
+          data: { user: null },
+          error: new AuthApiError("trouble", status, "unexpected_failure"),
+        }),
+      },
+    };
+    await expect(verifySession(failing as never)).rejects.toThrow(/could not verify/);
+  });
 
   it("reads a rejected session as signed out", async () => {
     const rejected = {
@@ -166,7 +163,7 @@ describe("a verified session", () => {
   });
 
   it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, "soon"])(
-    "is refused when the issue time is %s (Hunter T6b2 L1)",
+    "is refused when the issue time is %s",
     async (iat) => {
       await expect(
         verifySession(clientWith(verifiedUser(), claimsFor({ iat: iat as never }))),
@@ -233,7 +230,7 @@ describe("the test builder", () => {
         { id: "p1", type: "phone" },
       ],
     });
-    // The TOTP ids are derived, never given (C's T10a1 note 5).
+    // The TOTP ids are derived, never given.
     expect(withFactors.verifiedFactorIds).toEqual(["t1"]);
     expect(withFactors.aal).toBe("aal2");
     expect(() => assertVerifiedSession(session)).not.toThrow();
@@ -244,7 +241,7 @@ describe("the test builder", () => {
     expect(() => createVerifiedSessionForTests({ authUserId: userId })).toThrow(/test runner/);
   });
 
-  it("refuses without VITEST, even with NODE_ENV test (Hunter T6b2 L3)", () => {
+  it("refuses without VITEST, even with NODE_ENV test", () => {
     vi.stubEnv("VITEST", "");
     expect(() => createVerifiedSessionForTests({ authUserId: userId })).toThrow(/test runner/);
   });
@@ -291,7 +288,7 @@ function unexpected(
 
 const builder = /\bverifySession\b/;
 const registry = new RegExp(["hr-operations-platform", "verified-sessions"].join("\\."));
-// Any mention, so an aliased import or a destructured one is caught too (Hunter T6b2 M2).
+// Any mention, so an aliased import or a destructured one is caught too.
 const resolver = /\bresolveCapabilities\b/;
 const testBuilder = /\bcreateVerifiedSessionForTests\b/;
 

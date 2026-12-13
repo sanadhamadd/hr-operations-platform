@@ -25,7 +25,7 @@ describe("isNoSession", () => {
     ["a network failure", new AuthRetryableFetchError("fetch failed", 0)],
     ["a rate limit (429)", new AuthApiError("slow down", 429, "over_request_rate_limit")],
     ["a server error (503)", new AuthApiError("trouble", 503, "unexpected_failure")],
-    // A gateway's non-JSON 502 or 504 reaches the client as an error without a status (Hunter T6b2b L1).
+    // A gateway's non-JSON 502 or 504 reaches the client as an error without a status.
     ["an Auth error with no status", new AuthUnknownError("Bad gateway", new Error("not JSON"))],
     ["an error from outside the Auth client", new TypeError("fetch is not a function")],
     ["nothing at all", undefined],

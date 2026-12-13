@@ -218,7 +218,7 @@ export async function provisionAccount(
   if (person.authUserId && person.authUserId !== userId) {
     throw new Error("This person is linked to another account.");
   }
-  // Re-running create or invite never re-activates a disabled account (Hunter T6a4 L3).
+  // Re-running create or invite never re-activates a disabled account.
   if (userId && (await provisioner.findMembership(userId))?.status === "disabled") {
     throw new Error("This account is disabled; use enable to re-activate it.");
   }
@@ -308,9 +308,9 @@ export async function changeRole(
 
 /**
  * Narrows MongoDB, then bans the account in Supabase and ends its sessions, so it is refused at
- * once rather than when its access token expires (A's T6b2b note 2). The ban and the session
+ * once rather than when its access token expires. The ban and the session
  * ending are applied even when the membership step failed (no membership, or an unknown outcome),
- * and every failure is reported together (Hunter T6b2c 8); a named refusal changes nothing.
+ * and every failure is reported together; a named refusal changes nothing.
  */
 export async function disableAccount(
   stores: Stores,
@@ -401,14 +401,14 @@ async function setBan(admin: SupabaseClient, userId: string, duration: string): 
 }
 
 /**
- * Resets the authenticator of an HR member who lost it (owner default 1), in this order:
+ * Resets the authenticator of an HR member who lost it, in this order:
  * - a "requested" audit event, written in the same transaction that re-checks both members,
  *   listing the factors found, before anything is removed, so a reset that fails part way is
  *   still on record; that transaction also empties the trust registry entry and sets resetAt,
  *   plus a password expiry with expirePassword, so a reset that stops part way already counts;
  * - the account is banned, so it cannot sign in again while its factors go;
  * - their sessions end, so nobody signed in can enrol a new factor during the reset;
- * - their factors are removed, then listed again and removed until none remain (Hunter T6a4 M2);
+ * - their factors are removed, then listed again and removed until none remain;
  * - the ban is set from the membership's status at that moment: a disabled membership stays
  *   banned as disable leaves it, any other is unbanned. Reading the status now, not a snapshot,
  *   means a rerun after a failure restores the same way, and an enable that lands meanwhile only
@@ -615,7 +615,7 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
   }
 }
 
-/** The only settings a provisioning command uses (Hunter T6a4 L4). */
+/** The only settings a provisioning command uses. */
 const commandKeys = {
   SUPABASE_URL: ".env.local",
   SUPABASE_SECRET_KEY: ".env.local",
@@ -625,8 +625,8 @@ const commandKeys = {
 
 /**
  * One key's value in an env file: matching surrounding quotes are removed, as dotenv does, and a key
- * that appears twice is refused, since the command and the application could read different values
- * (Hunter T6a5 L2). The value is never part of an error.
+ * that appears twice is refused, since the command and the application could read different
+ * values. The value is never part of an error.
  */
 function fileValue(text: string, key: string, file: string): string | undefined {
   const matches = [...text.matchAll(new RegExp(`^\\s*(?:export\\s+)?${key}=(.*)$`, "gm"))];
@@ -679,7 +679,7 @@ async function main(args: string[]): Promise<void> {
   }
 }
 
-// The entry check works on every Node 24 (import.meta.main needs 24.2; Hunter T6a4 L2).
+// The entry check works on every Node 24 (import.meta.main needs 24.2).
 const isEntryPoint =
   process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 

@@ -36,7 +36,7 @@ describe("the proxy on protected paths", () => {
     expect((await proxy(request("/api/session"))).status).toBe(401);
   });
 
-  it("never sends anyone to sign in during an Auth outage (A's T6b2b note 1)", async () => {
+  it("never sends anyone to sign in during an Auth outage", async () => {
     updateSession.mockResolvedValue({ response: NextResponse.next(), userId: null, outage: true });
     const page = await proxy(request("/admin/inbox"));
     expect(target(page)).toBe("/unavailable");
@@ -109,7 +109,7 @@ describe("the proxy's matcher", () => {
   });
 });
 
-describe("the proxy's redirect status (Hunter T6b2b L2)", () => {
+describe("the proxy's redirect status", () => {
   it.each([
     ["GET", false, 307],
     ["POST", false, 303],

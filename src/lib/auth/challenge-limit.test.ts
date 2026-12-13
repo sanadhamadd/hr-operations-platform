@@ -31,7 +31,7 @@ describe("the challenge page's failure counter", () => {
     expect(failures.size).toBe(0);
   });
 
-  it("drops expired accounts and caps how many it holds (B's T10a2 note 4)", () => {
+  it("drops expired accounts and caps how many it holds", () => {
     const failures = new ChallengeFailures(5, 1000, 3);
     failures.recordFailure("old", start);
     failures.recordFailure("b", start + 2000);
