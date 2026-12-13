@@ -48,6 +48,22 @@ export default async function FaqPage({ params, searchParams }: PageProps<"/admi
         <Link href={`/admin/faq/${faq.id}/history`} prefetch={false}>
           History
         </Link>
+        {faq.status === "merged" ? null : (
+          <>
+            {" · "}
+            <Link href={`/admin/faq/${faq.id}/merge`} prefetch={false}>
+              Merge into another FAQ
+            </Link>
+            {faq.phrasings.length > 0 ? (
+              <>
+                {" · "}
+                <Link href={`/admin/faq/${faq.id}/split`} prefetch={false}>
+                  Split phrasings off
+                </Link>
+              </>
+            ) : null}
+          </>
+        )}
       </p>
       {faq.status === "merged" ? (
         <p>

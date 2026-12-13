@@ -239,6 +239,28 @@ describe("members reading the FAQ", { timeout: 180_000 }, () => {
     expect(after).not.toContain("The answer for edited.");
   });
 
+  it("are sent once from a merged FAQ to the one it was merged into", async () => {
+    const survivor = await newFaq("survivor", ["all"]);
+    const merged = await newFaq("merged", ["all"]);
+    const mergePage = `/admin/faq/${merged.id}/merge`;
+    const compare = await pageOf(`${mergePage}?into=${survivor.id}`);
+    await change("mergeFaqAction", mergePage, {
+      id: merged.id,
+      version: fieldOn(compare, "version")!,
+      into: survivor.id,
+      intoVersion: fieldOn(compare, "intoVersion")!,
+      reason: "Same question",
+    });
+
+    const first = await employeeBrowser.get(`/faq/${merged.id}`);
+    expect(first.status).toBe(307);
+    expect(new URL(first.location!, appUrl).pathname).toBe(`/faq/${survivor.id}`);
+    expect(await pageOf(`/faq/${survivor.id}`, employeeBrowser)).toContain(
+      `<h1>${survivor.question}</h1>`,
+    );
+    expect(await pageOf("/faq", employeeBrowser)).not.toContain(merged.question);
+  });
+
   it("are not told of an unknown or malformed id", async () => {
     for (const path of [
       `/faq/${randomUUID().replaceAll("-", "").slice(0, 24)}`,

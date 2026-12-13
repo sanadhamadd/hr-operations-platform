@@ -24,7 +24,14 @@ const changes = vi.hoisted(() => {
       super(message);
     }
   }
-  const names = ["createFaq", "editFaq", "restoreFaq", "confirmFaq"] as const;
+  const names = [
+    "createFaq",
+    "editFaq",
+    "restoreFaq",
+    "confirmFaq",
+    "mergeFaq",
+    "splitFaq",
+  ] as const;
   const fns = Object.fromEntries(names.map((name) => [name, vi.fn()])) as Record<
     (typeof names)[number],
     ReturnType<typeof vi.fn>
@@ -41,6 +48,7 @@ const { fns, FaqChangeRefused } = changes;
 
 const faqId = "64b7f0c2a1b2c3d4e5f60710";
 const policyId = "64b7f0c2a1b2c3d4e5f60720";
+const otherId = "64b7f0c2a1b2c3d4e5f60711";
 const viewerId = "00000000-0000-4000-8000-0000000000e1";
 const caps = { authUserId: viewerId };
 const proof = { authUserId: viewerId, at: 1 };
@@ -70,12 +78,16 @@ const valid: Record<string, Record<string, string>> = {
   editFaqAction: { id: faqId, version: "2", ...posted, reason: "Clearer answer" },
   restoreFaqAction: { id: faqId, version: "3", number: "1", reason: "Back to the first" },
   confirmFaqAction: { id: faqId, version: "2" },
+  mergeFaqAction: { id: faqId, version: "2", into: otherId, intoVersion: "5", reason: "Same" },
+  splitFaqAction: { id: faqId, version: "2", ...posted, reason: "Two questions" },
 };
 const kinds: [string, keyof typeof fns, string][] = [
   ["createFaqAction", "createFaq", "/admin/faq/new"],
   ["editFaqAction", "editFaq", `/admin/faq/${faqId}`],
   ["restoreFaqAction", "restoreFaq", `/admin/faq/${faqId}/history`],
   ["confirmFaqAction", "confirmFaq", `/admin/faq/${faqId}`],
+  ["mergeFaqAction", "mergeFaq", `/admin/faq/${faqId}/merge`],
+  ["splitFaqAction", "splitFaq", `/admin/faq/${faqId}/split`],
 ];
 
 type Action = (previous: null, data: FormData) => Promise<Record<string, unknown>>;
@@ -96,6 +108,8 @@ beforeEach(() => {
   revalidatePath.mockReset();
   for (const fn of Object.values(fns)) fn.mockReset().mockResolvedValue({ version: 4, number: 3 });
   fns.createFaq.mockResolvedValue({ faqId, version: 1, number: 1 });
+  fns.mergeFaq.mockResolvedValue({ survivorId: otherId, version: 6, number: 4, repointed: [] });
+  fns.splitFaq.mockResolvedValue({ faqId: otherId, version: 1, number: 1, sourceVersion: 3 });
   logged = [];
   vi.spyOn(console, "warn").mockImplementation((line: unknown) => void logged.push(String(line)));
 });
@@ -142,6 +156,22 @@ describe("each HR FAQ action", () => {
     expect(fns.confirmFaq).toHaveBeenCalledWith(proof, caps, faqId, 2, {
       requestId: confirmed.requestId,
     });
+  });
+
+  it("merges into the chosen FAQ and splits into a new one, naming the FAQ to go to", async () => {
+    const merged = await action("mergeFaqAction")(null, form(valid.mergeFaqAction!));
+    expect(fns.mergeFaq).toHaveBeenCalledWith(proof, caps, faqId, 2, otherId, 5, {
+      reason: "Same",
+      requestId: merged.requestId,
+    });
+    expect(merged).toMatchObject({ kind: "ok", faqId: otherId, version: 6, number: 4 });
+
+    const split = await action("splitFaqAction")(null, form(valid.splitFaqAction!));
+    expect(fns.splitFaq).toHaveBeenCalledWith(proof, caps, faqId, 2, content, {
+      reason: "Two questions",
+      requestId: split.requestId,
+    });
+    expect(split).toMatchObject({ kind: "ok", faqId: otherId });
   });
 });
 
@@ -192,6 +222,9 @@ describe("a form that does not hold", () => {
     ["a bad version", { ...valid.editFaqAction, version: "0" }, "editFaqAction"],
     ["a bad number", { ...valid.restoreFaqAction, number: "-1" }, "restoreFaqAction"],
     ["a reason on a confirm", { ...valid.confirmFaqAction, reason: "x" }, "confirmFaqAction"],
+    ["a bad FAQ to keep", { ...valid.mergeFaqAction, into: "../x" }, "mergeFaqAction"],
+    ["a bad kept version", { ...valid.mergeFaqAction, intoVersion: "x" }, "mergeFaqAction"],
+    ["a split without phrasings", { ...valid.splitFaqAction, phrasings: "" }, "splitFaqAction"],
     [
       "audiences that are not JSON",
       { ...valid.createFaqAction, audiences: "[" },

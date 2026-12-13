@@ -11,7 +11,9 @@ import {
   createFaq,
   editFaq,
   FaqChangeRefused,
+  mergeFaq,
   restoreFaq,
+  splitFaq,
 } from "@/lib/data/access/faq-changes";
 
 import { logAction, sameOriginAction, toGateResult } from "../people/action-gate";
@@ -40,6 +42,8 @@ const fields = {
   editFaq: ["id", "version", ...content, "reason"],
   restoreFaq: ["id", "version", "number", "reason"],
   confirmFaq: ["id", "version"],
+  mergeFaq: ["id", "version", "into", "intoVersion", "reason"],
+  splitFaq: ["id", "version", ...content, "reason"],
 } as const;
 
 const objectIdPattern = /^[0-9a-f]{24}$/;
@@ -80,7 +84,11 @@ function recordId(form: Form): string {
   return value;
 }
 
-function positive(form: Form, field: "version" | "number", message: string): number {
+function positive(
+  form: Form,
+  field: "version" | "number" | "intoVersion",
+  message: string,
+): number {
   const value = form[field] ?? "";
   const number = Number(value);
   if (!/^\d{1,9}$/.test(value) || !Number.isSafeInteger(number) || number < 1) {
@@ -254,6 +262,84 @@ export async function restoreFaqAction(_previous: Previous, form: FormData) {
         reason: input.reason,
         requestId,
       }),
+  );
+}
+
+/** The FAQ's merge page, where a merge is made from. */
+function mergePage(form: FormData): string {
+  const id = validId(form);
+  return safeReturnTo(id ? `/admin/faq/${id}/merge` : "/admin/faq", "/admin/faq");
+}
+
+/** The FAQ's split page, where a split is made from. */
+function splitPage(form: FormData): string {
+  const id = validId(form);
+  return safeReturnTo(id ? `/admin/faq/${id}/split` : "/admin/faq", "/admin/faq");
+}
+
+/** Merges this FAQ into the one chosen, which survives; members are taken to the survivor. */
+export async function mergeFaqAction(_previous: Previous, form: FormData) {
+  if (!(await sameOriginAction())) return crossSite("mergeFaq");
+  const gate = await requireHrAction({ freshWithin: 300, returnTo: mergePage(form) });
+  if (gate.response) {
+    return refused("mergeFaq", toGateResult(gate.response, mergePage(form)));
+  }
+  return run(
+    "mergeFaq",
+    form,
+    (values) => {
+      const into = values.into ?? "";
+      if (!objectIdPattern.test(into)) throw new FieldError("into", "Choose the FAQ to keep.");
+      return {
+        id: recordId(values),
+        version: positive(values, "version", "This is not a record version."),
+        into,
+        intoVersion: positive(values, "intoVersion", "This is not a record version."),
+        reason: values.reason ?? "",
+      };
+    },
+    async (input, requestId) => {
+      const done = await mergeFaq(
+        gate.proof!,
+        gate.capabilities,
+        input.id,
+        input.version,
+        input.into,
+        input.intoVersion,
+        { reason: input.reason, requestId },
+      );
+      return { version: done.version, number: done.number, faqId: done.survivorId };
+    },
+  );
+}
+
+/** Moves the chosen phrasings of this FAQ to a new FAQ. */
+export async function splitFaqAction(_previous: Previous, form: FormData) {
+  if (!(await sameOriginAction())) return crossSite("splitFaq");
+  const gate = await requireHrAction({ freshWithin: 300, returnTo: splitPage(form) });
+  if (gate.response) {
+    return refused("splitFaq", toGateResult(gate.response, splitPage(form)));
+  }
+  return run(
+    "splitFaq",
+    form,
+    (values) => ({
+      id: recordId(values),
+      version: positive(values, "version", "This is not a record version."),
+      content: contentOf(values),
+      reason: values.reason ?? "",
+    }),
+    async (input, requestId) => {
+      const done = await splitFaq(
+        gate.proof!,
+        gate.capabilities,
+        input.id,
+        input.version,
+        input.content,
+        { reason: input.reason, requestId },
+      );
+      return { version: done.version, number: done.number, faqId: done.faqId };
+    },
   );
 }
 

@@ -360,7 +360,7 @@ export function assertFreshProof(
  * Pass freshWithin for every change to someone's factors, role or permissions: terminate,
  * return, changeManager, setRole, invite, disable, enable, transferRoot, grant and revoke; and to
  * publish content every member reads, which includes every FAQ change (createFaq, editFaq,
- * restore and confirmFaq), since an FAQ has no draft. When it is met, the result carries a
+ * restore, confirmFaq, merge and split), since an FAQ has no draft. When it is met, the result carries a
  * FreshProof, which the data layer's sensitive changes require and check against their own
  * windows. A scan
  * (action-scan.test.ts) checks every exported server action: one whose name starts with one of

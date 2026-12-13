@@ -116,6 +116,36 @@ export type ContentService = {
     number: number,
     options: { reason: string; requestId: string },
   ): Promise<{ version: number; number: number }>;
+  /**
+   * Merges FAQ `faqId` into FAQ `intoId`, which survives. The survivor gains the merged FAQ's
+   * question and phrasings, as phrasings it does not already have in the same words, and its
+   * linked sections; its own question, answer, audiences and status stay. The merged FAQ becomes
+   * merged, naming the survivor, and every FAQ already merged into it is re-pointed to the
+   * survivor, so a merged id always leads to an unmerged FAQ in one step. Each FAQ changed gets a
+   * version or an audit event, all under the action's request id. Neither FAQ may be merged
+   * already, an FAQ is not merged into itself, and a result over the phrasing or link limits is
+   * refused rather than cut. FAQs hold no ask counts yet, so there are none to move.
+   */
+  mergeFaq(
+    user: ActingUser,
+    faqId: string,
+    expectedVersion: number,
+    intoId: string,
+    intoVersion: number,
+    options: { reason: string; requestId: string },
+  ): Promise<{ survivorId: string; version: number; number: number; repointed: string[] }>;
+  /**
+   * Moves the chosen phrasings of FAQ `faqId` to a new FAQ with the given question, answer,
+   * audiences and links. `input.phrasings` must each be one of the source's phrasings; they keep
+   * who added them and when. Both FAQs get a version saying where the phrasings went.
+   */
+  splitFaq(
+    user: ActingUser,
+    faqId: string,
+    expectedVersion: number,
+    input: FaqInput,
+    options: { reason: string; requestId: string },
+  ): Promise<{ faqId: string; version: number; number: number; sourceVersion: number }>;
 };
 
 /** An FAQ's content as received. Anything else in the input is ignored. */
@@ -347,6 +377,42 @@ export function createContentService({
   }
 
   /**
+   * Re-points every FAQ merged into `from` at `to`, each audited, and returns their ids. All of
+   * them or none: a merge that would leave some pointing at a merged FAQ is refused.
+   */
+  async function repoint(
+    tx: ContentTx,
+    actor: Actor,
+    from: ObjectId,
+    to: ObjectId,
+    now: Date,
+    requestId: string,
+  ): Promise<ObjectId[]> {
+    const filter = { mergedInto: from, status: "merged" };
+    const faqs = await tx.faqs.findMany(filter, { limit: maxFindManyLimit, sort: { _id: 1 } });
+    if (faqs.length === maxFindManyLimit && (await tx.faqs.countDocuments(filter)) > faqs.length) {
+      fail("invalid_input", "Too many FAQs were merged into this one to re-point safely.");
+    }
+    for (const faq of faqs) {
+      const { matchedCount } = await tx.faqs.updateOne(
+        { _id: faq._id, version: faq.version, mergedInto: from },
+        { $set: { mergedInto: to, updatedAt: now }, $inc: { version: 1 } },
+      );
+      if (matchedCount === 0) fail("conflict", "A merged FAQ changed meanwhile; merge again.");
+      await record(tx, actor, {
+        action: "faq.repoint",
+        faqId: faq._id,
+        before: { version: faq.version, mergedInto: String(from) },
+        after: { version: faq.version + 1, mergedInto: String(to) },
+        kind: "faq.edited",
+        at: now,
+        requestId,
+      });
+    }
+    return faqs.map((faq) => faq._id);
+  }
+
+  /**
    * Marks needs_review every unmerged FAQ linking one of the policy's stale sections, adding the
    * stale links to any it already had. The content is unchanged, so no FAQ version is written,
    * but the FAQ's version moves on, so a form opened before the publish gets a conflict.
@@ -416,7 +482,7 @@ export function createContentService({
     meta: {
       actor: Actor;
       reason: string;
-      kind: "edit" | "restore";
+      kind: "edit" | "restore" | "merge" | "split";
       at: Date;
       /** Whether this version is the review of an FAQ marked needs_review, ending the mark. */
       reviewed?: boolean;
@@ -792,6 +858,193 @@ export function createContentService({
         return { version: written.version, number: written.number };
       });
     },
+
+    async mergeFaq(user, faqIdInput, expectedVersionInput, intoIdInput, intoVersionInput, options) {
+      const faqId = parseFaqId(faqIdInput);
+      const expectedVersion = checkVersion(expectedVersionInput);
+      const intoId = parseFaqId(intoIdInput);
+      const intoVersion = checkVersion(intoVersionInput);
+      if (faqId.equals(intoId)) fail("invalid_input", "An FAQ cannot be merged into itself.");
+      const reason = text(options?.reason, "reason", maxChangeReason);
+      const requestId = parseRequestId(options?.requestId);
+      return transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        // faqAt refuses a merged FAQ on either side, so merge targets stay one step deep.
+        const merged = await faqAt(tx, faqId, expectedVersion);
+        const survivor = await faqAt(tx, intoId, intoVersion);
+        const snapshot = mergedSnapshot(contentOf(survivor), contentOf(merged), {
+          addedBy: merged.createdBy as string,
+          addedAt: merged.createdAt as Date,
+        });
+        await checkReferences(tx, snapshot);
+        const now = new Date();
+        const written = await writeVersion(tx, survivor as never, snapshot, {
+          actor,
+          reason: `Merged in FAQ ${String(faqId)}: ${reason}`,
+          kind: "merge",
+          at: now,
+        });
+
+        // The merged FAQ keeps its content; its version records the merge in its own history.
+        const mergedNumber = (merged.current as { number: number }).number + 1;
+        const mergedVersionId = new ObjectId();
+        await tx.faqVersions.insertOne({
+          _id: mergedVersionId,
+          faqId,
+          number: mergedNumber,
+          snapshot: contentOf(merged),
+          changedBy: actor.authUserId,
+          reason: `Merged into FAQ ${String(intoId)}: ${reason}`,
+          kind: "merge",
+          at: now,
+        });
+        const moved = await tx.faqs.updateOne(
+          { _id: faqId, version: expectedVersion },
+          {
+            $set: {
+              status: "merged",
+              mergedInto: intoId,
+              current: { versionId: mergedVersionId, number: mergedNumber },
+              updatedAt: now,
+            },
+            $unset: { review: "" },
+            $inc: { version: 1 },
+          },
+        );
+        if (moved.matchedCount === 0) {
+          fail("conflict", "The FAQ changed meanwhile; reload it and try again.");
+        }
+
+        const repointed = await repoint(tx, actor, faqId, intoId, now, requestId);
+        await record(tx, actor, {
+          action: "faq.merge",
+          faqId: intoId,
+          before: { version: intoVersion, number: survivor.current.number },
+          after: {
+            version: written.version,
+            number: written.number,
+            mergedIn: String(faqId),
+            repointed: repointed.map(String),
+          },
+          kind: "faq.edited",
+          versionId: written.versionId,
+          at: now,
+          requestId,
+        });
+        await record(tx, actor, {
+          action: "faq.merge",
+          faqId,
+          before: {
+            version: expectedVersion,
+            number: merged.current.number,
+            status: merged.status,
+          },
+          after: {
+            version: expectedVersion + 1,
+            number: mergedNumber,
+            status: "merged",
+            mergedInto: String(intoId),
+          },
+          kind: "faq.edited",
+          versionId: mergedVersionId,
+          at: now,
+          requestId,
+        });
+        return {
+          survivorId: String(intoId),
+          version: written.version,
+          number: written.number,
+          repointed: repointed.map(String),
+        };
+      });
+    },
+
+    async splitFaq(user, faqIdInput, expectedVersionInput, input, options) {
+      const faqId = parseFaqId(faqIdInput);
+      const expectedVersion = checkVersion(expectedVersionInput);
+      const parsed = parseFaqInput(input);
+      if (parsed.phrasings.length === 0) {
+        fail("invalid_input", "Choose at least one phrasing to move.");
+      }
+      const reason = text(options?.reason, "reason", maxChangeReason);
+      const requestId = parseRequestId(options?.requestId);
+      return transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        const source = await faqAt(tx, faqId, expectedVersion);
+        const own = source.phrasings as Phrasing[];
+        const chosen = new Set(parsed.phrasings.map(sameWords));
+        const moving = own.filter((phrasing) => chosen.has(sameWords(phrasing.text)));
+        if (moving.length !== chosen.size) {
+          fail("invalid_input", "A phrasing to move is not one of this FAQ's phrasings.");
+        }
+        await checkReferences(tx, parsed);
+        const now = new Date();
+
+        const kept = { ...contentOf(source), phrasings: own.filter((p) => !moving.includes(p)) };
+        const newId = new ObjectId();
+        const sourceWritten = await writeVersion(tx, source as never, kept, {
+          actor,
+          reason: `Split into FAQ ${String(newId)}: ${reason}`,
+          kind: "split",
+          at: now,
+        });
+
+        const snapshot: Snapshot = { ...parsed, phrasings: moving };
+        const versionId = new ObjectId();
+        await tx.faqVersions.insertOne({
+          _id: versionId,
+          faqId: newId,
+          number: 1,
+          snapshot,
+          changedBy: actor.authUserId,
+          reason: `Split from FAQ ${String(faqId)}: ${reason}`,
+          kind: "split",
+          at: now,
+        });
+        await tx.faqs.insertOne({
+          _id: newId,
+          ...snapshot,
+          status: "active",
+          current: { versionId, number: 1 },
+          createdBy: actor.authUserId,
+          createdAt: now,
+          updatedAt: now,
+          version: 1,
+        });
+
+        await record(tx, actor, {
+          action: "faq.split",
+          faqId,
+          before: { version: expectedVersion, number: source.current.number },
+          after: {
+            version: sourceWritten.version,
+            number: sourceWritten.number,
+            splitInto: String(newId),
+            moved: moving.length,
+          },
+          kind: "faq.edited",
+          versionId: sourceWritten.versionId,
+          at: now,
+          requestId,
+        });
+        await record(tx, actor, {
+          action: "faq.split",
+          faqId: newId,
+          before: null,
+          after: { version: 1, number: 1, splitFrom: String(faqId), moved: moving.length },
+          kind: "faq.created",
+          versionId,
+          at: now,
+          requestId,
+        });
+        return {
+          faqId: String(newId),
+          version: 1,
+          number: 1,
+          sourceVersion: sourceWritten.version,
+        };
+      });
+    },
   };
 }
 
@@ -808,6 +1061,54 @@ type ParsedFaq = Omit<Snapshot, "phrasings"> & { phrasings: string[] };
 
 const contentKeys = ["question", "answer", "audiences", "phrasings", "linkedSections"] as const;
 const objectIdText = /^[0-9a-f]{24}$/;
+
+/** Room left in a version's reason for the FAQ it names, so the whole fits faqLimits.reason. */
+const maxChangeReason = faqLimits.reason - 64;
+
+/** An FAQ record's content fields, as a snapshot holds them. */
+const contentOf = (faq: Record<string, unknown>): Snapshot =>
+  Object.fromEntries(contentKeys.map((key) => [key, faq[key]])) as unknown as Snapshot;
+
+/**
+ * The survivor's content after a merge: the merged FAQ's question and phrasings added as
+ * phrasings the survivor does not already say in the same words, keeping who added each and when,
+ * and its links added where new. Over either limit is refused, never cut.
+ */
+function mergedSnapshot(
+  survivor: Snapshot,
+  merged: Snapshot,
+  /** Who wrote the merged FAQ's question, and when, for it as a phrasing. */
+  asked: { addedBy: string; addedAt: Date },
+): Snapshot {
+  const said = new Set(
+    [survivor.question, ...survivor.phrasings.map((p) => p.text)].map(sameWords),
+  );
+  const phrasings = [...survivor.phrasings];
+  const gained = [{ text: merged.question, ...asked }, ...merged.phrasings];
+  for (const phrasing of gained) {
+    const key = sameWords(phrasing.text);
+    if (said.has(key)) continue;
+    said.add(key);
+    phrasings.push(phrasing);
+  }
+  if (phrasings.length > faqLimits.phrasings) {
+    fail(
+      "invalid_input",
+      `Merged, the FAQ would have more than ${faqLimits.phrasings} phrasings; remove some first.`,
+    );
+  }
+  const linkKey = (link: Link) => `${String(link.policyId)}:${link.sectionId}`;
+  const links = new Map(survivor.linkedSections.map((link) => [linkKey(link), link]));
+  for (const link of merged.linkedSections)
+    if (!links.has(linkKey(link))) links.set(linkKey(link), link);
+  if (links.size > faqLimits.linkedSections) {
+    fail(
+      "invalid_input",
+      `Merged, the FAQ would link more than ${faqLimits.linkedSections} sections; remove some first.`,
+    );
+  }
+  return { ...survivor, phrasings, linkedSections: [...links.values()] };
+}
 
 /** Text compared without case or repeated spaces, to find two phrasings that say the same. */
 const sameWords = (value: string) => value.toLowerCase().replace(/\s+/g, " ");
