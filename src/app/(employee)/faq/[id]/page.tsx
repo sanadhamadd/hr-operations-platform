@@ -1,0 +1,48 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+
+import { FaqView, linkedPolicyIds } from "@/components/faq/faq-view";
+import { requireEmployeeAccess } from "@/lib/auth/session";
+import { getFaq } from "@/lib/data/access/faqs";
+import { getPublishedPolicy, listPublishedPolicies } from "@/lib/data/access/policies";
+
+export const metadata: Metadata = { title: "FAQ" };
+// Read on every request, so a change HR has just made to an FAQ is the one shown.
+export const dynamic = "force-dynamic";
+
+/**
+ * One FAQ. An FAQ the viewer may not read, or that does not exist, is not found, so its existence
+ * is not told. The id of an FAQ merged into another leads to that one, once: the FAQ it leads to
+ * is never itself merged.
+ */
+export default async function FaqEntryPage({ params }: PageProps<"/faq/[id]">) {
+  const { capabilities } = await requireEmployeeAccess();
+  const { id } = await params;
+  const faq = await getFaq(capabilities, id);
+  if (!faq) notFound();
+  if (faq.redirectedFrom !== null) redirect(`/faq/${faq.id}`);
+
+  const linked = linkedPolicyIds([faq]);
+  const published = linked.size > 0 ? await listPublishedPolicies(capabilities) : [];
+  const policies = (
+    await Promise.all(
+      published
+        .filter((policy) => linked.has(policy.id))
+        .map((policy) => getPublishedPolicy(capabilities, policy.slug)),
+    )
+  ).filter((policy) => policy !== null);
+
+  return (
+    <>
+      <p>
+        <Link href="/faq" prefetch={false}>
+          All questions
+        </Link>
+      </p>
+      <FaqView faq={faq} policies={policies} />
+    </>
+  );
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
