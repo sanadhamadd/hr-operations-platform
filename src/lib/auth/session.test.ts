@@ -187,21 +187,21 @@ describe("viewerFor", () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it("is unavailable, never a 500, on an unexpected error, which is logged without values (A3)", async () => {
+  it("is unavailable, never a 500, on an unexpected error, which is logged without values", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     resolveCapabilities.mockRejectedValue(new TypeError(`bad value for ${userId}`));
     expect(await viewerFor(authClient() as never)).toMatchObject({ refusal: "unavailable" });
     expect(log).toHaveBeenCalledWith("Session check failed: TypeError");
   });
 
-  it("is unavailable, not signed out, when the Auth server cannot be reached (Hunter T6b2c 2)", async () => {
+  it("is unavailable, not signed out, when the Auth server cannot be reached", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const outage = new AuthRetryableFetchError("fetch failed", 0);
     expect(await viewerFor(authClient(outage) as never)).toMatchObject({ refusal: "unavailable" });
     expect(resolveCapabilities).not.toHaveBeenCalled();
   });
 
-  it("is unavailable when creating the client fails (Hunter T6b2c L1)", async () => {
+  it("is unavailable when creating the client fails", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const failing = async () => {
       throw new Error("SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY must be set.");
@@ -209,21 +209,18 @@ describe("viewerFor", () => {
     expect(await viewerFor(failing)).toMatchObject({ refusal: "unavailable" });
   });
 
-  it.each([429, 500, 503])(
-    "is unavailable when the Auth server answers %s (Hunter T6b2c L2)",
-    async (status) => {
-      vi.spyOn(console, "error").mockImplementation(() => {});
-      const error = new AuthApiError("Auth server trouble", status, "unexpected_failure");
-      expect(await viewerFor(authClient(error) as never)).toMatchObject({ refusal: "unavailable" });
-    },
-  );
+  it.each([429, 500, 503])("is unavailable when the Auth server answers %s", async (status) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = new AuthApiError("Auth server trouble", status, "unexpected_failure");
+    expect(await viewerFor(authClient(error) as never)).toMatchObject({ refusal: "unavailable" });
+  });
 
   it("is signed out when the Auth server rejects the session", async () => {
     const error = new AuthApiError("invalid JWT", 401, "bad_jwt");
     expect(await viewerFor(authClient(error) as never)).toBeNull();
   });
 
-  it("rethrows Next.js control flow untouched (Hunter T6b2c 2)", async () => {
+  it("rethrows Next.js control flow untouched", async () => {
     resolveCapabilities.mockImplementation(() => redirect("/somewhere"));
     await expect(viewerFor(authClient() as never)).rejects.toMatchObject({
       digest: expect.stringContaining("NEXT_REDIRECT"),
@@ -253,7 +250,7 @@ describe("the entry points", () => {
     expect(response!.status).toBe(401);
   });
 
-  it("asserts the capabilities again on allow (A's T6b2b note 4)", async () => {
+  it("asserts the capabilities again on allow", async () => {
     resolveCapabilities.mockResolvedValue(capabilities);
     assertCapabilities.mockImplementationOnce(() => {
       throw new TypeError("Resolved capabilities are required.");

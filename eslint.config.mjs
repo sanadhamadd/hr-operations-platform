@@ -144,7 +144,7 @@ const eslintConfig = defineConfig([
   {
     // The account-states suite compares what the application's own reader decides for each
     // membership with what the pages and APIs answer, so it alone among the integration tests uses
-    // that reader: the policy and client modules, nothing else internal (Hunter T6b1 M2).
+    // that reader: the policy and client modules, nothing else internal.
     // import-boundary.test.ts holds the same rule.
     files: ["tests/integration/account-states.test.ts"],
     rules: {

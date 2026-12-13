@@ -27,7 +27,7 @@ export type SetupOptions = {
   appPassword: string;
   peopleAdminPassword: string;
   adminPassword: string;
-  /** The command-line provisioner's password (Hunter T6a2 L3). */
+  /** The command-line provisioner's password. */
   provisionerPassword: string;
   /** The content service's password, for policies and FAQs. */
   contentAdminPassword: string;
@@ -46,7 +46,7 @@ const passwordFields = [
 export const testDatabasePattern = /^hr_(integration_[0-9a-f]{8}|setup_[0-9]{1,10})$/;
 
 /**
- * Drops one test suite's database with its users and roles (Hunter T6a5 L1). Refuses any name
+ * Drops one test suite's database with its users and roles. Refuses any name
  * that is not a per-run test database, so it can never remove a developer's data.
  */
 export async function dropTestDatabase(rootUrl: string, database: string): Promise<void> {
@@ -72,7 +72,7 @@ export async function setUpDatabase(options: SetupOptions): Promise<{ applied: n
   if (!isValidDatabaseName(options.database)) {
     throw new Error(`Invalid database name: ${options.database}`);
   }
-  // Every user needs its own password, the provisioner's included (Hunter T6a2 L3).
+  // Every user needs its own password, the provisioner's included.
   for (const key of passwordFields) {
     if (typeof options[key] !== "string" || options[key].length === 0) {
       throw new Error(`setUpDatabase needs ${key}.`);

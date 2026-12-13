@@ -5,8 +5,8 @@
  * The users' passwords live in .env.data beside the root password: generated on the first run,
  * never in .env or .env.local, which Next.js loads into the application. Only the three
  * connection strings the application needs are written to .env.local. The provisioner's connection
- * string goes into .env.data with the passwords, since only the command line uses it (Hunter T6a2
- * L4). Nothing secret is printed.
+ * string goes into .env.data with the passwords, since only the command line uses it. Nothing
+ * secret is printed.
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";

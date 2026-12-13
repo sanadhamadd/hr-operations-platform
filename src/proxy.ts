@@ -55,10 +55,10 @@ export async function proxy(request: NextRequest) {
   response.headers.set("Cache-Control", "private, no-store");
   if (userId) return response;
 
-  // An Auth outage is not "signed out": it never sends anyone to sign in again (A's T6b2b note 1).
+  // An Auth outage is not "signed out": it never sends anyone to sign in again.
   const api = pathname.startsWith("/api/");
   // A redirect after anything but GET or HEAD is a 303, so the browser follows it with a GET and
-  // never replays a form submission against /unavailable or /login (Hunter T6b2b L2).
+  // never replays a form submission against /unavailable or /login.
   const redirectStatus = request.method === "GET" || request.method === "HEAD" ? 307 : 303;
   const denied = outage
     ? api

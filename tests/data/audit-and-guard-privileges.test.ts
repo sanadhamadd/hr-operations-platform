@@ -53,7 +53,7 @@ describe("audit history is append-only for every user", () => {
       ["the migration user", admin],
     ] as const;
 
-  it("lets only the people admin and provisioner users append an event (audit B7)", async () => {
+  it("lets only the people admin and provisioner users append an event", async () => {
     await expect(
       peopleAdmin.collection(collections.auditEvents).insertOne(auditEvent()),
     ).resolves.toHaveProperty("insertedId");

@@ -211,9 +211,9 @@ describe("a manager without reports", () => {
   });
 });
 
-// The root changes hands only through transferRoot, then leaves as anyone else does (Hunter T8b v2
-// L5, B's T8b1 note 1).
-describe("the root leaving (Hunter M1)", () => {
+// The root changes hands only through transferRoot, then leaves as anyone else does, so the
+// organisation always has a root.
+describe("the root leaving", () => {
   it.each([
     ["without someone to hand the root to", {}],
     ["even with someone named for its reports", { reassignTo: "successor" }],
@@ -284,7 +284,7 @@ describe("a manager leaving while a report is placed under them", () => {
   });
 });
 
-describe("two people becoming the root at once (Hunter M2)", () => {
+describe("two people becoming the root at once", () => {
   async function withoutRoot() {
     await root
       .collection(collections.people)
@@ -366,7 +366,7 @@ describe("two people becoming the root at once (Hunter M2)", () => {
   });
 });
 
-describe("a terminated person returning (Hunter T3b2 M1)", () => {
+describe("a terminated person returning", () => {
   async function terminate(person: Document, change: Document = {}) {
     await root
       .collection(collections.people)

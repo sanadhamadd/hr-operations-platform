@@ -82,7 +82,7 @@ select is(
   'another membership is unchanged'
 );
 
--- set_membership_role: changes the role, keeps the status (Hunter T6a5 M1).
+-- set_membership_role: changes the role, keeps the status.
 select ok(
   (select prosecdef and pg_get_userbyid(proowner) = 'app_provisioner'
           and proconfig @> array['search_path=""']

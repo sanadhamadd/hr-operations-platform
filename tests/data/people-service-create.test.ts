@@ -18,10 +18,10 @@ import { createTestDatabase, insertMembership, type TestDatabase } from "./suppo
 vi.mock("server-only", () => ({}));
 
 /*
- * Creating people from the application, and the rules on status changes (T8b1): a manager is
- * required and checked after both guards are touched (Hunter T8b M1), status changes only through
- * the status actions with the statuses they start from (H1), and the root changes hands through
- * transferRoot before it can leave (Hunter T8b v2 L5).
+ * Creating people from the application, and the rules on status changes: a manager is
+ * required and checked after both guards are touched, status changes only through
+ * the status actions with the statuses they start from, and the root changes hands through
+ * transferRoot before it can leave.
  */
 
 let db: TestDatabase;
@@ -241,7 +241,7 @@ describe("createPerson", () => {
     });
   });
 
-  it("writes the same person.create event shape as the command line (B's T8b1 note 6)", async () => {
+  it("writes the same person.create event shape as the command line", async () => {
     const shape = (event: Document) => ({
       keys: Object.keys(event).sort(),
       action: event.action,
@@ -381,7 +381,7 @@ describe("createPerson", () => {
 });
 
 /*
- * Hunter T8b M1 and B's T8b1 note 3: a create that read its manager as current must not commit
+ * A create that read its manager as current must not commit
  * after that manager stopped being one. The create pauses after its snapshot is taken; the other
  * change commits; the create's guard touch then conflicts, and its retry sees the manager as they
  * are now.
@@ -425,7 +425,7 @@ describe("creating under a manager who stops being one at the same time", () => 
   });
 });
 
-describe("status changes (Hunter T8b H1)", () => {
+describe("status changes", () => {
   it("refuses a status in a change made without statusChange, writing nothing", async () => {
     const person = await addPerson({ managerId: lead.person._id });
     await expect(
@@ -469,7 +469,7 @@ describe("status changes (Hunter T8b H1)", () => {
   });
 
   /*
-   * Hunter T8b1 N1: each status action names the statuses it may end in, so a call made for one
+   * Each status action names the statuses it may end in, so a call made for one
    * kind never makes another, whatever its changes say. Nothing is written.
    */
   it.each([
@@ -529,7 +529,7 @@ describe("status changes (Hunter T8b H1)", () => {
     ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
-  it("refuses an HR member terminating their own employment (decisions.md, Q2)", async () => {
+  it("refuses an HR member terminating their own employment from the application", async () => {
     await expect(
       service.updatePerson(hr.user, String(hr.person._id), 1, leaving, terminating),
     ).rejects.toMatchObject({ code: "self_change" });
@@ -537,7 +537,7 @@ describe("status changes (Hunter T8b H1)", () => {
   });
 });
 
-describe("the root (Hunter T8b v2 L5, B's T8b1 note 1)", () => {
+describe("the root", () => {
   it.each([
     ["without a successor", {}],
     ["even with reports reassigned", { reassignTo: "lead" }],
@@ -574,7 +574,7 @@ describe("the root (Hunter T8b v2 L5, B's T8b1 note 1)", () => {
   });
 });
 
-describe("returning (Hunter T8b v2 L5)", () => {
+describe("returning", () => {
   it("refuses an anonymised record", async () => {
     const gone = await addAnonymised(null);
     await expect(

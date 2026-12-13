@@ -18,9 +18,9 @@ import {
 } from "./support";
 
 /*
- * The two-factor rule for HR members (T10a1c), on the real cookie path: every session here is a
+ * The two-factor rule for HR members, on the real cookie path: every session here is a
  * real Auth session, either the one the login form leaves or one that passed the challenge, read
- * by the application's own verifySession (Hunter T10a1b L1). None is built by hand.
+ * by the application's own verifySession. None is built by hand.
  */
 
 const portalPages = ["/chat", "/forms", "/requests"];
@@ -77,7 +77,7 @@ beforeAll(async () => {
   expect(login.location).toBe("/auth/two-factor");
   expect(formBrowser.hasSession()).toBe(true);
   expect(aalOf(formBrowser.readSession() as never)).toBe("aal1");
-  // Set here, not in a test, so no test depends on another having run (Hunter T10a1c L3).
+  // Set here, not in a test, so no test depends on another having run.
   challengedBrowser = sessionBrowserFor(await signInOnce(hr));
 });
 
@@ -91,7 +91,7 @@ describe("an HR member signed in with a password only (aal1)", () => {
     await expectSecondFactorRefusal(formBrowser, "challenge");
   });
 
-  // B's T10a1c note 4: one loop over the routes the kept session can and cannot reach.
+  // One loop over the routes the kept session can and cannot reach.
   it.each([...portalPages, ...adminPages])(
     "is sent from %s to the challenge, which returns there, with no redirect loop",
     async (path) => {
@@ -153,7 +153,7 @@ describe("a change to the trust registry", () => {
     // The same session, with no new sign-in.
     await expectSecondFactorRefusal(browser, "reset-needed");
 
-    // Hunter T10a1b L2: the login form for this state, too.
+    // The login form for this state, too.
     const again = new Browser();
     const login = await signIn(again, user);
     expect(login.location).toBe("/access-denied");

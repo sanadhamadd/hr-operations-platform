@@ -54,7 +54,7 @@ describe("POST /auth/login", () => {
     auth.signInWithPassword.mockResolvedValue({ error: null });
   });
 
-  // B's T10a2 note 2: the login route and the challenge share safeReturnTo.
+  // The login route and the challenge share safeReturnTo.
   it.each(evilTargets)("sends a member home instead of to %j", async (next) => {
     viewerAfterSignIn.mockResolvedValue(allowedManager);
     expect((await POST(signInRequest(next))).headers.get("location")).toBe("/chat");
@@ -111,7 +111,7 @@ describe("POST /auth/login", () => {
     },
   );
 
-  it("words a person who has left as no longer active, still refusing as disabled (A6)", async () => {
+  it("words a person who has left as no longer active, still refusing as disabled", async () => {
     viewerAfterSignIn.mockResolvedValue({ ...refused, refusal: "disabled", reason: "left" });
     auth.signOut.mockResolvedValue({ error: null });
     const response = await POST(signInRequest());
@@ -119,7 +119,7 @@ describe("POST /auth/login", () => {
     expect([...jar.keys()]).toEqual(["theme"]);
   });
 
-  it("still clears the session cookies when the sign-out fails (Hunter T6b2c 1)", async () => {
+  it("still clears the session cookies when the sign-out fails", async () => {
     viewerAfterSignIn.mockResolvedValue({ ...refused, refusal: "disabled" });
     auth.signOut.mockResolvedValue({ error: { status: 500, message: "unavailable" } });
     await POST(signInRequest());

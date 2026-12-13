@@ -92,7 +92,7 @@ export async function viewerFor(
   let assurance: Assurance | undefined;
   try {
     // Creating the client reads the request's cookies and the Supabase settings; a failure there
-    // fails closed like the rest (Hunter T6b2c L1).
+    // fails closed like the rest.
     const supabase = typeof source === "function" ? await source() : source;
     const session = await verifySession(supabase);
     if (!session) return null;
@@ -215,7 +215,7 @@ async function requireAccess(area: AccessArea): Promise<AuthorizedViewer> {
   const decision = decideAccess(viewer, area);
   switch (decision) {
     case "allow":
-      // A second check that the capabilities were resolved here, not merely present (A's note 4).
+      // A second check that the capabilities were resolved here, not merely present.
       assertCapabilities((viewer as AuthorizedViewer).capabilities);
       return viewer as AuthorizedViewer;
     case "unauthenticated":

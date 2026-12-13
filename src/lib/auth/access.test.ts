@@ -43,7 +43,7 @@ describe("decideAccess", () => {
     expect(decideAccess(input, area)).toBe(expected);
   });
 
-  // Hunter T6b2c 6: an inconsistent viewer is refused, never allowed.
+  // An inconsistent viewer is refused, never allowed.
   it.each([
     [
       "a refusal next to a membership",
@@ -62,7 +62,7 @@ describe("decideAccess", () => {
     ],
     ["neither a membership nor a refusal", viewer(null), "no-membership"],
     [
-      "a membership without resolved capabilities (Hunter T6b2c item 6)",
+      "a membership without resolved capabilities",
       { ...viewer({ role: "hr", status: "active" }), capabilities: undefined },
       "no-membership",
     ],

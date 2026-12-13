@@ -6,7 +6,7 @@ export const loginMessages: Record<string, string> = {
   missing: "Enter your email address and password.",
   invalid: "The email address or password is incorrect.",
   disabled: "This account has been disabled. Contact the HR team if you need access.",
-  // A person who has left: refused as disabled, worded for what happened (A6).
+  // A person who has left: refused as disabled, worded for what happened.
   left: "This account is no longer active. Contact the HR team if you think this is wrong.",
   "no-membership":
     "This account has not been given access to the platform. Contact the HR team if you need access.",

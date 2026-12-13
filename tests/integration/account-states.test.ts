@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 
-// The application's own MongoDB reader (Hunter T6b1 M2). This file alone among the integration
+// The application's own MongoDB reader. This file alone among the integration
 // tests may import it (eslint.config.mjs, import-boundary.test.ts). server-only refuses to load
 // outside a server bundle, so it is stubbed for this test process.
 import { createVerifiedSessionForTests } from "@/lib/auth/verified-session";
@@ -64,7 +64,7 @@ async function storedMembership({ user }: SignedInAccount): Promise<AppMembershi
  * The account's capabilities as the session resolves them: the application's reader over the
  * hr-app connection, from a verified session for the account. The one place these tests build a
  * session: an account with second factors gets an aal2 session that lists them, as Supabase
- * issues after the challenge (T10a1b).
+ * issues after the challenge.
  */
 function capabilitiesOf(
   account: Pick<SignedInAccount, "user">,
@@ -196,7 +196,7 @@ describe("each membership state, read from MongoDB", () => {
     for (const { state, account } of seeded) {
       const expected = expectedFor(await applicationDecision(account));
       // The real cookie path: the account's own Auth session, verified by the application. HR
-      // rows hold an aal2 token from the challenge (B's T10a1c note 5).
+      // rows hold an aal2 token from the challenge.
       if (state.membership?.role === "hr" && state.membership.status === active) {
         expect(aalOf(account.session), state.label).toBe("aal2");
       }
@@ -241,7 +241,7 @@ describe("each membership state, read from MongoDB", () => {
 
 /**
  * The person's record version, read exactly through the application's own reader as the shared
- * root HR fixture, who may see every field of every person (Hunter T6b2b L4).
+ * root HR fixture, who may see every field of every person.
  */
 async function personVersion(user: TestUser): Promise<number> {
   const root = await stores.provisioner.findPerson({ employeeNumber: inject("fixtureManager") });
@@ -257,7 +257,7 @@ async function personVersion(user: TestUser): Promise<number> {
 }
 
 /*
- * Account states the session must refuse or follow over HTTP (Hunter T6b1 L1, T6b2c M1). Each
+ * Account states the session must refuse or follow over HTTP. Each
  * account here has its own sign-in, separate from the set above.
  */
 describe("account states over HTTP", () => {
@@ -287,7 +287,7 @@ describe("account states over HTTP", () => {
     const account = await signInOnce(user);
     await terminatePerson(user, await personVersion(user));
     expect(await storedMembership(account)).toEqual({ role: "employee", status: active });
-    // Refused as disabled, worded for a leaver (A6).
+    // Refused as disabled, worded for a leaver.
     const deniedPage = await sessionBrowserFor(account).get("/access-denied");
     expect(deniedPage.body).toContain("This account is no longer active.");
     await expectRefused(account, "disabled", "left");
@@ -331,7 +331,7 @@ describe("account states over HTTP", () => {
 /*
  * An HR member who signed in with a password only can reach no HR action: pages and routes get an
  * acting user only through actingUserFor, which a pending second factor cannot pass (a scan in
- * policy.test.ts), and the HR API refuses the session first (B's T10a1c note 1). The audit log,
+ * policy.test.ts), and the HR API refuses the session first. The audit log,
  * read through the application's own reader, shows nothing done in their name.
  */
 describe("an HR member at aal1 calling the HR API", () => {
@@ -364,7 +364,7 @@ describe("an HR member at aal1 calling the HR API", () => {
 
 /*
  * Every HR account the suite makes holds one verified TOTP factor that the registry trusts, and
- * its sessions are aal2 (T10a1b), as the rule now requires (T10a1c). The registry is read through
+ * its sessions are aal2, as the rule now requires. The registry is read through
  * the application's own reader: it gives capabilities only for an aal2 session whose factors are
  * all trusted TOTP factors.
  */

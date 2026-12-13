@@ -239,7 +239,7 @@ export async function rawGrant(root: Db, userId: string): Promise<void> {
 /**
  * Trusts an account's authenticators as the application does: through the provisioner's
  * trustFactors, which checks the membership is hr, bumps the version and writes the audit event in
- * one transaction (B's T10a1c note 2). Only a database without the provisioner user (one built from
+ * one transaction. Only a database without the provisioner user (one built from
  * a partial list of migrations) falls back to the root writer below, since there is no provisioner
  * to call; every other state the tests need is one the provisioner accepts.
  */
@@ -277,7 +277,7 @@ export async function writeFactorTrust(
   trust: { trustedFactorIds: string[]; resetAt?: Date },
 ): Promise<void> {
   // The entry becomes exactly `trust`: a resetAt left out is cleared, and the version moves on
-  // every write, as the application's writers will do (Hunter T10a1 L4).
+  // every write, as the application's writers will do.
   await root.collection<Document>(collections.factorTrust).updateOne(
     { _id: userId as never },
     {

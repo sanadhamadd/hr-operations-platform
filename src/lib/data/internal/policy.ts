@@ -117,7 +117,7 @@ export const resetMarginSeconds = 5;
 /**
  * The two-factor standing of a session against the trust registry. A trusted factor is a verified
  * factor whose id is in trustedFactorIds; an id in the registry with no verified factor counts for
- * nothing (Hunter T10 v3 residual A).
+ * nothing.
  */
 export function secondFactorState(
   session: Pick<VerifiedSession, "aal" | "verifiedFactors" | "issuedAt">,
@@ -160,7 +160,7 @@ export class DataUnavailable extends Error {
 /** Every Capabilities object this module has resolved; anything else is refused at runtime. */
 // One registry per process, not per module copy: Next.js can bundle this module separately into
 // route handlers and server components, and capabilities resolved by one copy must pass the
-// other's check (Hunter T5a L4). The WeakSet holds nothing alive.
+// other's check. The WeakSet holds nothing alive.
 //
 // This guards against accidental misuse, not hostile code running in the same process: such code
 // could still add to the registry through WeakSet.prototype.add. What it prevents is a

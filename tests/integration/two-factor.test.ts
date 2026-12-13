@@ -20,7 +20,7 @@ import {
 /*
  * The second-factor challenge on the real path: a password sign-in through the login form, the
  * challenge page, a real TOTP code to the verify route, and the aal2 session it leaves in the
- * cookies (T10a2).
+ * cookies.
  */
 
 let hr: TestUser;
@@ -43,7 +43,7 @@ async function signedInAtAal1(user: TestUser, next?: string): Promise<Browser> {
     next ? `/auth/two-factor?${new URLSearchParams({ returnTo: next })}` : "/auth/two-factor",
   );
   expect(aalOf(browser.readSession() as never)).toBe("aal1");
-  // A form sign-in records "password", never the recovery method (decisions.md, T10a2).
+  // A form sign-in records "password", never the recovery method.
   expect(amrMethodsOf(browser.readSession() as never)).toEqual(["password"]);
   expect(recoveryAmrMethod).not.toBe("password");
   return browser;
@@ -138,7 +138,7 @@ describe("a wrong code", () => {
     browser = await signedInAtAal1(member);
   });
 
-  it("gets one message, and nothing sent back carries the code (B's T10a2 note 5)", async () => {
+  it("gets one message, and nothing sent back carries the code", async () => {
     const code = wrongCode(enrolledFactorOf(member));
     const answer = await browser.postForm("/auth/two-factor/verify", {
       code,

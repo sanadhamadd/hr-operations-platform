@@ -63,9 +63,9 @@ export const twoFactorPath = "/auth/two-factor";
  * The amr method the Auth server records for a session opened from a password-reset link. Auth's
  * server-side token verify records "otp" for every email link (recovery, invite, email change), so
  * it marks a recovery session only together with the state challenge of an HR member, and only
- * lets that member return to the password form after the TOTP challenge (decisions.md; N2's
- * registry flag in T10a2b narrows it). Pinned against a real recovery link and a password sign-in
- * by tests/integration/password-reset.test.ts and two-factor.test.ts.
+ * lets that member return to the password form after the TOTP challenge. Pinned against a real
+ * recovery link and a password sign-in by tests/integration/password-reset.test.ts and
+ * two-factor.test.ts.
  */
 export const recoveryAmrMethod = "otp";
 export const accessDeniedPath = "/access-denied";
@@ -80,7 +80,7 @@ const memberRoles: readonly string[] = ["employee", "manager", "hr"];
 /**
  * Active employees, managers and HR members can use the employee portal; only HR members can use
  * the HR console. Anything inconsistent (a refusal next to a membership, a membership without its
- * capabilities, an unknown role) is refused, never allowed (Hunter T6b2c 6).
+ * capabilities, an unknown role) is refused, never allowed.
  */
 export function decideAccess(viewer: Viewer | null, area: AccessArea): AccessDecision {
   if (!viewer) return "unauthenticated";
@@ -89,7 +89,7 @@ export function decideAccess(viewer: Viewer | null, area: AccessArea): AccessDec
   if (!membership || !memberRoles.includes(membership.role)) return "no-membership";
   if (membership.status !== "active") return "disabled";
   if (area === "hr" && membership.role !== "hr") return "forbidden";
-  // A membership without resolved capabilities is inconsistent: refused (Hunter T6b2c item 6).
+  // A membership without resolved capabilities is inconsistent: refused.
   if (!viewer.capabilities) return "no-membership";
   return "allow";
 }
@@ -106,7 +106,7 @@ export type SecondFactorState = "challenge" | "enrol" | "reset-needed";
 
 /**
  * Where a member whose second factor is not in order goes: the challenge when they hold a trusted
- * factor, /access-denied otherwise (no enrol page until T10b2; reset-needed recovers only through
+ * factor, /access-denied otherwise (there is no enrol page yet; reset-needed recovers only through
  * the command-line reset). `returnTo` is checked again by the challenge (safeReturnTo).
  */
 export function secondFactorPath(state: string | undefined, returnTo?: string | null): string {
