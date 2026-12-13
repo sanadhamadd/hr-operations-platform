@@ -108,6 +108,19 @@ describe("privileged credential isolation", () => {
     );
   });
 
+  it("lets only the content service read the content admin connection string", () => {
+    // run-setup.ts writes it into .env.local for the server; nothing else names it.
+    const readers = allFiles.filter((path) =>
+      readFileSync(path, "utf8").includes("MONGODB_CONTENT_ADMIN_URL"),
+    );
+    expect(readers.sort()).toEqual(
+      [
+        join("src", "lib", "data", "internal", "privileged", "content-service.ts"),
+        join("src", "lib", "data", "internal", "run-setup.ts"),
+      ].sort(),
+    );
+  });
+
   const peopleServiceModule = "src/lib/data/internal/privileged/people-service";
   const peopleChangesModule = "src/lib/data/access/people-changes";
   /** Files outside the data layer's internals that load `module`. */
@@ -132,6 +145,21 @@ describe("privileged credential isolation", () => {
     expect(loadersOf(peopleChangesModule, sources())).toEqual(["src/app/admin/people/actions.ts"]);
   });
 
+  const contentServiceModule = "src/lib/data/internal/privileged/content-service";
+  const policyChangesModule = "src/lib/data/access/policy-changes";
+
+  it("lets only the policy changes load the content service", () => {
+    expect(loadersOf(contentServiceModule, sources())).toEqual([
+      "src/lib/data/access/policy-changes.ts",
+    ]);
+  });
+
+  it("lets only the HR policy actions load the policy changes", () => {
+    expect(loadersOf(policyChangesModule, sources())).toEqual([
+      "src/app/admin/policies/actions.ts",
+    ]);
+  });
+
   it("catches a page loading the people changes or the people service (fixture)", () => {
     const fixture = {
       "src/app/admin/people/page.tsx":
@@ -147,9 +175,11 @@ describe("privileged credential isolation", () => {
     for (const path of [
       "src/app/admin/people/actions.ts",
       "src/app/admin/people/action-results.ts",
+      "src/app/admin/policies/actions.ts",
     ]) {
       const source = readFileSync(path, "utf8");
       expect(source, path).not.toContain("MONGODB_PEOPLE_ADMIN_URL");
+      expect(source, path).not.toContain("MONGODB_CONTENT_ADMIN_URL");
       expect(source, path).not.toContain("SUPABASE_SECRET_KEY");
     }
   });
