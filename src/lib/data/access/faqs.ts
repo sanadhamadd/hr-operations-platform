@@ -5,6 +5,7 @@ import { ObjectId, type Document } from "mongodb";
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
+import { flaggableFilter, staleLinksOf, staleSectionIds } from "../internal/stale-sections";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
 
@@ -33,6 +34,8 @@ export type FaqForEdit = Faq & {
   phrasings: { text: string; addedBy: string; addedAt: Date }[];
   status: "active" | "needs_review" | "merged";
   mergedInto: string | null;
+  /** While the FAQ needs review: the linked sections a policy publish changed or removed. */
+  review: { staleSections: LinkedSection[]; flaggedAt: Date } | null;
   number: number;
   version: number;
 };
@@ -84,7 +87,7 @@ function audienceFilter(caps: Capabilities): Document {
   return { audiences: { $in: matches } };
 }
 
-function faqId(value: unknown): ObjectId | null {
+function objectIdOf(value: unknown): ObjectId | null {
   return typeof value === "string" && /^[0-9a-f]{24}$/.test(value) ? new ObjectId(value) : null;
 }
 
@@ -168,7 +171,7 @@ export async function listFaqsForHr(
  */
 export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFaq | null> {
   const audience = audienceFilter(caps);
-  const _id = faqId(id);
+  const _id = objectIdOf(id);
   if (!_id) return null;
   const row = await readAccessData(() =>
     faqs().findOne(
@@ -190,7 +193,7 @@ export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFa
 /** One FAQ with everything HR edits, merged ones included, or null. */
 export async function getFaqForEdit(caps: Capabilities, id: string): Promise<FaqForEdit | null> {
   assertHr(caps, "FAQs for editing");
-  const _id = faqId(id);
+  const _id = objectIdOf(id);
   if (!_id) return null;
   const row = await readAccessData(() =>
     faqs().findOne(
@@ -202,6 +205,7 @@ export async function getFaqForEdit(caps: Capabilities, id: string): Promise<Faq
           phrasings: 1,
           status: 1,
           mergedInto: 1,
+          review: 1,
           current: 1,
           version: 1,
         },
@@ -220,6 +224,12 @@ export async function getFaqForEdit(caps: Capabilities, id: string): Promise<Faq
     })),
     status: row.status,
     mergedInto: row.mergedInto ? String(row.mergedInto) : null,
+    review: row.review
+      ? {
+          staleSections: linksOf(row.review.staleSections),
+          flaggedAt: row.review.flaggedAt as Date,
+        }
+      : null,
     number: Number(row.current.number),
     version: Number(row.version),
   };
@@ -228,7 +238,7 @@ export async function getFaqForEdit(caps: Capabilities, id: string): Promise<Faq
 /** An FAQ's versions, newest first, for HR. */
 export async function listFaqVersions(caps: Capabilities, id: string): Promise<FaqVersionEntry[]> {
   assertHr(caps, "FAQ history");
-  const _id = faqId(id);
+  const _id = objectIdOf(id);
   if (!_id) return [];
   const rows = await readAccessData(() =>
     versions()
@@ -250,6 +260,66 @@ export async function listFaqVersions(caps: Capabilities, id: string): Promise<F
     audiences: (row.snapshot.audiences as unknown[]).map(String),
     phrasings: (row.snapshot.phrasings as Document[]).map((phrasing) => String(phrasing.text)),
     linkedSections: linksOf(row.snapshot.linkedSections),
+  }));
+}
+
+/** An FAQ publishing a policy's draft would mark needs_review, with its links that went stale. */
+export type FlaggedByPublish = {
+  id: string;
+  question: string;
+  status: "active" | "needs_review";
+  staleSections: LinkedSection[];
+};
+
+/**
+ * The FAQs publishing the policy's saved draft would mark needs_review, by question, for HR. It
+ * uses the same check and the same query as the publish, so it lists exactly what the publish
+ * would flag if nothing changes meanwhile. A policy never published, or without a draft, flags
+ * none.
+ */
+export async function listFaqsFlaggedByPublish(
+  caps: Capabilities,
+  policyIdText: string,
+): Promise<FlaggedByPublish[]> {
+  assertHr(caps, "the impact of publishing");
+  const policyId = objectIdOf(policyIdText);
+  if (!policyId) return [];
+  const policy = await readAccessData(() =>
+    getDatabase()
+      .collection(collections.policies)
+      .findOne(
+        { _id: policyId },
+        { projection: { draft: 1, published: 1 }, maxTimeMS: readTimeLimitMs },
+      ),
+  );
+  if (!policy?.draft || !policy.published) return [];
+  const snapshot = await readAccessData(() =>
+    getDatabase()
+      .collection(collections.policyVersions)
+      .findOne(
+        { _id: policy.published.versionId },
+        { projection: { sections: 1 }, maxTimeMS: readTimeLimitMs },
+      ),
+  );
+  const stale = staleSectionIds(snapshot?.sections ?? [], policy.draft.sections);
+  if (stale.length === 0) return [];
+  const rows = await readAccessData(() =>
+    faqs()
+      .find(flaggableFilter(policyId, stale), {
+        projection: { question: 1, status: 1, linkedSections: 1 },
+        sort: { question: 1, _id: 1 },
+        limit: listLimit,
+        maxTimeMS: readTimeLimitMs,
+      })
+      .toArray(),
+  );
+  return rows.map((row) => ({
+    id: String(row._id),
+    question: String(row.question),
+    status: row.status,
+    staleSections: linksOf(
+      staleLinksOf(row.linkedSections as Document[] as never, policyId, stale),
+    ),
   }));
 }
 

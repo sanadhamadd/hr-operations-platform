@@ -44,7 +44,13 @@ export function PolicyList({ policies }: { policies: readonly PolicyListing[] })
 }
 
 /** A policy's published versions, newest first: number, who published it, when, and the note. */
-export function VersionList({ versions }: { versions: readonly PolicyVersionEntry[] }) {
+export function VersionList({
+  policyId,
+  versions,
+}: {
+  policyId: string;
+  versions: readonly PolicyVersionEntry[];
+}) {
   if (versions.length === 0) return <p>This policy has not been published yet.</p>;
   return (
     <table className={styles.table}>
@@ -59,7 +65,11 @@ export function VersionList({ versions }: { versions: readonly PolicyVersionEntr
       <tbody>
         {versions.map((version) => (
           <tr key={version.id}>
-            <td>{version.number}</td>
+            <td>
+              <Link href={`/admin/policies/${policyId}/history/${version.number}`} prefetch={false}>
+                Version {version.number}
+              </Link>
+            </td>
             <td>{formatWhen(version.publishedAt)}</td>
             <td>
               <code>{version.publishedBy}</code>

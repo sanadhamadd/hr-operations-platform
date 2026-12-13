@@ -9,6 +9,7 @@ import { factorTrustPasswordExpiryMigration } from "./0008-factor-trust-password
 import { enrolmentGrantsMigration } from "./0009-enrolment-grants";
 import { policiesMigration } from "./0010-policies";
 import { faqsMigration } from "./0011-faqs";
+import { faqReviewMigration } from "./0012-faq-review";
 import type { Migration } from "./types";
 
 export {
@@ -34,6 +35,7 @@ export const migrations: readonly Migration[] = [
   enrolmentGrantsMigration,
   policiesMigration,
   faqsMigration,
+  faqReviewMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

@@ -174,6 +174,7 @@ describe("the policy lists", () => {
   it("show each version's number, publisher, time and note, and say when there is none", () => {
     const html = renderToStaticMarkup(
       <VersionList
+        policyId={id}
         versions={[
           {
             id: "v2",
@@ -189,7 +190,10 @@ describe("the policy lists", () => {
     expect(html).toContain("Carry-over removed");
     expect(html).toContain("00000000-0000-4000-8000-0000000000a1");
     expect(html).toContain("1 Dec 2026");
-    expect(renderToStaticMarkup(<VersionList versions={[]} />)).toContain("not been published");
+    expect(html).toContain(`href="/admin/policies/${id}/history/2"`);
+    expect(renderToStaticMarkup(<VersionList policyId={id} versions={[]} />)).toContain(
+      "not been published",
+    );
   });
 });
 

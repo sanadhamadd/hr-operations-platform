@@ -248,4 +248,54 @@ export async function listPolicyVersions(
   }));
 }
 
+/** One published version of a policy, as HR reads it in the history. */
+export type PolicyVersionView = {
+  number: number;
+  title: string;
+  sections: Section[];
+  changeNote: string;
+  publishedBy: string;
+  publishedAt: Date;
+};
+
+/** One published version of a policy by its number, for HR, or null. */
+export async function getPolicyVersion(
+  caps: Capabilities,
+  id: string,
+  number: number,
+): Promise<PolicyVersionView | null> {
+  assertHr(caps, "past policy versions");
+  const _id = policyId(id);
+  if (!_id || !Number.isSafeInteger(number) || number < 1) return null;
+  const row = await readAccessData(() =>
+    versions().findOne(
+      { policyId: _id, number },
+      {
+        projection: {
+          number: 1,
+          title: 1,
+          sections: 1,
+          changeNote: 1,
+          publishedBy: 1,
+          publishedAt: 1,
+        },
+        maxTimeMS: readTimeLimitMs,
+      },
+    ),
+  );
+  if (!row) return null;
+  return {
+    number: Number(row.number),
+    title: String(row.title),
+    sections: (row.sections as Document[]).map((section) => ({
+      sectionId: String(section.sectionId),
+      heading: String(section.heading),
+      body: String(section.body),
+    })),
+    changeNote: String(row.changeNote),
+    publishedBy: String(row.publishedBy),
+    publishedAt: row.publishedAt as Date,
+  };
+}
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

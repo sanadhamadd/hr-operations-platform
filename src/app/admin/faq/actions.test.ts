@@ -24,7 +24,7 @@ const changes = vi.hoisted(() => {
       super(message);
     }
   }
-  const names = ["createFaq", "editFaq", "restoreFaq"] as const;
+  const names = ["createFaq", "editFaq", "restoreFaq", "confirmFaq"] as const;
   const fns = Object.fromEntries(names.map((name) => [name, vi.fn()])) as Record<
     (typeof names)[number],
     ReturnType<typeof vi.fn>
@@ -69,11 +69,13 @@ const valid: Record<string, Record<string, string>> = {
   createFaqAction: posted,
   editFaqAction: { id: faqId, version: "2", ...posted, reason: "Clearer answer" },
   restoreFaqAction: { id: faqId, version: "3", number: "1", reason: "Back to the first" },
+  confirmFaqAction: { id: faqId, version: "2" },
 };
 const kinds: [string, keyof typeof fns, string][] = [
   ["createFaqAction", "createFaq", "/admin/faq/new"],
   ["editFaqAction", "editFaq", `/admin/faq/${faqId}`],
   ["restoreFaqAction", "restoreFaq", `/admin/faq/${faqId}/history`],
+  ["confirmFaqAction", "confirmFaq", `/admin/faq/${faqId}`],
 ];
 
 type Action = (previous: null, data: FormData) => Promise<Record<string, unknown>>;
@@ -135,6 +137,11 @@ describe("each HR FAQ action", () => {
     });
     expect(restored).toMatchObject({ kind: "ok", version: 4, number: 3 });
     expect(new Set([created.requestId, edited.requestId, restored.requestId]).size).toBe(3);
+
+    const confirmed = await action("confirmFaqAction")(null, form(valid.confirmFaqAction!));
+    expect(fns.confirmFaq).toHaveBeenCalledWith(proof, caps, faqId, 2, {
+      requestId: confirmed.requestId,
+    });
   });
 });
 
@@ -184,6 +191,7 @@ describe("a form that does not hold", () => {
     ["a bad id", { ...valid.restoreFaqAction, id: "nope" }, "restoreFaqAction"],
     ["a bad version", { ...valid.editFaqAction, version: "0" }, "editFaqAction"],
     ["a bad number", { ...valid.restoreFaqAction, number: "-1" }, "restoreFaqAction"],
+    ["a reason on a confirm", { ...valid.confirmFaqAction, reason: "x" }, "confirmFaqAction"],
     [
       "audiences that are not JSON",
       { ...valid.createFaqAction, audiences: "[" },
