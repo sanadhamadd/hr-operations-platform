@@ -8,7 +8,9 @@ import {
   confirmFaqAction,
   createFaqAction,
   editFaqAction,
+  mergeFaqAction,
   restoreFaqAction,
+  splitFaqAction,
   type FaqActionResult,
 } from "@/app/admin/faq/actions";
 
@@ -341,6 +343,192 @@ export function RestoreForm({
         <button type="submit" disabled={pending}>
           {pending ? "Restoring…" : `Restore version ${number}`}
         </button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Merges this FAQ into the one chosen on the page, which survives. Both versions are posted, so
+ * a change to either since the page was opened is a conflict, not a merge of something unseen.
+ */
+export function MergeForm({
+  id,
+  version,
+  into,
+  intoVersion,
+}: {
+  id: string;
+  version: number;
+  into: string;
+  intoVersion: number;
+}) {
+  const [result, submit, pending] = useActionState(mergeFaqAction as Action, null);
+  const [reason, setReason] = useState("");
+  const page = `${faqPage(id)}/merge?into=${into}`;
+  useDone(result, () => `${faqPage(into)}?saved=1`);
+  return (
+    <form action={submit} className={styles.form} data-action="mergeFaq">
+      <FaqResult result={result} page={page} />
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="version" value={String(version)} />
+      <input type="hidden" name="into" value={into} />
+      <input type="hidden" name="intoVersion" value={String(intoVersion)} />
+      <div className={styles.field}>
+        <label htmlFor="merge-reason">Why they are the same question</label>
+        <input
+          id="merge-reason"
+          name="reason"
+          required
+          maxLength={436}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </div>
+      <p>Merging changes what members read at once, so it asks for a recent code.</p>
+      <div className={styles.actions}>
+        <button type="submit" disabled={pending}>
+          {pending ? "Merging…" : "Merge"}
+        </button>
+        <Link href={faqPage(id)} prefetch={false}>
+          Cancel
+        </Link>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Moves the phrasings ticked to a new FAQ with its own question, answer, audiences and links,
+ * which start as this FAQ's.
+ */
+export function SplitForm({
+  id,
+  version,
+  phrasings,
+  initial,
+  departments,
+}: {
+  id: string;
+  version: number;
+  phrasings: readonly string[];
+  initial: Omit<FaqContent, "phrasings">;
+  departments: readonly Option[];
+}) {
+  const [result, submit, pending] = useActionState(splitFaqAction as Action, null);
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState(initial.answer);
+  const [audiences, setAudiences] = useState<string[]>([...initial.audiences]);
+  const [moving, setMoving] = useState<string[]>([]);
+  const [links, setLinks] = useState<LinkedSectionView[]>([...initial.linkedSections]);
+  const [reason, setReason] = useState("");
+  const page = `${faqPage(id)}/split`;
+  useDone(result, (done) =>
+    done.kind === "ok" && done.faqId ? `${faqPage(done.faqId)}?saved=1` : faqPage(id),
+  );
+  const lists = listFields({ audiences, phrasings: moving, linkedSections: links });
+  const audienceOptions = [...namedAudiences, ...departments];
+
+  return (
+    <form action={submit} className={styles.form} data-action="splitFaq">
+      <FaqResult result={result} page={page} />
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="version" value={String(version)} />
+      <input type="hidden" name="audiences" value={lists.audiences} />
+      <input type="hidden" name="phrasings" value={lists.phrasings} />
+      <input type="hidden" name="linkedSections" value={lists.linkedSections} />
+      <fieldset className={styles.choices}>
+        <legend>Phrasings to move</legend>
+        {phrasings.map((phrasing) => (
+          <label key={phrasing}>
+            <input
+              type="checkbox"
+              checked={moving.includes(phrasing)}
+              onChange={(event) =>
+                setMoving((current) => toggled(current, phrasing, event.target.checked))
+              }
+            />{" "}
+            {phrasing}
+          </label>
+        ))}
+      </fieldset>
+      <div className={styles.field}>
+        <label htmlFor="split-question">New question</label>
+        <input
+          id="split-question"
+          name="question"
+          required
+          maxLength={300}
+          value={question}
+          onChange={(event) => setQuestion(event.target.value)}
+        />
+      </div>
+      <div className={styles.field}>
+        <label htmlFor="split-answer">Its answer</label>
+        <textarea
+          id="split-answer"
+          name="answer"
+          required
+          maxLength={5000}
+          value={answer}
+          onChange={(event) => setAnswer(event.target.value)}
+        />
+      </div>
+      <fieldset className={styles.choices}>
+        <legend>Who reads it</legend>
+        {audienceOptions.map((option) => (
+          <label key={option.value}>
+            <input
+              type="checkbox"
+              checked={audiences.includes(option.value)}
+              onChange={(event) =>
+                setAudiences((current) => toggled(current, option.value, event.target.checked))
+              }
+            />{" "}
+            {option.label}
+          </label>
+        ))}
+      </fieldset>
+      {initial.linkedSections.length > 0 ? (
+        <fieldset className={styles.choices}>
+          <legend>Linked policy sections it keeps</legend>
+          {initial.linkedSections.map((link) => (
+            <label key={linkKey(link)}>
+              <input
+                type="checkbox"
+                checked={links.some((other) => linkKey(other) === linkKey(link))}
+                onChange={(event) =>
+                  setLinks((current) =>
+                    event.target.checked
+                      ? withLink(current, { ...link, label: link.label ?? missingSection })
+                      : current.filter((other) => linkKey(other) !== linkKey(link)),
+                  )
+                }
+              />{" "}
+              {link.label ?? missingSection}
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
+      <div className={styles.field}>
+        <label htmlFor="split-reason">Why they are different questions</label>
+        <input
+          id="split-reason"
+          name="reason"
+          required
+          maxLength={436}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </div>
+      <p>Splitting changes what members read at once, so it asks for a recent code.</p>
+      <div className={styles.actions}>
+        <button type="submit" disabled={pending || moving.length === 0}>
+          {pending ? "Splitting…" : "Split"}
+        </button>
+        <Link href={faqPage(id)} prefetch={false}>
+          Cancel
+        </Link>
       </div>
     </form>
   );
