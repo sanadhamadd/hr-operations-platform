@@ -10,6 +10,8 @@ import { ensurePersonCommand } from "@/lib/auth/provisioning";
 import {
   appUrl,
   Browser,
+  createTestUser,
+  disableMembershipOnly,
   deleteTestUsers,
   expectNoCredentialLeaks,
   seedHrAccount,
@@ -27,6 +29,7 @@ import {
  */
 
 const fixtureManager = inject("fixtureManager");
+const serverLogPath = inject("serverLogPath");
 const unique = () => randomUUID().slice(0, 8);
 
 /** The built application's id for each server action, by its exported name. */
@@ -314,11 +317,14 @@ describe("a session without its second factor", () => {
 });
 
 describe("a post from outside the application", () => {
+  /** How often the server log shows Next.js refusing an action request before any action ran. */
+  const nextRefusals = () =>
+    readFileSync(serverLogPath, "utf8").split("Invalid Server Actions request").length - 1;
+
   it.each([
     ["no Origin", { origin: null }],
-    ["a foreign Origin", { origin: "https://elsewhere.example.com" }],
     ["a cross-site fetch", { site: "cross-site" }],
-  ])("with %s reaches no change", async (_case, options) => {
+  ])("with %s is refused by the action's own check, with no change", async (_case, options) => {
     const page = `/admin/people/${personId}/edit/details`;
     const version = await versionOf(personId);
     const before = await eventCount(personId);
@@ -329,8 +335,72 @@ describe("a post from outside the application", () => {
       details(personId, version, `Outside${unique()}`),
       options,
     );
-    expect(posted.kind).not.toBe("ok");
-    expect(posted.status === 200 ? posted.kind : "refused").toMatch(/^(forbidden|refused)$/);
+    expect(posted.status).toBe(200);
+    expect(posted.kind, JSON.stringify(posted.result)).toBe("forbidden");
+    expect(await versionOf(personId)).toBe(version);
+    expect(await eventCount(personId)).toBe(before);
+  });
+
+  it("with a foreign Origin is refused by Next.js before the action runs, with no change", async () => {
+    const page = `/admin/people/${personId}/edit/details`;
+    const version = await versionOf(personId);
+    const before = await eventCount(personId);
+    const refusals = nextRefusals();
+    const posted = await post(
+      managerBrowser,
+      "updateDetailsAction",
+      page,
+      details(personId, version, `Foreign${unique()}`),
+      { origin: "https://elsewhere.example.com" },
+    );
+    expect(posted.kind).toBeNull();
+    expect(posted.status).toBe(500);
+    // Only this refusal explains the error: an action that failed would answer 200 with a result.
+    await expect.poll(nextRefusals).toBe(refusals + 1);
+    expect(await versionOf(personId)).toBe(version);
+    expect(await eventCount(personId)).toBe(before);
+  });
+});
+
+describe("accounts that are not HR members", () => {
+  const routes = () => [
+    `/admin/people/${personId}/edit/details`,
+    `/admin/people/${personId}/edit/organisation`,
+    `/admin/people/${personId}/edit/leave`,
+    `/admin/people/new?manager=${rootId}`,
+  ];
+
+  it.each([
+    ["an employee", async () => signedInBrowser(await createTestUser("employee", "people-edit"))],
+    ["a manager", async () => signedInBrowser(await createTestUser("manager", "people-edit"))],
+    [
+      "a disabled HR member",
+      async () => {
+        const member = await seedHrAccount("people-edit-disabled", true);
+        const browser = await signedInBrowser(member);
+        await disableMembershipOnly(member);
+        return browser;
+      },
+    ],
+  ])("%s is sent away from every edit route, and its post is forbidden", async (_case, open) => {
+    const browser = await open();
+    for (const path of routes()) {
+      const response = await browser.get(path);
+      expect(response.status, path).toBe(307);
+      expect(response.location, path).toBe("/access-denied");
+      expect(response.body, path).not.toContain("data-action=");
+    }
+    const page = `/admin/people/${personId}/edit/details`;
+    const version = await versionOf(personId);
+    const before = await eventCount(personId);
+    const posted = await post(
+      browser,
+      "updateDetailsAction",
+      page,
+      details(personId, version, `Refused${unique()}`),
+    );
+    expect(posted.status).toBe(200);
+    expect(posted.kind, JSON.stringify(posted.result)).toBe("forbidden");
     expect(await versionOf(personId)).toBe(version);
     expect(await eventCount(personId)).toBe(before);
   });

@@ -106,7 +106,7 @@ describe("a refused change's message", () => {
   const back = encodeURIComponent(page);
 
   it.each([
-    [{ kind: "signed-out" }, `/auth/login?returnTo=${back}`],
+    [{ kind: "signed-out" }, `/login?next=${back}`],
     [{ kind: "second-factor" }, `/auth/two-factor?returnTo=${back}`],
     [{ kind: "reauthenticate", to: "/auth/two-factor?reason=fresh" }, "reason=fresh"],
     [{ kind: "conflict", message: "The person was changed by someone else." }, `href="${page}"`],

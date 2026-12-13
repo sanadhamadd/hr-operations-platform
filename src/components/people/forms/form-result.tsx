@@ -29,7 +29,7 @@ export function FormResult({
   const link = (() => {
     switch (result.kind) {
       case "signed-out":
-        return <a href={`/auth/login?returnTo=${back}`}>Sign in</a>;
+        return <a href={`/login?next=${back}`}>Sign in</a>;
       case "second-factor":
         return <a href={`/auth/two-factor?returnTo=${back}`}>Enter a code</a>;
       case "reauthenticate":
