@@ -4,9 +4,9 @@
  *
  * The users' passwords live in .env.data beside the root password: generated on the first run,
  * never in .env or .env.local, which Next.js loads into the application. Only the three
- * connection strings the application needs are written to .env.local. The provisioner's connection
- * string goes into .env.data with the passwords, since only the command line uses it. Nothing
- * secret is printed.
+ * connection strings the application needs are written to .env.local. The provisioner's and the
+ * indexer's connection strings go into .env.data with the passwords, since only the command line
+ * and the indexer process use them. Nothing secret is printed.
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,6 +23,7 @@ export const passwordKeys = {
   adminPassword: "MONGODB_ADMIN_PASSWORD",
   provisionerPassword: "MONGODB_PROVISIONER_PASSWORD",
   contentAdminPassword: "MONGODB_CONTENT_ADMIN_PASSWORD",
+  indexerPassword: "MONGODB_INDEXER_PASSWORD",
 } as const;
 
 type Passwords = Record<keyof typeof passwordKeys, string>;
@@ -84,6 +85,11 @@ export function provisionerConnection(database: string, passwords: Passwords, po
   return localUrl(database, port, "hr-provisioner", passwords.provisionerPassword);
 }
 
+/** The indexer's connection string, which never goes to the application either. */
+export function indexerConnection(database: string, passwords: Passwords, port: string) {
+  return localUrl(database, port, "hr-indexer", passwords.indexerPassword);
+}
+
 /**
  * Sets MONGODB_URL, MONGODB_PEOPLE_ADMIN_URL and MONGODB_CONTENT_ADMIN_URL in an env file, keeping
  * every other line.
@@ -100,6 +106,11 @@ export function writeAppUrls(file: string, connection: ReturnType<typeof appConn
 /** Sets MONGODB_PROVISIONER_URL in .env.data, which Next.js never loads, keeping every other line. */
 export function writeProvisionerUrl(file: string, url: string): void {
   setLines(file, { MONGODB_PROVISIONER_URL: url });
+}
+
+/** Sets MONGODB_INDEXER_URL in .env.data, keeping every other line. */
+export function writeIndexerUrl(file: string, url: string): void {
+  setLines(file, { MONGODB_INDEXER_URL: url });
 }
 
 function setLines(file: string, lines: Record<string, string>): void {
@@ -146,6 +157,7 @@ if (isEntryPoint) {
           adminPassword: secret(),
           provisionerPassword: secret(),
           contentAdminPassword: secret(),
+          indexerPassword: secret(),
         }
       : passwordsIn(join(process.cwd(), ".env.data"));
 
@@ -156,16 +168,18 @@ if (isEntryPoint) {
     const connection = appConnection(database, passwords, port);
 
     const provisionerUrl = provisionerConnection(database, passwords, port);
+    const indexerUrl = indexerConnection(database, passwords, port);
     // A test suite's settings file (owner-only, temporary) also carries the provisioner's URL, for
     // its fixtures; the suite never passes it to the application, whose client refuses it. A
     // developer's goes to .env.data alone, never to .env.local.
     if (generateInto) {
-      writeFileSync(generateInto, JSON.stringify({ ...connection, provisionerUrl }), {
+      writeFileSync(generateInto, JSON.stringify({ ...connection, provisionerUrl, indexerUrl }), {
         mode: 0o600,
       });
     } else {
       writeAppUrls(join(process.cwd(), ".env.local"), connection);
       writeProvisionerUrl(join(process.cwd(), ".env.data"), provisionerUrl);
+      writeIndexerUrl(join(process.cwd(), ".env.data"), indexerUrl);
     }
     console.log(
       `Set up ${database}: roles and users up to date, ` +

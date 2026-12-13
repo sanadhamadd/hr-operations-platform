@@ -75,6 +75,13 @@ export const collections = {
   faqs: "faqs",
   /** Every version of every FAQ: one snapshot per change, never edited or removed. */
   faqVersions: "faqVersions",
+  /**
+   * The searchable text of published policy sections and readable FAQs, built from the content
+   * outbox by the indexer and rebuilt from the current record, so it can always be recreated.
+   */
+  knowledgeChunks: "knowledgeChunks",
+  /** The indexer's own state: where in the content outbox it has read up to. */
+  indexerState: "indexerState",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -97,6 +104,8 @@ export const applicationCollections: readonly string[] = [
   collections.contentEvents,
   collections.faqs,
   collections.faqVersions,
+  collections.knowledgeChunks,
+  collections.indexerState,
 ];
 
 /**

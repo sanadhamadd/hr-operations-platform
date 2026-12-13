@@ -180,7 +180,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13],
+      applied: [8, 9, 10, 11, 12, 13, 14],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -199,7 +199,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13],
+      applied: [8, 9, 10, 11, 12, 13, 14],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -216,7 +216,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
     ]);
   });
 });
@@ -260,7 +260,7 @@ describe("migration 12", () => {
       faqs.insertOne(faq({ status: "needs_review", review: review() })),
     ).rejects.toMatchObject({ code: 121 });
 
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [12, 13] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [12, 13, 14] });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
       faqs.insertOne(faq({ status: "needs_review", review: review() })),
@@ -315,7 +315,7 @@ describe("migration 13", () => {
       policies.updateOne({ _id: existing as never }, { $inc: { linkGuard: 1 } }),
     ).rejects.toMatchObject({ code: 121 });
 
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [13] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [13, 14] });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
       policies.updateOne({ _id: existing as never }, { $inc: { linkGuard: 1 } }),
@@ -329,6 +329,84 @@ describe("migration 13", () => {
     }
   });
 });
+
+describe("migration 14", () => {
+  const chunk = (sourceId: unknown, change: Document = {}): Document => ({
+    kind: "faq_answer",
+    sourceId,
+    key: "answer",
+    audiences: ["all"],
+    sourceVersion: 1,
+    text: "How many days?\n\nTwenty-five.",
+    needsReview: false,
+    updatedAt: new Date(),
+    ...change,
+  });
+
+  it("adds the chunks, one per piece of a source, with strict validators", async () => {
+    const db = await freshDatabase("knowledge_chunks", migrations);
+    const newId = await idFactory(db.root);
+    const chunks = db.root.collection(collections.knowledgeChunks);
+    const [info] = await db.admin.listCollections({ name: collections.knowledgeChunks }).toArray();
+    expect((info as { options?: Document }).options).toMatchObject({
+      validationLevel: "strict",
+      validationAction: "error",
+    });
+    expect((await chunks.indexes()).map((index) => index.name).sort()).toEqual([
+      "_id_",
+      "kind_source_key_unique",
+      "source",
+    ]);
+
+    const sourceId = newId();
+    await chunks.insertOne(chunk(sourceId));
+    await expect(chunks.insertOne(chunk(sourceId))).rejects.toMatchObject({ code: 11000 });
+    await expect(
+      chunks.insertOne(
+        chunk(sourceId, { key: phrasing, embedding: [0.5, 1.5], embeddingModel: "m" }),
+      ),
+    ).resolves.toBeTruthy();
+    for (const change of [
+      { kind: "open_question" },
+      { key: "not-a-key" },
+      { audiences: [] },
+      { sourceVersion: 0 },
+      { text: "" },
+      { embedding: [0.5] },
+      { embeddingModel: "m" },
+      { embedding: ["0.5"], embeddingModel: "m" },
+      { draft: true },
+    ]) {
+      await expect(chunks.insertOne(chunk(newId(), change))).rejects.toMatchObject({ code: 121 });
+    }
+  });
+
+  it("adds the indexer's state: its place in the outbox, and each source's built version", async () => {
+    const db = await freshDatabase("indexer_state", migrations);
+    const state = db.root.collection(collections.indexerState);
+    const at = new Date();
+    await state.insertOne({
+      _id: "contentEvents" as never,
+      resumeToken: { _data: "82" },
+      updatedAt: at,
+    });
+    await state.insertOne({
+      _id: "faq:0123456789abcdef01234567" as never,
+      sourceVersion: 3,
+      updatedAt: at,
+    });
+    for (const record of [
+      { _id: "contentEvents2", resumeToken: {}, updatedAt: at },
+      { _id: "policy:0123456789abcdef01234567", updatedAt: at },
+      { _id: "policy:0123456789abcdef01234567", resumeToken: {}, updatedAt: at },
+      { _id: "people:0123456789abcdef01234567", sourceVersion: 1, updatedAt: at },
+    ]) {
+      await expect(state.insertOne(record as never)).rejects.toMatchObject({ code: 121 });
+    }
+  });
+});
+
+const phrasing = "0123456789abcdef";
 
 describe("the migration runner", () => {
   it("applies pending migrations in order and records each one", async () => {
