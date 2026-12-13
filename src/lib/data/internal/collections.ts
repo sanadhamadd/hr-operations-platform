@@ -68,6 +68,13 @@ export const collections = {
    * history. Insert-only.
    */
   contentEvents: "contentEvents",
+  /**
+   * Answers to common questions, each with the audiences who may read it. Its version moves on
+   * every change, which guards concurrent edits; current names its newest snapshot.
+   */
+  faqs: "faqs",
+  /** Every version of every FAQ: one snapshot per change, never edited or removed. */
+  faqVersions: "faqVersions",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -88,6 +95,8 @@ export const applicationCollections: readonly string[] = [
   collections.policies,
   collections.policyVersions,
   collections.contentEvents,
+  collections.faqs,
+  collections.faqVersions,
 ];
 
 /**

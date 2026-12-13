@@ -175,7 +175,9 @@ describe("migration 8", () => {
       code: 121,
     });
 
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [8, 9, 10] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
+      applied: [8, 9, 10, 11],
+    });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
     );
@@ -192,7 +194,9 @@ describe("migration 8", () => {
     expect(
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [8, 9, 10] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
+      applied: [8, 9, 10, 11],
+    });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
     await expect(uses.insertOne({ _id, usedAt: new Date() })).resolves.toMatchObject({
@@ -207,7 +211,9 @@ describe("migration 8", () => {
   });
 
   it("is listed before the enrolment grants", () => {
-    expect(migrations.map((migration) => migration.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(migrations.map((migration) => migration.id)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+    ]);
   });
 });
 

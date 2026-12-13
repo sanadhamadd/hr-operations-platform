@@ -8,6 +8,7 @@ import { teamIndexMigration } from "./0007-team-index";
 import { factorTrustPasswordExpiryMigration } from "./0008-factor-trust-password-expiry";
 import { enrolmentGrantsMigration } from "./0009-enrolment-grants";
 import { policiesMigration } from "./0010-policies";
+import { faqsMigration } from "./0011-faqs";
 import type { Migration } from "./types";
 
 export {
@@ -32,6 +33,7 @@ export const migrations: readonly Migration[] = [
   factorTrustPasswordExpiryMigration,
   enrolmentGrantsMigration,
   policiesMigration,
+  faqsMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
