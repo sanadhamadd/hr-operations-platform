@@ -226,6 +226,7 @@ describe("publishing a policy", () => {
     expect((await eventsOf(onA)).at(-1)).toMatchObject({ kind: "faq.flagged" });
     const publishAudit = (await auditOf(policy.policyId)).at(-1);
     expect(publishAudit).toMatchObject({ action: "policy.publish" });
+    expect(publishAudit?.after.flaggedFaqs.map(String)).toEqual([onA]);
     expect(done.flaggedFaqIds).toEqual([onA]);
   });
 

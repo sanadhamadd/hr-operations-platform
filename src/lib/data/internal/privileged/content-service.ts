@@ -576,6 +576,7 @@ export function createContentService({
           },
           $unset: { draft: "" },
         });
+        const flagged = await flagStaleFaqs(tx, actor, policyId, stale, versionId, now);
         await record(tx, actor, {
           action: "policy.publish",
           policyId,
@@ -583,12 +584,11 @@ export function createContentService({
             version: expectedVersion,
             ...(previous ? { number: previous.number, versionId: previous.versionId } : {}),
           },
-          after: { version, number, versionId },
+          after: { version, number, versionId, flaggedFaqs: flagged },
           kind: "policy.published",
           versionId,
           at: now,
         });
-        const flagged = await flagStaleFaqs(tx, actor, policyId, stale, versionId, now);
         return {
           version,
           number,
