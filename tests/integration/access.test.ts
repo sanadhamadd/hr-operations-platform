@@ -180,7 +180,7 @@ describe("an active HR administrator", () => {
 describe("sign-in outcomes", () => {
   it("lands each role in its own portal", async () => {
     expect((await signIn(new Browser(), employee)).location).toBe("/chat");
-    // A password sign-in leaves HR at aal1, which goes on to the challenge (T10a2).
+    // A password sign-in leaves HR at aal1, which goes on to the challenge.
     expect((await signIn(new Browser(), hrAdmin)).location).toBe("/auth/two-factor");
   });
 

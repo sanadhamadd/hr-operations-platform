@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 /**
  * Runs data:setup into a temporary settings file, reads it and deletes it at once: it holds four
- * connection strings, the provisioner's among them (Hunter T6a5 L1).
+ * connection strings, the provisioner's among them.
  */
 function setUp(database: string) {
   const directory = mkdtempSync(join(tmpdir(), "hr-data-setup-"));

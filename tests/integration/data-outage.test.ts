@@ -9,10 +9,10 @@ import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { Browser, createTestUser, deleteTestUsers, publicClient, type TestUser } from "./support";
 
 /*
- * Fails closed when MongoDB cannot be reached, through a real application server (Hunter T6b2c 3).
+ * Fails closed when MongoDB cannot be reached, through a real application server.
  * This file starts its own server whose MongoDB URL points at a closed local port, rather than
  * stopping the shared container, so it changes nothing other files rely on and may run in any
- * order (Day 3 audit C8). Every answer must come within a bounded time, never hang.
+ * order. Every answer must come within a bounded time, never hang.
  */
 
 /** A local port nothing listens on: bound, then released. */

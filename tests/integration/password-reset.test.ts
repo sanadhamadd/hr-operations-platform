@@ -200,7 +200,7 @@ describe("requesting a password reset", () => {
   // Timing is compared between groups, not single requests: one request slowed by a loaded
   // machine moved a single-sample spread past its bound, while a route that waited for the email
   // would slow every known sample. Each known account is asked once, since after three sends an
-  // address stops sending, which would hide the very difference this looks for (T11a).
+  // address stops sending, which would hide the very difference this looks for.
   it("takes no longer for known addresses than for unknown ones", { timeout: 60_000 }, async () => {
     const samples = 5;
     const knownUsers = [];
@@ -268,7 +268,7 @@ describe("requesting a password reset", () => {
     expect(await emailCount(user.email)).toBe(0);
   });
 
-  // Known gap, left to the invitation lifecycle task (T8c), which runs on the privileged path: the
+  // Known gap, left to the invitation lifecycle task, which runs on the privileged path: the
   // Auth server sends a reset to an invited user who has not accepted yet, and the link activates
   // the account outside the invitation flow (its expiry and any cancellation). Telling such a user
   // apart before sending needs the secret-key lookup, which does not belong in a public route.

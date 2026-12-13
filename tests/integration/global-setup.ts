@@ -28,7 +28,7 @@ declare module "vitest" {
     fixtureManager: string;
     fixtureHrEmail: string;
     fixtureHrPassword: string;
-    /** The root HR's trusted TOTP factor (T10a1b). */
+    /** The root HR's trusted TOTP factor. */
     fixtureHrFactorId: string;
     /** Its secret, provided only so expectNoCredentialLeaks can look for it. */
     fixtureHrTotpSecret: string;
@@ -112,10 +112,10 @@ function setUpMongo(): Record<string, string> {
 }
 
 /**
- * The documented first-HR path on a freshly seeded database (Hunter T6a3 L3): an account for the
+ * The documented first-HR path on a freshly seeded database: an account for the
  * seeded root, given hr and people.manage through the command line's own functions. The root is
  * then a valid manager for every fixture person. It enrols a real TOTP factor and the provisioner
- * trusts it, as for every HR account the tests make (T10a1b).
+ * trusts it, as for every HR account the tests make.
  */
 async function attachFirstHr(status: SupabaseStatus, provisionerUrl: string) {
   const stores = openStores({
@@ -220,7 +220,7 @@ export default async function setup(project: TestProject) {
   return async () => {
     server.kill();
     await fixtureHr.remove();
-    // The per-run database, its users and its data go with the run (Hunter T6a5 L1).
+    // The per-run database, its users and its data go with the run.
     execFileSync("npm", ["run", "--silent", "data:setup", "--", "--drop-test-database"], {
       env: { ...process.env, MONGODB_DATABASE: mongoDatabase },
       stdio: ["ignore", "pipe", "pipe"],

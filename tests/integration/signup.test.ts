@@ -80,7 +80,7 @@ describe("browser bundles", () => {
 
     expect(text).not.toContain("SUPABASE_SECRET_KEY");
     expect(text).not.toContain("sb_secret_");
-    // Built, not written out: it is mentioned here, never called (Hunter T7 plan L4a).
+    // Built, not written out: it is mentioned here, never called.
     expect(text).not.toContain(["provision", "membership"].join("_"));
     expect(text).not.toContain(publishableKey);
     expect(text).not.toContain("SUPABASE_PUBLISHABLE_KEY");
