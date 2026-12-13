@@ -38,7 +38,7 @@ export function safeRedirectPath<T extends string | null>(
 export const requestPathHeader = "x-request-path";
 
 /** The application pages a sign-in or a second-factor challenge may return to. */
-const returnablePages = ["/chat", "/forms", "/requests", "/policies", "/admin"];
+const returnablePages = ["/chat", "/forms", "/requests", "/policies", "/faq", "/admin"];
 
 /** The password form, a return target only for a recovery session (see safeReturnTo). */
 export const setPasswordPath = "/auth/set-password";

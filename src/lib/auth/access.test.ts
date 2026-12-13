@@ -95,6 +95,8 @@ describe("isProtectedPath", () => {
     "/requests",
     "/policies",
     "/policies/annual-leave",
+    "/faq",
+    "/faq/64b7f0c2a1b2c3d4e5f60710",
     "/admin",
     "/admin/people",
     "/api/session",
@@ -111,6 +113,7 @@ describe("isProtectedPath", () => {
     "/chatter",
     "/administrator",
     "/policiesx",
+    "/faqx",
   ])("does not require a session for %s", (path) => {
     expect(isProtectedPath(path)).toBe(false);
   });
