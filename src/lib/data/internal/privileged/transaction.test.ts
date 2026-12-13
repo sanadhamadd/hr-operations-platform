@@ -4,7 +4,7 @@ import { join, relative, sep } from "node:path";
 import type { ClientSession, Db } from "mongodb";
 import { describe, expect, it } from "vitest";
 
-import { provisionerContext, transactionContext } from "./transaction";
+import { contentContext, provisionerContext, transactionContext } from "./transaction";
 
 const root = process.cwd();
 const toPosix = (path: string) => path.split(sep).join("/");
@@ -83,6 +83,46 @@ describe("the transaction context", () => {
         options: expect.objectContaining({ session }),
       },
     ]);
+  });
+
+  it("gives the content service policies to write, appends only, and its actor's records to read", async () => {
+    const { db, calls } = fakeDatabase();
+    const tx = contentContext(db, session);
+    expect(Object.keys(tx).sort()).toEqual(
+      [
+        "auditEvents",
+        "contentEvents",
+        "memberships",
+        "people",
+        "policies",
+        "policyVersions",
+      ].sort(),
+    );
+    expect(Object.keys(tx.policies).sort()).toEqual(methods);
+    // Published versions are snapshots: no update of any kind is reachable.
+    expect(Object.keys(tx.policyVersions).sort()).toEqual(["findMany", "findOne", "insertOne"]);
+    expect(Object.keys(tx.auditEvents)).toEqual(["insertOne"]);
+    expect(Object.keys(tx.contentEvents)).toEqual(["insertOne"]);
+    expect(Object.keys(tx.memberships).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
+    expect(Object.keys(tx.people).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
+    for (const handle of Object.values(tx)) expect(Object.isFrozen(handle)).toBe(true);
+    await tx.contentEvents.insertOne({ kind: "policy.created" }, {
+      session: { id: "other" },
+    } as never);
+    expect(calls).toEqual([
+      {
+        collection: "contentEvents",
+        method: "insertOne",
+        options: expect.objectContaining({ session }),
+      },
+    ]);
+  });
+
+  it("lets only the content service open a content transaction", () => {
+    const callers = applicationFiles
+      .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
+      .filter((file) => readFileSync(join(root, file), "utf8").includes("inContentTransaction"));
+    expect(callers).toEqual(["src/lib/data/internal/privileged/content-service.ts"]);
   });
 
   it("records a password expiry's use as one insert, in the transaction's session", async () => {

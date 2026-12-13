@@ -116,6 +116,23 @@ export type ProvisionerTx = Omit<Tx, "permissions"> & {
   enrolmentGrants: Handle;
 };
 
+/** A collection the transaction may append to and read, but never change. */
+export type AppendHandle = Pick<Handle, "findOne" | "findMany" | "insertOne">;
+
+/**
+ * The content service's context: policies are writable; published versions, audit events and the
+ * outbox can only be appended to; the acting user's membership and person are read-only. It has no
+ * guard to touch and no people or membership write, and the database role behind it grants no more.
+ */
+export type ContentTx = {
+  memberships: ReadHandle;
+  people: ReadHandle;
+  policies: Handle;
+  policyVersions: AppendHandle;
+  auditEvents: Pick<Handle, "insertOne">;
+  contentEvents: Pick<Handle, "insertOne">;
+};
+
 function bind(
   collection: Collection<StoredDocument>,
   session: ClientSession,
@@ -242,6 +259,28 @@ export function provisionerContext(
   });
 }
 
+/** The content service's context for one attempt. Exported for the shape tests only. */
+export function contentContext(
+  db: Db,
+  session: ClientSession,
+  assertOpen: () => void = () => {},
+): ContentTx {
+  const handle = (name: string) => bind(db.collection<StoredDocument>(name), session, assertOpen);
+  const versions = handle(collections.policyVersions);
+  return Object.freeze({
+    memberships: readOnly(handle(collections.memberships)),
+    people: readOnly(handle(collections.people)),
+    policies: handle(collections.policies),
+    policyVersions: Object.freeze({
+      findOne: versions.findOne,
+      findMany: versions.findMany,
+      insertOne: versions.insertOne,
+    }),
+    auditEvents: Object.freeze({ insertOne: handle(collections.auditEvents).insertOne }),
+    contentEvents: Object.freeze({ insertOne: handle(collections.contentEvents).insertOne }),
+  });
+}
+
 /** A transaction, with every retry, ran past its time limit and was abandoned. */
 export class TransactionTimeLimit extends Error {
   constructor(limitMs: number) {
@@ -320,6 +359,19 @@ export function inProvisionerTransaction<T>(
   options: { timeLimitMs?: number } = {},
 ): Promise<T> {
   return run(client, database, provisionerContext, work, options);
+}
+
+/**
+ * The same transaction for the content service, over the content admin user's client. Nothing else
+ * may call it (scan in transaction.test.ts).
+ */
+export function inContentTransaction<T>(
+  client: MongoClient,
+  database: string,
+  work: (tx: ContentTx) => Promise<T>,
+  options: { timeLimitMs?: number } = {},
+): Promise<T> {
+  return run(client, database, contentContext, work, options);
 }
 
 async function run<C, T>(
