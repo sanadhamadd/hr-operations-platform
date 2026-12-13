@@ -147,11 +147,17 @@ describe("privileged credential isolation", () => {
 
   const contentServiceModule = "src/lib/data/internal/privileged/content-service";
   const policyChangesModule = "src/lib/data/access/policy-changes";
+  const faqChangesModule = "src/lib/data/access/faq-changes";
 
-  it("lets only the policy changes load the content service", () => {
+  it("lets only the policy and FAQ changes load the content service", () => {
     expect(loadersOf(contentServiceModule, sources())).toEqual([
+      "src/lib/data/access/faq-changes.ts",
       "src/lib/data/access/policy-changes.ts",
     ]);
+  });
+
+  it("lets only the HR FAQ actions load the FAQ changes", () => {
+    expect(loadersOf(faqChangesModule, sources())).toEqual(["src/app/admin/faq/actions.ts"]);
   });
 
   it("lets only the HR policy actions load the policy changes", () => {
@@ -176,6 +182,7 @@ describe("privileged credential isolation", () => {
       "src/app/admin/people/actions.ts",
       "src/app/admin/people/action-results.ts",
       "src/app/admin/policies/actions.ts",
+      "src/app/admin/faq/actions.ts",
     ]) {
       const source = readFileSync(path, "utf8");
       expect(source, path).not.toContain("MONGODB_PEOPLE_ADMIN_URL");

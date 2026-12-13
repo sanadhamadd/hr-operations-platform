@@ -1,0 +1,115 @@
+import "server-only";
+
+import { assertFreshProof, type FreshProof } from "@/lib/auth/session";
+
+import { assertCapabilities, DataUnavailable, type Capabilities } from "../internal/policy";
+import {
+  contentService,
+  ContentServiceError,
+  type FaqInput,
+} from "../internal/privileged/content-service";
+import { actingUserFor } from "./acting-user";
+
+/*
+ * The changes HR makes to FAQs, one function per kind. An FAQ has no draft: a change reaches the
+ * members it is for at once, so every change is treated as publishing and needs a recent code.
+ * Each checks the viewer's capabilities, the fresh proof and that the viewer is an HR member, then
+ * makes exactly one content-service call, which records the action's request id in its audit
+ * event. The service checks the actor again in its transaction.
+ */
+
+/** How recent the code behind each change must be, in seconds. */
+export const freshFaqChanges = Object.freeze({ createFaq: 300, editFaq: 300, restoreFaq: 300 });
+
+export type FaqChangeRefusalCode = ContentServiceError["code"] | "unavailable";
+
+/** A change the service or the data layer refused; the action maps the code to its message. */
+export class FaqChangeRefused extends Error {
+  constructor(
+    readonly code: FaqChangeRefusalCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "FaqChangeRefused";
+  }
+}
+
+async function change<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (error instanceof ContentServiceError) {
+      throw new FaqChangeRefused(error.code, error.message);
+    }
+    if (error instanceof DataUnavailable) {
+      throw new FaqChangeRefused("unavailable", "The records could not be reached.");
+    }
+    throw error;
+  }
+}
+
+/** The FAQ's own fields, and nothing else the caller added. */
+const contentOf = (input: FaqInput): FaqInput => ({
+  question: input.question,
+  answer: input.answer,
+  audiences: input.audiences,
+  phrasings: input.phrasings,
+  linkedSections: input.linkedSections,
+});
+
+function actorFor(proof: FreshProof, caps: Capabilities, window: number) {
+  assertCapabilities(caps);
+  assertFreshProof(proof, caps, window);
+  if (!caps.isHr) {
+    throw new FaqChangeRefused("not_authorized", "Only HR members may change FAQs.");
+  }
+  return actingUserFor(caps);
+}
+
+export function createFaq(
+  proof: FreshProof,
+  caps: Capabilities,
+  input: FaqInput,
+  options: { requestId: string },
+) {
+  const user = actorFor(proof, caps, freshFaqChanges.createFaq);
+  return change(() =>
+    contentService().createFaq(user, contentOf(input), { requestId: options.requestId }),
+  );
+}
+
+export function editFaq(
+  proof: FreshProof,
+  caps: Capabilities,
+  faqId: string,
+  version: number,
+  input: FaqInput,
+  options: { reason: string; requestId: string },
+) {
+  const user = actorFor(proof, caps, freshFaqChanges.editFaq);
+  return change(() =>
+    contentService().editFaq(user, faqId, version, contentOf(input), {
+      reason: options.reason,
+      requestId: options.requestId,
+    }),
+  );
+}
+
+export function restoreFaq(
+  proof: FreshProof,
+  caps: Capabilities,
+  faqId: string,
+  version: number,
+  number: number,
+  options: { reason: string; requestId: string },
+) {
+  const user = actorFor(proof, caps, freshFaqChanges.restoreFaq);
+  return change(() =>
+    contentService().restoreFaq(user, faqId, version, number, {
+      reason: options.reason,
+      requestId: options.requestId,
+    }),
+  );
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
