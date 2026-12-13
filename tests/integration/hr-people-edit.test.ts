@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
@@ -42,6 +43,15 @@ const actionIds = (() => {
   return ids;
 })();
 
+/**
+ * The reply encoder Next.js ships for its own client, so a post is the body the browser's form
+ * sends. It writes the form's entries before the root entry that refers to them; the server
+ * decodes the body as it streams in, so a hand-made body with the root first arrives empty.
+ */
+const { encodeReply } = createRequire(import.meta.url)(
+  "next/dist/compiled/react-server-dom-turbopack/client.node",
+) as { encodeReply: (value: unknown) => Promise<FormData | string> };
+
 type Posted = { status: number; kind: string | null; result: Record<string, unknown> | null };
 
 /**
@@ -57,11 +67,9 @@ async function post(
 ): Promise<Posted> {
   const id = actionIds.get(action);
   if (!id) throw new Error(`The build has no ${action}.`);
-  const body = new FormData();
-  // React's reply encoding: the root lists the arguments, and "$K1" is the form whose entries
-  // follow under the "_1_" prefix.
-  body.set("0", JSON.stringify([null, "$K1"]));
-  for (const [name, value] of Object.entries(fields)) body.set(`_1_${name}`, value);
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) form.set(name, value);
+  const body = await encodeReply([null, form]);
   const headers: Record<string, string> = { "next-action": id, accept: "text/x-component" };
   if (origin) headers.origin = origin;
   const sameSite = origin === new URL(appUrl).origin ? "same-origin" : "cross-site";
