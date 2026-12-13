@@ -202,7 +202,7 @@ const violations = (file: string) => violationsIn(file, readFileSync(join(root, 
 
 // Spellings that all reach an internal module, and must all be refused by both guards.
 const internalSpellings: [file: string, specifier: string][] = [
-  // Suffixed spellings resolve to the same module (Hunter T9 M1).
+  // Suffixed spellings resolve to the same module.
   ["src/app/example/route.ts", "@/lib/data/internal/client.mts"],
   ["src/app/example/route.ts", "@/lib/data/internal/migrations/index.ts"],
   ["src/app/example/route.ts", "../../lib/data/internal/client.ts"],
@@ -480,7 +480,7 @@ describe("the no-restricted-imports rule", { timeout: 30_000 }, () => {
     ["src/lib/auth/access.ts", 'import { value } from "@/lib/data/internal/policy";'],
     ["src/lib/auth/session.test.ts", 'import { value } from "@/lib/data/internal/policy";'],
     ["src/lib/auth/session.ts", 'import { value } from "@/lib/data/internal/client";'],
-    // The account-states suite's exception is exact too: one file, two modules (Hunter T6b1 M2).
+    // The account-states suite's exception is exact too: one file, two modules.
     ["tests/integration/session.test.ts", 'import { value } from "@/lib/data/internal/policy";'],
     [
       "tests/integration/account-states.test.ts",
@@ -499,7 +499,7 @@ describe("the no-restricted-imports rule", { timeout: 30_000 }, () => {
 /**
  * The access matrix's meta-test discovers modules at the top level of src/lib/data/access, by
  * .ts file name. A subfolder or a .tsx file there would hold access functions it never sees, so
- * the layout itself is checked (Hunter T5b M1).
+ * the layout itself is checked.
  */
 function accessLayoutViolations(entries: { name: string; isDirectory: boolean }[]): string[] {
   return entries.flatMap(({ name, isDirectory }) => {

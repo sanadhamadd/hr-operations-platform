@@ -41,8 +41,8 @@ const provisionerFile = "src/lib/data/internal/provisioner/provisioner.ts";
 
 describe("the provisioner connection", () => {
   // data:setup writes the value into .env.data for the command line; it never reads it.
-  // The application's client names it only to refuse it (Hunter T6a3 L1); the provisioning
-  // command line reads it from .env.data to open the provisioner (Hunter T6a4 L4).
+  // The application's client names it only to refuse it; the provisioning
+  // command line reads it from .env.data to open the provisioner.
   const readers = [
     "src/lib/auth/provisioning.ts",
     provisionerFile,
@@ -109,13 +109,12 @@ describe("the provisioner module", () => {
 
 /*
  * trustFactors decides which authenticators count for HR access. Today only the test fixtures call
- * it; a command-line or application caller must be a reviewed change that adds itself here
- * (Hunter T10a1b L6).
+ * it; a command-line or application caller must be a reviewed change that adds itself here.
  */
 describe("the trust writer", () => {
   /**
    * The identifier itself, however it is reached: a method call, a destructured or renamed
-   * binding, or a bracketed name (C's T10a1b nit). The provisioner, which defines it, is the one
+   * binding, or a bracketed name. The provisioner, which defines it, is the one
    * file allowed to name it.
    */
   const trustWriter = /\btrustFactors\b/;

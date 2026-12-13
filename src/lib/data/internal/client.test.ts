@@ -10,7 +10,7 @@ const settings = (port: number, database: string) => ({
   MONGODB_DATABASE: database,
 });
 
-describe("getDatabase (Hunter T5a L2)", () => {
+describe("getDatabase", () => {
   it("returns the same handle for the same settings", () => {
     expect(getDatabase(settings(27101, "cache_a"))).toBe(getDatabase(settings(27101, "cache_a")));
   });
@@ -26,7 +26,7 @@ describe("getDatabase (Hunter T5a L2)", () => {
     expect(otherServer.client).not.toBe(first.client);
   });
 
-  it("refuses to start with the provisioner's connection string present (Hunter T6a3 L1)", () => {
+  it("refuses to start with the provisioner's connection string present", () => {
     const env = {
       ...settings(27105, "cache_e"),
       MONGODB_PROVISIONER_URL: "mongodb://hr-provisioner:secret@127.0.0.1:27105/",

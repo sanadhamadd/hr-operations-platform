@@ -193,7 +193,7 @@ async function loadActor(tx: Tx, user: ActingUser): Promise<Actor> {
 export type LeaveOptions = { reassignTo?: string };
 
 /**
- * How a change may touch employment status (Hunter T8b H1, T8b1 N1). employmentStatus and leftOn
+ * How a change may touch employment status. employmentStatus and leftOn
  * are refused unless `statusChange` is given, so only the status actions (terminate, return,
  * leave) change status. Each names the statuses the person may be in now (`from`) and the
  * statuses the change may leave them in (`to`); both are checked inside the transaction, so a
@@ -335,7 +335,7 @@ function accountId(value: unknown): string {
   return value;
 }
 
-/** Refuses role hr from the application (decisions.md, Q1): it comes from the command line. */
+/** Refuses role hr from the application: it comes from the command line, next to people.manage. */
 function assertAppRole(role: unknown): asserts role is Role {
   if (!roles.includes(role as string)) fail("invalid_input", "Unknown role.");
   if (role === "hr") {
@@ -436,7 +436,7 @@ async function changeMembership(
   const granted = await holdsPeopleManage(tx, userId);
   // A grant only the command line may change must not lapse and later revive through the app:
   // demoting or disabling its holder would leave a dormant grant that a promotion or re-enable
-  // would bring back without the command line (Hunter T6a2 M1).
+  // would bring back without the command line.
   if (granted && (next.role !== "hr" || next.status !== "active")) {
     fail(
       "revoke_first",
@@ -505,7 +505,7 @@ function membershipEvent(
 }
 
 /**
- * Refuses a client that is not authenticated as the people admin user of `database` (Hunter M4).
+ * Refuses a client that is not authenticated as the people admin user of `database`.
  * The driver authenticates exactly as these credentials or not at all, so checking them at
  * start-up proves which user every operation runs as. The message names no URL or credential.
  */

@@ -90,7 +90,7 @@ export type Provisioner = {
    * moves only for an active hr membership whose person is current; any other is dropped, so it
    * cannot revive later. Run it when migration 4 reports grants still in memberships, then
    * data:setup, then grant people.manage again to anyone who needs it: the dropped accounts are
-   * returned so they can be reported (Hunter T6a3 L2).
+   * returned so they can be reported.
    */
   movePermissions(): Promise<{ moved: number; dropped: string[] }>;
   /** Looks a person up by employee number or work email, for the command line's arguments. */
@@ -466,7 +466,7 @@ function buildProvisioner(
     if (await tx.memberships.findOne({ personId: person._id })) {
       fail("conflict", "This person already has a membership.");
     }
-    // A grant can exist only for an active hr membership (Engineer C's note).
+    // A grant can exist only for an active hr membership.
     const granted = await holdsPeopleManage(tx, userId);
     if (granted && !managesPeople(state, granted)) {
       fail("revoke_first", "This account holds people.manage; revoke it first.");
@@ -555,7 +555,7 @@ function buildProvisioner(
           await assertCurrentPerson(tx, membership.personId);
         }
         // As in the people service: a grant holder is demoted or disabled only after a revoke,
-        // so no dormant grant is left to revive later (Hunter T6a2 M1).
+        // so no dormant grant is left to revive later.
         const granted = await holdsPeopleManage(tx, userId);
         if (granted && !managesPeople(next, granted)) {
           fail(
@@ -592,7 +592,7 @@ function buildProvisioner(
             { ...next, version: before.version + 1, ...(factorTrust ? { factorTrust } : {}) },
           ),
         );
-        // The people service's leaver rule (Engineer A's note): a manager who is disabled or
+        // The people service's leaver rule: a manager who is disabled or
         // demoted to employee hands their direct reports to `reassignTo`, or is refused while
         // they have any. leaveManagement touches reportingLines.
         if (next.status === "disabled" || next.role === "employee") {
@@ -607,7 +607,7 @@ function buildProvisioner(
       return transact("migrated", async (tx) => {
         const membership = await tx.memberships.findOne({ _id: userId });
         if (!membership) return fail("not_found", "No such membership.");
-        // A grant needs an active hr membership and a current person (Engineer C's note).
+        // A grant needs an active hr membership and a current person.
         if (membership.role !== "hr" || membership.status !== "active") {
           fail("invalid_input", "people.manage needs an active hr membership; change it first.");
         }
@@ -645,7 +645,7 @@ function buildProvisioner(
         const membership = await tx.memberships.findOne({ _id: userId });
         await hooks.beforeGuard?.();
         await touchOnce(tx, ["activePeopleManagers"]);
-        // The last account that can manage people keeps its grant (Hunter T6a2 M3).
+        // The last account that can manage people keeps its grant.
         const counts =
           managesPeople(membership as Partial<MembershipState> | null, true) &&
           (await personIsCurrent(tx, membership?.personId));
@@ -837,8 +837,7 @@ function buildProvisioner(
         const now = new Date();
         const entry = await tx.factorTrust.findOne({ _id: userId });
         // resetAt left out keeps the entry's own; only an explicit null clears it, so a call that
-        // only changes the trusted ids can never reopen tokens issued before a reset (Hunter
-        // T10a1b M1).
+        // only changes the trusted ids can never reopen tokens issued before a reset.
         const kept = resetAt === undefined ? (entry?.resetAt as Date | undefined) : undefined;
         const nextResetAt = resetAt ?? kept;
         let version = 1;
@@ -869,8 +868,8 @@ function buildProvisioner(
           }
           version = before + 1;
         }
-        // Both sides carry the trusted ids and resetAt, so the record shows what changed
-        // (Hunter T10a1b L4). Factor ids are not secrets.
+        // Both sides carry the trusted ids and resetAt, so the record shows what changed. Factor
+        // ids are not secrets.
         const stateOf = (ids: unknown, at: unknown) => ({
           trustedFactorIds: ids,
           ...(at instanceof Date ? { resetAt: at } : {}),
@@ -896,13 +895,13 @@ function buildProvisioner(
     async movePermissions() {
       let moved = 0;
       const dropped: string[] = [];
-      // One account per transaction, so a long move never holds the guard (Day 3 audit B11).
+      // One account per transaction, so a long move never holds the guard.
       for (let step = 0; step < 10_000; step += 1) {
         const outcome = await transact("moving", async (tx) => {
           const legacy = await tx.memberships.findOne({ permissions: "people.manage" });
           if (!legacy) return "done" as const;
           const userId = String(legacy._id);
-          // Only a grant that would count today moves (Engineer C's note): one on a disabled or
+          // Only a grant that would count today moves: one on a disabled or
           // non-hr membership, or of a person who has left, is dropped rather than kept dormant.
           const keeps =
             managesPeople(legacy as Partial<MembershipState>, true) &&

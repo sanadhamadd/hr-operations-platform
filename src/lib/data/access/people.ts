@@ -112,7 +112,7 @@ export async function getPerson(caps: Capabilities, personId: string): Promise<P
     : { employmentStatus: { $ne: "terminated" }, anonymisedAt: { $exists: false } };
   const read = (tier: Tier, filter: Document = {}) =>
     // The database is reached inside the read, so a missing or refused configuration is
-    // DataUnavailable too, never a raw error (D3).
+    // DataUnavailable too, never a raw error.
     readAccessData(async () => {
       const person = await getDatabase()
         .collection(collections.people)
