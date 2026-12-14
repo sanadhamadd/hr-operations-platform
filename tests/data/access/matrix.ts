@@ -61,7 +61,7 @@ export type Outcome =
   | { allow: { keys: readonly string[]; check?: (result: unknown, world: World) => boolean } };
 
 export type Entry = {
-  module: "org" | "people" | "audit" | "acting-user" | "policies" | "faqs";
+  module: "org" | "people" | "audit" | "acting-user" | "policies" | "faqs" | "retrieval";
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -77,6 +77,7 @@ const listingLeaver = [...listing, "leftOn"].sort();
 const membershipKeys = ["accountId", "holdsPeopleManage", "role", "status", "version"];
 const history = ["action", "actor", "after", "at", "before", "id", "requestId", "target"];
 const faqKeys = ["answer", "id", "linkedSections", "question"];
+const searchFaqKeys = ["answer", "id", "kind", "question", "score"];
 const faqListKeys = ["audiences", "id", "number", "question", "status", "updatedAt"];
 const faqEditKeys = [
   ...faqKeys,
@@ -417,6 +418,39 @@ export const matrix: Entry[] = [
         lonelyManager: manager,
         hr: listed(true, false),
         peopleHr: listed(true, false),
+      };
+    })(),
+  },
+  {
+    module: "retrieval",
+    fn: "keywordSearch",
+    case: "a search every FAQ of the world matches",
+    call: (fn, caps) => fn(caps as never, "Question" as never),
+    expect: (() => {
+      // The same audiences as listFaqs, applied inside the search: an FAQ the viewer may not
+      // read is never returned, and a result shows the FAQ's own question and answer.
+      const found = (seesHr: boolean, managing: boolean) =>
+        allow(searchFaqKeys, (result, world) => {
+          const hits = ids(result);
+          return (
+            hits.includes(world.faqForAllId) &&
+            hits.includes(world.faqForOwnDepartmentId) &&
+            hits.includes(world.faqForManagersId) === (managing || seesHr) &&
+            hits.includes(world.faqForHrId) === seesHr &&
+            hits.includes(world.faqForOtherDepartmentId) === seesHr &&
+            (result as { question: string }[]).every((hit) =>
+              hit.question.startsWith("Question for"),
+            )
+          );
+        });
+      const manager = found(false, true);
+      return {
+        ...everyone(found(false, false)),
+        teamManager: manager,
+        otherManager: manager,
+        lonelyManager: manager,
+        hr: found(true, false),
+        peopleHr: found(true, false),
       };
     })(),
   },

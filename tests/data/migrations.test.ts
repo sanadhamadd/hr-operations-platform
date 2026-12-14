@@ -9,6 +9,13 @@ import {
   type Migration,
 } from "@/lib/data/internal/migrations";
 
+import {
+  chunkSearchIndexDefinition,
+  chunkSearchIndexMigration,
+  chunkSearchIndexName,
+  definitionCovers,
+} from "@/lib/data/internal/migrations/0015-chunk-search-index";
+
 import { idFactory } from "./access/fixtures";
 import { createTestDatabase, testDatabaseName, type TestDatabase } from "./support";
 
@@ -180,7 +187,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -199,7 +206,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -216,7 +223,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     ]);
   });
 });
@@ -260,7 +267,9 @@ describe("migration 12", () => {
       faqs.insertOne(faq({ status: "needs_review", review: review() })),
     ).rejects.toMatchObject({ code: 121 });
 
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [12, 13, 14] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
+      applied: [12, 13, 14, 15],
+    });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
       faqs.insertOne(faq({ status: "needs_review", review: review() })),
@@ -315,7 +324,7 @@ describe("migration 13", () => {
       policies.updateOne({ _id: existing as never }, { $inc: { linkGuard: 1 } }),
     ).rejects.toMatchObject({ code: 121 });
 
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [13, 14] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [13, 14, 15] });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
       policies.updateOne({ _id: existing as never }, { $inc: { linkGuard: 1 } }),
@@ -407,6 +416,87 @@ describe("migration 14", () => {
 });
 
 const phrasing = "0123456789abcdef";
+
+describe("migration 15", () => {
+  const searchIndex = async (db: Awaited<ReturnType<typeof freshDatabase>>) =>
+    (
+      await db.admin
+        .collection(collections.knowledgeChunks)
+        .listSearchIndexes(chunkSearchIndexName)
+        .toArray()
+    )[0] as Document | undefined;
+
+  it("adds the keyword index: English text, with kind, audiences and source as filters", async () => {
+    const db = await freshDatabase("chunk_search", migrations);
+    const index = await searchIndex(db);
+    expect(index).toBeDefined();
+    expect(definitionCovers(index!.latestDefinition, chunkSearchIndexDefinition)).toBe(true);
+    expect(index!.latestDefinition).toMatchObject({
+      mappings: {
+        dynamic: false,
+        fields: {
+          text: { type: "string", analyzer: "lucene.english" },
+          kind: { type: "token" },
+          audiences: { type: "token" },
+          sourceId: { type: "objectId" },
+        },
+      },
+    });
+  });
+
+  it("leaves a matching index alone and puts a changed one back", async () => {
+    const db = await freshDatabase("chunk_search_again", migrations);
+    const chunks = db.admin.collection(collections.knowledgeChunks);
+    const update = vi.spyOn(chunks.constructor.prototype, "updateSearchIndex");
+    try {
+      await chunkSearchIndexMigration.up(db.admin);
+      expect(update).not.toHaveBeenCalled();
+
+      await chunks.updateSearchIndex(chunkSearchIndexName, {
+        mappings: { dynamic: false, fields: { text: { type: "string" } } },
+      });
+      await vi.waitFor(
+        async () =>
+          expect(
+            definitionCovers((await searchIndex(db))!.latestDefinition, chunkSearchIndexDefinition),
+          ).toBe(false),
+        { timeout: 30_000, interval: 250 },
+      );
+      update.mockClear();
+      await chunkSearchIndexMigration.up(db.admin);
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(
+        definitionCovers((await searchIndex(db))!.latestDefinition, chunkSearchIndexDefinition),
+      ).toBe(true);
+    } finally {
+      update.mockRestore();
+    }
+  });
+
+  it("compares only the keys it sets, so the server's own defaults are no change", () => {
+    const stored = {
+      analyzer: "lucene.english",
+      searchAnalyzer: "lucene.english",
+      mappings: {
+        dynamic: false,
+        fields: {
+          text: { type: "string", analyzer: "lucene.english", indexOptions: "offsets" },
+          kind: { type: "token", normalizer: "none" },
+          audiences: { type: "token" },
+          sourceId: { type: "objectId" },
+        },
+      },
+    };
+    expect(definitionCovers(stored, chunkSearchIndexDefinition)).toBe(true);
+    const withoutAudiences = structuredClone(stored) as { mappings: { fields: Document } };
+    delete withoutAudiences.mappings.fields.audiences;
+    expect(definitionCovers(withoutAudiences, chunkSearchIndexDefinition)).toBe(false);
+    expect(
+      definitionCovers({ ...stored, analyzer: "lucene.standard" }, chunkSearchIndexDefinition),
+    ).toBe(false);
+    expect(definitionCovers(null, chunkSearchIndexDefinition)).toBe(false);
+  });
+});
 
 describe("the migration runner", () => {
   it("applies pending migrations in order and records each one", async () => {
