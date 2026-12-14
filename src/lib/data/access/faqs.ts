@@ -11,13 +11,13 @@ import {
   staleLinksOf,
   staleSections,
 } from "../internal/stale-sections";
+import { readerAudiences } from "./audiences";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
 
 /*
- * FAQs. A member reads an FAQ only when one of its audiences matches them: "all"; "managers" for a
- * manager; their own department. The "hr" audience matches no one here, since HR members read
- * every FAQ. The filter is part of every query, so an FAQ outside the viewer's audiences is never
+ * FAQs. A member reads an FAQ only when one of its audiences matches them, by the rule in
+ * audiences.ts that the search shares. The filter is part of every query, so an FAQ outside the viewer's audiences is never
  * read from the database at all. Drafts do not exist; a merged FAQ is a redirect to the FAQ it
  * was merged into, followed one hop.
  */
@@ -83,13 +83,10 @@ const publicFields = { question: 1, answer: 1, linkedSections: 1 };
 const faqs = () => getDatabase().collection(collections.faqs);
 const versions = () => getDatabase().collection(collections.faqVersions);
 
-/** The audience condition for the viewer: none for HR, who read every FAQ. */
+/** The audience condition for the viewer, from the shared rule: none for HR. */
 function audienceFilter(caps: Capabilities): Document {
-  assertCapabilities(caps);
-  if (caps.isHr) return {};
-  const matches = ["all", caps.departmentId];
-  if (caps.role === "manager") matches.push("managers");
-  return { audiences: { $in: matches } };
+  const audiences = readerAudiences(caps);
+  return audiences ? { audiences: { $in: audiences } } : {};
 }
 
 function objectIdOf(value: unknown): ObjectId | null {

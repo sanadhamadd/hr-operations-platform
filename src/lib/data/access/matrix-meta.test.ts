@@ -61,10 +61,23 @@ const writeModules: Record<string, readonly string[]> = {
   "policy-changes": ["createPolicy", "savePolicyDraft", "publishPolicy", "discardPolicyDraft"],
   "faq-changes": ["createFaq", "editFaq", "restoreFaq", "confirmFaq", "mergeFaq", "splitFaq"],
 };
+/**
+ * Modules that read nothing and hold a rule the access modules share, with exactly the functions
+ * they may export. audiences gives the audiences a viewer reads; faqs and retrieval build their
+ * filters from it, and their matrix entries check the result for every viewer kind.
+ */
+const ruleModules: Record<string, readonly string[]> = {
+  audiences: ["readerAudiences"],
+};
 const moduleNames = readdirSync(accessDirectory)
   .filter((file) => /\.ts$/.test(file) && !/\.test\.ts$/.test(file))
   .map((file) => file.replace(/\.ts$/, ""))
-  .filter((name) => !constantModules.includes(name) && !Object.hasOwn(writeModules, name));
+  .filter(
+    (name) =>
+      !constantModules.includes(name) &&
+      !Object.hasOwn(writeModules, name) &&
+      !Object.hasOwn(ruleModules, name),
+  );
 
 async function accessModules(): Promise<Record<string, Record<string, unknown>>> {
   const entries = await Promise.all(
@@ -84,6 +97,7 @@ describe("the access matrix", () => {
       "org",
       "people",
       "policies",
+      "retrieval",
     ]);
     expect(Object.keys(await accessModules()).sort()).toEqual(
       [...new Set(matrix.map((entry) => entry.module))].sort(),
@@ -98,7 +112,7 @@ describe("the access matrix", () => {
   });
 
   it("lets a module outside the matrix export only its named functions", async () => {
-    for (const [name, functions] of Object.entries(writeModules)) {
+    for (const [name, functions] of Object.entries({ ...writeModules, ...ruleModules })) {
       const loaded = (await import(`./${name}.ts`)) as Record<string, unknown>;
       expect(exportedFunctions(loaded).sort(), name).toEqual([...functions].sort());
     }

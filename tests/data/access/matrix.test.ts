@@ -10,6 +10,9 @@ import * as orgModule from "@/lib/data/access/org";
 import * as peopleModule from "@/lib/data/access/people";
 import * as faqsModule from "@/lib/data/access/faqs";
 import * as policiesModule from "@/lib/data/access/policies";
+import * as retrievalModule from "@/lib/data/access/retrieval";
+import { createIndexer } from "@/lib/data/internal/indexer/indexer";
+import { chunkSearchIndexName } from "@/lib/data/internal/migrations/0015-chunk-search-index";
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
@@ -42,6 +45,7 @@ const modules: Record<string, Record<string, unknown>> = {
   "acting-user": actingUserModule,
   policies: policiesModule,
   faqs: faqsModule,
+  retrieval: retrievalModule,
 };
 
 let db: TestDatabase;
@@ -117,6 +121,22 @@ beforeAll(async () => {
   const faqForManagersId = await faq(["managers"]);
   const faqForOwnDepartmentId = await faq([String(org.departmentId)]);
   const faqForOtherDepartmentId = await faq([String(org.newId())]);
+
+  // Their searchable chunks, as the indexer builds them, once the search index has them all.
+  const indexerDb = await db.as("indexer");
+  await createIndexer({ client: indexerDb.client, database: db.name }).reconcile();
+  await vi.waitFor(
+    async () => {
+      const found = await root
+        .collection(collections.knowledgeChunks)
+        .aggregate([
+          { $search: { index: chunkSearchIndexName, text: { query: "Question", path: "text" } } },
+        ])
+        .toArray();
+      expect(found).toHaveLength(5);
+    },
+    { timeout: 60_000, interval: 250 },
+  );
 
   world = {
     employeeId: String(employee.person._id),
