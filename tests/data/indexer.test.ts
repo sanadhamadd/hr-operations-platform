@@ -448,8 +448,15 @@ describe("following the outbox", () => {
   async function start() {
     const controller = new AbortController();
     let idle = 0;
-    const running = indexer.follow({ signal: controller.signal, onIdle: () => idle++ });
+    const failures: unknown[] = [];
+    const running = indexer.follow({
+      signal: controller.signal,
+      onIdle: () => idle++,
+      onFailure: (_source, error) => failures.push(error),
+    });
     await waitFor(async () => expect(idle).toBeGreaterThan(0));
+    // A rebuild that failed is reported, not thrown; none should have.
+    expect(failures).toEqual([]);
     return {
       async stop() {
         controller.abort();
