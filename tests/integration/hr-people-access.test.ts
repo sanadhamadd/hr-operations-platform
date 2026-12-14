@@ -10,6 +10,7 @@ import { freshChallengePath } from "@/lib/auth/two-factor";
 
 import { passFreshChallenge } from "./factor-trust";
 import {
+  agedSession,
   appUrl,
   Browser,
   createTestUser,
@@ -94,9 +95,6 @@ const formsOn = (html: string) =>
 
 let manager: TestUser;
 let managerBrowser: Browser;
-/** Signed in when the file starts and used for nothing else, so its code ages untouched. */
-let agedBrowser: Browser;
-let startedAt: number;
 let rootId: string;
 
 async function newPerson(label: string, managedBy = fixtureManager) {
@@ -159,11 +157,9 @@ const accountFields = (html: string, id: string) => ({
 });
 
 beforeAll(async () => {
-  startedAt = Date.now();
   manager = await seedHrAccount("people-access", true);
   managerBrowser = await signedInBrowser(manager);
   codedAt = Date.now();
-  agedBrowser = await signedInBrowser(manager);
   const root = await stores.provisioner.findPerson({ employeeNumber: fixtureManager });
   if (!root) throw new Error("The seeded root is missing.");
   rootId = root.personId;
@@ -378,23 +374,23 @@ describe("a code older than the change allows", () => {
     async () => {
       const { personId } = await newPerson("aged");
       const page = `/admin/people/${personId}/status`;
-      const waitMs = startedAt + (freshSeconds + 5) * 1000 - Date.now();
-      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      // A session whose code is past the limit, made at the start of the suite for this check.
+      const aged = await agedSession("peopleAccess", freshSeconds);
 
       const html = await pageOf(`${page}?manager=${rootId}`);
       const fields = { id: personId, version: fieldOn(html, "version")!, managerId: rootId };
-      const refused = await post(agedBrowser, "changeManagerAction", page, fields);
+      const refused = await post(aged.browser, "changeManagerAction", page, fields);
       expect(refused.status).toBe(200);
       expect(refused.kind, JSON.stringify(refused.result)).toBe("reauthenticate");
       // Back to the status page the change was made from, not the person page.
       expect(refused.result!.to).toBe(freshChallengePath(page));
       expect(fieldOn(await pageOf(page), "version")).toBe(fields.version);
 
-      await passFreshChallenge(agedBrowser, enrolledFactorOf(manager), {
+      await passFreshChallenge(aged.browser, aged.factor, {
         challenge: freshChallengePath(page),
         returnTo: page,
       });
-      const saved = await post(agedBrowser, "changeManagerAction", page, fields);
+      const saved = await post(aged.browser, "changeManagerAction", page, fields);
       expect(saved.kind, JSON.stringify(saved.result)).toBe("ok");
 
       // Enabling allows a code no older than a minute, though the other changes allow five.

@@ -9,6 +9,7 @@ import { freshChallengePath } from "@/lib/auth/two-factor";
 
 import { passFreshChallenge } from "./factor-trust";
 import {
+  agedSession,
   appUrl,
   Browser,
   createTestUser,
@@ -105,9 +106,6 @@ const sectionsOn = (html: string) =>
 
 let member: TestUser;
 let memberBrowser: Browser;
-/** Signed in when the file starts and used for nothing else, so its code ages untouched. */
-let agedBrowser: Browser;
-let startedAt: number;
 /** When the member last entered a code: signing in counts. */
 let codedAt: number;
 
@@ -199,11 +197,9 @@ const editFields = (html: string, id: string, change: Record<string, string>) =>
 });
 
 beforeAll(async () => {
-  startedAt = Date.now();
   member = await seedHrAccount("faq", false);
   memberBrowser = await signedInBrowser(member);
   codedAt = Date.now();
-  agedBrowser = await signedInBrowser(member);
 }, 180_000);
 
 afterAll(async () => {
@@ -429,37 +425,37 @@ describe("a code older than an FAQ change allows", () => {
         page,
         editFields(await pageOf(page), id, { answer: "The second answer." }),
       );
-      const waitMs = startedAt + (freshSeconds + 5) * 1000 - Date.now();
-      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      // A session whose code is past the limit, made at the start of the suite for this check.
+      const aged = await agedSession("faq", freshSeconds);
 
-      const html = await pageOf(history, agedBrowser);
+      const html = await pageOf(history, aged.browser);
       const fields = { id, version: fieldOn(html, "version")!, number: "1", reason: "Undo" };
-      const refused = await post(agedBrowser, "restoreFaqAction", history, fields);
+      const refused = await post(aged.browser, "restoreFaqAction", history, fields);
       expect(refused.status).toBe(200);
       expect(refused.kind, JSON.stringify(refused.result)).toBe("reauthenticate");
       expect(refused.result!.to).toBe(freshChallengePath(history));
       const edit = await post(
-        agedBrowser,
+        aged.browser,
         "editFaqAction",
         page,
-        editFields(await pageOf(page, agedBrowser), id, { answer: "Unsaved." }),
+        editFields(await pageOf(page, aged.browser), id, { answer: "Unsaved." }),
       );
       expect(edit.kind, JSON.stringify(edit.result)).toBe("reauthenticate");
       expect(edit.result!.to).toBe(freshChallengePath(page));
       const unsaved = content({ question: `Never created (${unique()})?` });
-      const create = await post(agedBrowser, "createFaqAction", "/admin/faq/new", unsaved);
+      const create = await post(aged.browser, "createFaqAction", "/admin/faq/new", unsaved);
       expect(create.kind, JSON.stringify(create.result)).toBe("reauthenticate");
       expect(create.result!.to).toBe(freshChallengePath("/admin/faq/new"));
-      expect(visibleText(await pageOf("/admin/faq", agedBrowser))).not.toContain(unsaved.question);
-      expect(await pageOf(page, agedBrowser)).toContain("The second answer.</textarea>");
+      expect(visibleText(await pageOf("/admin/faq", aged.browser))).not.toContain(unsaved.question);
+      expect(await pageOf(page, aged.browser)).toContain("The second answer.</textarea>");
 
-      await passFreshChallenge(agedBrowser, enrolledFactorOf(member), {
+      await passFreshChallenge(aged.browser, aged.factor, {
         challenge: freshChallengePath(history),
         returnTo: history,
       });
-      const restored = await post(agedBrowser, "restoreFaqAction", history, fields);
+      const restored = await post(aged.browser, "restoreFaqAction", history, fields);
       expect(restored.kind, JSON.stringify(restored.result)).toBe("ok");
-      expect(await pageOf(page, agedBrowser)).toContain("The first answer.</textarea>");
+      expect(await pageOf(page, aged.browser)).toContain("The first answer.</textarea>");
     },
   );
 });

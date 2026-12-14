@@ -14,6 +14,8 @@ export default defineConfig({
     include: ["tests/integration/**/*.test.ts"],
     globalSetup: ["tests/integration/global-setup.ts"],
     fileParallelism: false,
+    // Each test's time in the log, so a slow file shows where its minutes go.
+    reporters: ["verbose"],
     testTimeout: 30_000,
     hookTimeout: 90_000,
   },

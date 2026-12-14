@@ -9,6 +9,7 @@ import { freshChallengePath } from "@/lib/auth/two-factor";
 
 import { passFreshChallenge } from "./factor-trust";
 import {
+  agedSession,
   appUrl,
   Browser,
   createTestUser,
@@ -95,9 +96,6 @@ const formsOn = (html: string) =>
 
 let member: TestUser;
 let memberBrowser: Browser;
-/** Signed in when the file starts and used for nothing else, so its code ages untouched. */
-let agedBrowser: Browser;
-let startedAt: number;
 /** When the member last entered a code: signing in counts. */
 let codedAt: number;
 
@@ -154,11 +152,9 @@ async function draftedPolicy(label: string) {
 }
 
 beforeAll(async () => {
-  startedAt = Date.now();
   member = await seedHrAccount("policies", false);
   memberBrowser = await signedInBrowser(member);
   codedAt = Date.now();
-  agedBrowser = await signedInBrowser(member);
 }, 180_000);
 
 afterAll(async () => {
@@ -376,22 +372,22 @@ describe("a code older than publishing allows", () => {
     { timeout: (freshSeconds + 180) * 1000 },
     async () => {
       const { id, page } = await draftedPolicy("aged");
-      const waitMs = startedAt + (freshSeconds + 5) * 1000 - Date.now();
-      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      // A session whose code is past the limit, made at the start of the suite for this check.
+      const aged = await agedSession("policies", freshSeconds);
 
-      const html = await pageOf(page, agedBrowser);
+      const html = await pageOf(page, aged.browser);
       const fields = { id, version: fieldOn(html, "version")!, changeNote: "Aged publish" };
-      const refused = await post(agedBrowser, "publishPolicyAction", page, fields);
+      const refused = await post(aged.browser, "publishPolicyAction", page, fields);
       expect(refused.status).toBe(200);
       expect(refused.kind, JSON.stringify(refused.result)).toBe("reauthenticate");
       expect(refused.result!.to).toBe(freshChallengePath(page));
-      expect(formsOn(await pageOf(page, agedBrowser))).toContain("publishPolicy");
+      expect(formsOn(await pageOf(page, aged.browser))).toContain("publishPolicy");
 
-      await passFreshChallenge(agedBrowser, enrolledFactorOf(member), {
+      await passFreshChallenge(aged.browser, aged.factor, {
         challenge: freshChallengePath(page),
         returnTo: page,
       });
-      const published = await post(agedBrowser, "publishPolicyAction", page, fields);
+      const published = await post(aged.browser, "publishPolicyAction", page, fields);
       expect(published.kind, JSON.stringify(published.result)).toBe("ok");
       expect(visibleText(await pageOf(`${page}/history`))).toContain("Aged publish");
     },
