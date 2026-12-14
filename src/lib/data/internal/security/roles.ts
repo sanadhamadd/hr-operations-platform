@@ -14,7 +14,10 @@ export type PrivilegeAction =
   | "createIndex"
   | "dropIndex"
   | "listCollections"
-  | "listIndexes";
+  | "listIndexes"
+  | "createSearchIndexes"
+  | "updateSearchIndex"
+  | "listSearchIndexes";
 
 /** Actions on one collection, or on the whole database when `collection` is null. */
 export type Grant = { collection: string | null; actions: readonly PrivilegeAction[] };
@@ -50,6 +53,9 @@ export const appRole: RoleSpec = {
       // FAQs and their history, filtered by audience in the access module.
       collections.faqs,
       collections.faqVersions,
+      // The searchable chunks, read only through the keyword search, which filters by audience
+      // inside the search.
+      collections.knowledgeChunks,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
@@ -130,7 +136,8 @@ export const provisionerRole: RoleSpec = {
  * application collections, people included, only so that a tightened validator can be checked
  * against existing documents before it is kept; without that read a migration could leave invalid
  * documents behind unnoticed. Its only write to application data is inserting the organisation
- * guards when they are seeded. It cannot manage users or roles.
+ * guards when they are seeded, and it creates and updates the search index on the chunks. It
+ * cannot manage users or roles.
  */
 export const adminRole: RoleSpec = {
   name: "hrAdmin",
@@ -144,6 +151,8 @@ export const adminRole: RoleSpec = {
         "dropIndex",
         "listCollections",
         "listIndexes",
+        // Listed for the whole database: the server checks this action there, not per collection.
+        "listSearchIndexes",
       ],
     },
     { collection: collections.schemaMigrations, actions: ["find", "insert"] },
@@ -153,7 +162,13 @@ export const adminRole: RoleSpec = {
     },
     ...applicationCollections.map((collection): Grant => ({
       collection,
-      actions: collection === collections.orgGuards ? ["find", "insert"] : ["find"],
+      actions:
+        collection === collections.orgGuards
+          ? ["find", "insert"]
+          : collection === collections.knowledgeChunks
+            ? // The keyword search index is made and kept by a migration, on this collection only.
+              ["find", "createSearchIndexes", "updateSearchIndex"]
+            : ["find"],
     })),
   ],
 };

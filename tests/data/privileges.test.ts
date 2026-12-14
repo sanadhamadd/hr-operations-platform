@@ -64,6 +64,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("policyVersions", ["find"]),
       on("faqs", ["find"]),
       on("faqVersions", ["find"]),
+      // Read only, through the keyword search; never written and never indexed by the app.
+      on("knowledgeChunks", ["find"]),
     ],
     hrPeopleAdmin: [
       on("auditEvents", ["insert"]),
@@ -98,6 +100,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
         "dropIndex",
         "listCollections",
         "listIndexes",
+        "listSearchIndexes",
       ]),
       on("auditEvents", ["find"]),
       on("contentEvents", ["find"]),
@@ -108,7 +111,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("faqs", ["find"]),
       on("factorTrust", ["find"]),
       on("indexerState", ["find"]),
-      on("knowledgeChunks", ["find"]),
+      on("knowledgeChunks", ["createSearchIndexes", "find", "updateSearchIndex"]),
       on("locations", ["find"]),
       on("memberships", ["find"]),
       on("orgGuards", ["find", "insert"]),
@@ -178,6 +181,20 @@ describe("custom roles", () => {
       }
     }
     expect(writers).toEqual([["hrPeopleAdmin", ["insert"]]]);
+  });
+
+  it("lets only the migration role list search indexes, and change them only on the chunks", async () => {
+    const holders = [];
+    for (const spec of roleSpecs) {
+      for (const grant of spec.grants) {
+        const actions = grant.actions.filter((a) => /SearchIndex/.test(a));
+        if (actions.length > 0) holders.push([spec.name, grant.collection, [...actions].sort()]);
+      }
+    }
+    expect(holders).toEqual([
+      ["hrAdmin", null, ["listSearchIndexes"]],
+      ["hrAdmin", collections.knowledgeChunks, ["createSearchIndexes", "updateSearchIndex"]],
+    ]);
   });
 
   it("gives each user exactly one role", async () => {
@@ -277,6 +294,7 @@ const readable = [
   collections.locations,
   collections.people,
   collections.memberships,
+  collections.knowledgeChunks,
 ];
 
 describe("the application user", () => {
@@ -301,6 +319,16 @@ describe("the application user", () => {
   it("cannot create indexes on a collection it can read", async () => {
     await expect(
       app.collection(collections.people).createIndex({ jobTitle: 1 }),
+    ).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot create or update a search index on the chunks it can read", async () => {
+    const chunks = app.collection(collections.knowledgeChunks);
+    await expect(
+      chunks.createSearchIndex({ name: "probe", definition: { mappings: { dynamic: true } } }),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(
+      chunks.updateSearchIndex("chunk_keyword", { mappings: { dynamic: true } }),
     ).rejects.toMatchObject(unauthorized);
   });
 
