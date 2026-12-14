@@ -54,9 +54,19 @@ type WantedChunk = {
 /** What a source should have now: its version and its chunks, or nothing when it has none. */
 type WantedSource = { version: number | null; chunks: WantedChunk[] };
 
-export type RebuildResult = "rebuilt" | "unchanged" | "older";
+/** "missing": the source could not be read, so it has no chunks and no built version. */
+export type RebuildResult = "rebuilt" | "unchanged" | "older" | "missing";
 
-export type ReconcileResult = { sources: number; removed: number; failed: number };
+/**
+ * `unreadable` counts sources the listing found but their rebuild read as missing, twice: they
+ * are left unbuilt, so the next reconcile tries them again.
+ */
+export type ReconcileResult = {
+  sources: number;
+  removed: number;
+  failed: number;
+  unreadable: number;
+};
 
 type FailureHandler = (source: { kind: SourceKind; sourceId: ObjectId }, error: unknown) => void;
 
@@ -115,6 +125,8 @@ const idlePlaceMs = 30_000;
 const rebuildAttempts = 3;
 /** How often a following indexer rebuilds everything, catching any source a failure left out. */
 export const reconcileEveryMs = 6 * 60 * 60 * 1_000;
+/** How long reconcile waits before reading a listed source that its rebuild read as missing. */
+const missingRetryMs = 200;
 /** Sources read per page by reconcile. */
 const reconcilePage = 200;
 
@@ -237,7 +249,15 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
       const recorded = await state.findOne({ _id: id as never }, { session });
       const recordedVersion = recorded ? Number(recorded.sourceVersion) : 0;
       if (wanted.version !== null && recordedVersion > wanted.version) return "older";
-      if (wanted.version !== null && recordedVersion === wanted.version) return "unchanged";
+      // Built at this version and still holding every chunk: nothing to do. A source whose
+      // chunks were lost while its record stayed is built again, so a reconcile repairs it.
+      if (
+        wanted.version !== null &&
+        recordedVersion === wanted.version &&
+        (await chunks.countDocuments({ sourceId }, { session })) === wanted.chunks.length
+      ) {
+        return "unchanged";
+      }
 
       const now = new Date();
       const existing = await chunks
@@ -297,7 +317,7 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
           { session },
         );
       }
-      return "rebuilt";
+      return wanted.version === null ? "missing" : "rebuilt";
     });
   }
 
@@ -367,10 +387,22 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
     if (force) await state.deleteMany({ _id: { $ne: streamStateId as never } });
     let count = 0;
     let failed = 0;
+    let unreadable = 0;
     for (const [kind, ids] of sources) {
       for (const id of ids) {
         // One source that cannot be built must not keep every later one, and the sweep, waiting.
-        if (!(await rebuildOrReport({ kind, sourceId: id }, onFailure))) failed++;
+        let result = await rebuildOrReport({ kind, sourceId: id }, onFailure);
+        // Listed, yet missing from the rebuild's snapshot: written too recently for that snapshot
+        // to hold it. Its outbox record may be older than where following starts, so nothing
+        // else would build it; read it once more in a fresh transaction. A rebuild that reads it
+        // as missing records no built version, so if it is missing again the next reconcile
+        // tries it once more.
+        if (result === "missing") {
+          await new Promise((resolve) => setTimeout(resolve, missingRetryMs));
+          result = await rebuildOrReport({ kind, sourceId: id }, onFailure);
+          if (result === "missing") unreadable++;
+        }
+        if (result === null) failed++;
         count++;
       }
     }
@@ -381,7 +413,7 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
     const stored = (await chunks.distinct("sourceId")) as ObjectId[];
     let removed = 0;
     for (const id of stored.filter((id) => !known.has(String(id)))) removed += await sweep(id);
-    return { sources: count, removed, failed };
+    return { sources: count, removed, failed, unreadable };
   }
 
   async function storedPlace(): Promise<ResumeToken | null> {
@@ -410,16 +442,15 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
   }
 
   /**
-   * Rebuilds a source; a failure other than a lost connection is reported, not thrown, and the
-   * result says whether the rebuild succeeded.
+   * Rebuilds a source; a failure other than a lost connection is reported, not thrown, and gives
+   * null instead of the rebuild's result.
    */
   async function rebuildOrReport(
     source: { kind: SourceKind; sourceId: ObjectId },
     onFailure: FailureHandler | undefined,
-  ): Promise<boolean> {
+  ): Promise<RebuildResult | null> {
     try {
-      await rebuild(source.kind, source.sourceId);
-      return true;
+      return await rebuild(source.kind, source.sourceId);
     } catch (error) {
       if (connectionLost(error)) throw error;
       // Chunks built from an older version may carry an audience or text the source no longer
@@ -427,7 +458,7 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
       // reconcile builds it again.
       await forget(source.kind, source.sourceId);
       onFailure?.(source, error);
-      return false;
+      return null;
     }
   }
 
@@ -566,8 +597,9 @@ const reportFailure: FailureHandler = ({ kind, sourceId }, error) =>
       "and the next reconcile tries it again.",
   );
 
-const reconciledLine = ({ sources, removed, failed }: ReconcileResult) =>
-  `Reconciled ${sources} sources (${failed} could not be built); ` +
+const reconciledLine = ({ sources, removed, failed, unreadable }: ReconcileResult) =>
+  `Reconciled ${sources} sources (${failed} could not be built, ${unreadable} could not be ` +
+  "read yet and are tried again next time); " +
   `removed the chunks of ${removed} missing ones.`;
 
 /**

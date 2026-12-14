@@ -359,7 +359,8 @@ describe("rebuilding", () => {
       updatedAt: new Date(),
     });
 
-    await indexer.rebuild("faq", oid(missing));
+    // A source that cannot be read is never recorded as built.
+    await expect(indexer.rebuild("faq", oid(missing))).resolves.toBe("missing");
 
     expect(await chunksOf(missing)).toEqual([]);
     expect(await stateOf("faq", missing)).toBeNull();
@@ -428,16 +429,40 @@ describe("reconcile", () => {
     expect(await stateOf("faq", orphan)).toBeNull();
   });
 
-  it("with force rebuilds sources already built, restoring chunks removed by hand", async () => {
+  it("rebuilds a source recorded as built whose chunks are gone, or only some of them", async () => {
+    const whole = await service.createFaq(writer, faq(), { requestId: requestId() });
+    const part = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await indexer.rebuild("faq", oid(whole.faqId));
+    await indexer.rebuild("faq", oid(part.faqId));
+    const chunks = root.collection(collections.knowledgeChunks);
+    // As a missed rebuild, a restore or a hand-made deletion would leave them: the built version
+    // recorded, the chunks gone.
+    await chunks.deleteMany({ sourceId: oid(whole.faqId) });
+    await chunks.deleteOne({ sourceId: oid(part.faqId), kind: "faq_phrasing" });
+
+    const result = await indexer.reconcile();
+
+    expect(await chunksOf(whole.faqId)).toHaveLength(3);
+    expect(await chunksOf(part.faqId)).toHaveLength(3);
+    expect(await stateOf("faq", whole.faqId)).toMatchObject({ sourceVersion: whole.version });
+    expect(result).toMatchObject({ failed: 0, unreadable: 0 });
+    await expect(indexer.rebuild("faq", oid(whole.faqId))).resolves.toBe("unchanged");
+  });
+
+  it("with force rebuilds sources already built, restoring text changed by hand", async () => {
     const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
     await indexer.rebuild("faq", oid(faqId));
-    await root.collection(collections.knowledgeChunks).deleteMany({ sourceId: oid(faqId) });
+    await root
+      .collection(collections.knowledgeChunks)
+      .updateOne({ sourceId: oid(faqId), kind: "faq_answer" }, { $set: { text: "Changed" } });
+    const answer = async () =>
+      (await chunksOf(faqId)).find((chunk) => chunk.kind === "faq_answer")?.text;
 
     await indexer.reconcile();
-    expect(await chunksOf(faqId)).toEqual([]);
+    expect(await answer()).toBe("Changed");
 
     await indexer.reconcile({ force: true });
-    expect(await chunksOf(faqId)).toHaveLength(3);
+    expect(await answer()).toBe("How many days of leave do I get?\n\nTwenty-five days a year.");
   });
 });
 
