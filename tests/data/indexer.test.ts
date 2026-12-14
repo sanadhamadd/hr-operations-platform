@@ -449,15 +449,23 @@ describe("following the outbox", () => {
     const controller = new AbortController();
     let idle = 0;
     const failures: unknown[] = [];
+    const reconciled: unknown[] = [];
+    const placeBefore = await root
+      .collection(collections.indexerState)
+      .findOne({ _id: streamStateId as never });
     const running = indexer.follow({
       signal: controller.signal,
       onIdle: () => idle++,
       onFailure: (_source, error) => failures.push(error),
+      onReconciled: (result) => reconciled.push(result),
+      onReconcileFailure: (error) => failures.push(["reconcile", error]),
     });
     await waitFor(async () => expect(idle).toBeGreaterThan(0));
-    // A rebuild that failed is reported, not thrown; none should have.
-    expect(failures).toEqual([]);
+    // A reconcile or rebuild that failed is reported, not thrown; none should have.
+    expect(failures.map(String)).toEqual([]);
     return {
+      /** What the follower did before it first caught up, for a failure message. */
+      seen: { placeBefore: placeBefore !== null, reconciled },
       async stop() {
         controller.abort();
         await running;
@@ -471,7 +479,18 @@ describe("following the outbox", () => {
     const early = await service.createFaq(writer, faq(), { requestId: requestId() });
 
     const first = await start();
-    expect(await chunksOf(early.faqId)).toHaveLength(3);
+    // On failure, the message says what the follower saw: whether a place was stored, what each
+    // reconcile counted, and the FAQ's record and built version.
+    expect(
+      await chunksOf(early.faqId),
+      JSON.stringify({
+        ...first.seen,
+        built: await stateOf("faq", early.faqId),
+        faq: await root
+          .collection(collections.faqs)
+          .findOne({ _id: oid(early.faqId) }, { projection: { status: 1, version: 1 } }),
+      }),
+    ).toHaveLength(3);
     const { faqId, version } = await service.createFaq(writer, faq(), { requestId: requestId() });
     await waitFor(async () => expect(await chunksOf(faqId)).toHaveLength(3));
     await waitFor(async () =>
