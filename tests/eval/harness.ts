@@ -33,7 +33,8 @@ export type Report = {
   metrics: Metrics;
   byType: Record<QuestionType, Metrics>;
   /**
-   * Dev runs only: each question whose top result is not its target, as one line: its id and
+   * Dev runs only: each question whose top result is not its target (for a question expecting
+   * nothing, any confident result), as one line: its id and
    * asker, its words, what it expects, and its top 3 results with their scores.
    */
   misses?: string[];
@@ -92,7 +93,13 @@ export function reportFor(
   };
   if (!holdout) {
     report.misses = outcomes
-      .filter((outcome) => (outcome.results[0]?.key ?? "none") !== outcome.expect)
+      .filter((outcome) => {
+        const top = outcome.results[0];
+        // A question expecting nothing is missed only when something is confidently returned.
+        return outcome.expect === "none"
+          ? top !== undefined && top.score >= thresholds.high
+          : top?.key !== outcome.expect;
+      })
       .map((outcome) => {
         const got = outcome.results.slice(0, 3).map((result) => `${result.key} ${result.score}`);
         return (
