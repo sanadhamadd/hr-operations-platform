@@ -5,13 +5,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resetAuthenticator } from "@/lib/auth/provisioning";
 import { freshChallengePath, passwordFreshSeconds } from "@/lib/auth/two-factor";
 
-import { enrolTotp, passFreshChallenge, type EnrolledFactor } from "./factor-trust";
+import { enrolTotp, passFreshChallenge } from "./factor-trust";
 import {
+  agedSession,
   admin,
   Browser,
   createTestUser,
   deleteTestUsers,
-  enrolledFactorOf,
   expectNoCredentialLeaks,
   inviteTestUser,
   latestEmailHtml,
@@ -83,11 +83,9 @@ describe("members who hold an authenticator", () => {
   // b: an employee with an authenticator of their own; d: an HR member with a trusted one. Both
   // sessions start now, at aal2, and age while the other cells run.
   let employee: TestUser;
-  let employeeFactor: EnrolledFactor;
   let employeeBrowser: Browser;
   let hr: TestUser;
   let hrBrowser: Browser;
-  let startedAt: number;
 
   beforeAll(async () => {
     employee = await createTestUser("employee", "pw-voluntary");
@@ -99,12 +97,10 @@ describe("members who hold an authenticator", () => {
     expect(error).toBeNull();
     const enrolled = await enrolTotp(client);
     trackUser(employee.userId, enrolled.factor.secret);
-    employeeFactor = enrolled.factor;
     employeeBrowser = sessionBrowserFor({ user: employee, client, session: enrolled.session });
 
     hr = await createTestUser("hr", "pw-trusted");
     hrBrowser = sessionBrowserFor(await signInOnce(hr));
-    startedAt = Date.now();
   });
 
   it("are let in to the form while their code is fresh", async () => {
@@ -216,14 +212,12 @@ describe("members who hold an authenticator", () => {
     "b and d: once the code is older than five minutes, a new one is needed, then the change goes through",
     { timeout: (passwordFreshSeconds + 120) * 1000 },
     async () => {
-      // A really aged session: the newest code in its amr is past the limit.
-      const waitMs = startedAt + (passwordFreshSeconds + 5) * 1000 - Date.now();
-      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      // Really aged sessions, made at the start of the suite for this check: the newest code in
+      // each amr is past the limit.
+      const employeeAged = await agedSession("passwordEmployee", passwordFreshSeconds);
+      const hrAged = await agedSession("passwordHr", passwordFreshSeconds);
 
-      for (const [user, browser, factor] of [
-        [employee, employeeBrowser, employeeFactor],
-        [hr, hrBrowser, enrolledFactorOf(hr)],
-      ] as const) {
+      for (const { user, browser, factor } of [employeeAged, hrAged]) {
         const refused = postPassword(browser, user);
         expect((await refused).location).toBe(reauthenticate);
         expect(await signsIn(user, refused.password)).toBe(false);
