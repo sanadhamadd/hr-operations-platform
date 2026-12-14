@@ -32,8 +32,11 @@ export type Report = {
   counts: { questions: number; byType: Record<QuestionType, number> };
   metrics: Metrics;
   byType: Record<QuestionType, Metrics>;
-  /** Dev runs only: each question whose top result is not its target, with its top 3. */
-  misses?: { id: string; asker: Asker; text: string; expect: string; got: string[] }[];
+  /**
+   * Dev runs only: each question whose top result is not its target, as one line: its id and
+   * asker, its words, what it expects, and its top 3 results with their scores.
+   */
+  misses?: string[];
 };
 
 /** Asks every question of `set` in turn and records the ranked results, scores rounded. */
@@ -90,13 +93,13 @@ export function reportFor(
   if (!holdout) {
     report.misses = outcomes
       .filter((outcome) => (outcome.results[0]?.key ?? "none") !== outcome.expect)
-      .map((outcome) => ({
-        id: outcome.id,
-        asker: outcome.asker,
-        text: outcome.text,
-        expect: outcome.expect,
-        got: outcome.results.slice(0, 3).map((result) => `${result.key} ${result.score}`),
-      }));
+      .map((outcome) => {
+        const got = outcome.results.slice(0, 3).map((result) => `${result.key} ${result.score}`);
+        return (
+          `${outcome.id} ${outcome.asker}: "${outcome.text}" expects ${outcome.expect}; ` +
+          `got ${got.length > 0 ? got.join(", ") : "nothing"}`
+        );
+      });
   }
   return report;
 }
