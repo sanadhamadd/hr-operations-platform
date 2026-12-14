@@ -1,0 +1,48 @@
+/*
+ * `npm run eval -- [--retriever keyword] [--set <dir>] [--holdout] [--out <file>]`: runs the
+ * retrieval evaluation against the local MongoDB container. With no options it runs the keyword
+ * retriever over the dev set and writes tests/eval/reports/keyword.json. --set reads a set kept
+ * elsewhere; --holdout prints and writes only the metrics.
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const args = process.argv.slice(2);
+const option = (name: string) => {
+  const at = args.indexOf(name);
+  if (at < 0) return undefined;
+  const value = args[at + 1];
+  if (!value || value.startsWith("--")) throw new Error(`${name} needs a value.`);
+  return value;
+};
+
+try {
+  const known = new Set(["--retriever", "--set", "--holdout", "--out"]);
+  const unknown = args.filter((arg) => arg.startsWith("--") && !known.has(arg));
+  if (unknown.length > 0) throw new Error(`Unknown option ${unknown[0]}.`);
+  const retriever = option("--retriever") ?? "keyword";
+  const file = join("tests", "eval", `${retriever}.eval.ts`);
+  if (!/^[a-z]+$/.test(retriever) || !existsSync(file)) {
+    throw new Error(`There is no ${retriever} retriever to evaluate.`);
+  }
+  const set = option("--set");
+  const out = option("--out");
+  const run = spawnSync("npx", ["vitest", "run", "--config", "vitest.eval.config.mts", file], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      ...(set ? { EVAL_SET_DIR: resolve(set) } : {}),
+      ...(out ? { EVAL_OUT: resolve(out) } : {}),
+      EVAL_HOLDOUT: args.includes("--holdout") ? "1" : "",
+    },
+  });
+  process.exitCode = run.status ?? 1;
+} catch (error) {
+  console.error(
+    `Evaluation did not run: ${error instanceof Error ? error.message : "unknown error"}`,
+  );
+  process.exitCode = 1;
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
