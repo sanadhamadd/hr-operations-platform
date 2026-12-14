@@ -56,28 +56,41 @@ type WantedSource = { version: number | null; chunks: WantedChunk[] };
 
 export type RebuildResult = "rebuilt" | "unchanged" | "older";
 
+export type ReconcileResult = { sources: number; removed: number; failed: number };
+
+type FailureHandler = (source: { kind: SourceKind; sourceId: ObjectId }, error: unknown) => void;
+
 export type Indexer = {
   /** Rebuilds one source's chunks from its current record. */
   rebuild(kind: SourceKind, sourceId: ObjectId): Promise<RebuildResult>;
   /**
    * Rebuilds every policy and FAQ and removes the chunks of sources that no longer exist. With
-   * `force`, sources already built at their current version are rebuilt too. `beforeSweep` runs
-   * after the rebuilds and before the removal, so a test can make a change in between.
+   * `force`, sources already built at their current version are rebuilt too. A source that
+   * cannot be rebuilt loses its chunks and built version, is counted in `failed` and reported to
+   * `onFailure`, and the rest go on; a lost connection still stops it. `beforeSweep` runs after
+   * the rebuilds and before the removal, so a test can make a change in between.
    */
   reconcile(options?: {
     force?: boolean;
     beforeSweep?: () => Promise<void>;
-  }): Promise<{ sources: number; removed: number }>;
+    onFailure?: FailureHandler;
+  }): Promise<ReconcileResult>;
   /**
    * Follows the content outbox until `signal` aborts, rebuilding each event's source and storing
    * the place after it. `onIdle` is called whenever it has caught up. A source that cannot be
-   * rebuilt does not stop it: its built version is forgotten, so the next reconcile retries it,
-   * `onFailure` hears of it, and following goes on. Losing the connection still stops it.
+   * rebuilt does not stop it: its chunks and built version are removed, so search finds nothing
+   * older than the source and the next reconcile retries it; `onFailure` hears of it, and
+   * following goes on. It also reconciles once it is following, and again every
+   * `reconcileEveryMs` (six hours unless given); a reconcile that fails is reported to
+   * `onReconcileFailure` and tried again at the next interval. Losing the connection still stops it.
    */
   follow(options: {
     signal: AbortSignal;
     onIdle?: () => void;
-    onFailure?: (source: { kind: SourceKind; sourceId: ObjectId }, error: unknown) => void;
+    onFailure?: FailureHandler;
+    reconcileEveryMs?: number;
+    onReconciled?: (result: ReconcileResult) => void;
+    onReconcileFailure?: (error: unknown) => void;
   }): Promise<void>;
 };
 
@@ -100,6 +113,8 @@ const followWaitMs = 500;
 const idlePlaceMs = 30_000;
 /** Attempts at one rebuild when two indexers insert the same new chunk at once. */
 const rebuildAttempts = 3;
+/** How often a following indexer rebuilds everything, catching any source a failure left out. */
+export const reconcileEveryMs = 6 * 60 * 60 * 1_000;
 /** Sources read per page by reconcile. */
 const reconcilePage = 200;
 
@@ -339,16 +354,23 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
   async function reconcile({
     force = false,
     beforeSweep,
-  }: { force?: boolean; beforeSweep?: () => Promise<void> } = {}) {
+    onFailure,
+  }: {
+    force?: boolean;
+    beforeSweep?: () => Promise<void>;
+    onFailure?: FailureHandler;
+  } = {}): Promise<ReconcileResult> {
     const sources: [SourceKind, ObjectId[]][] = [
       ["policy", await idsOf(collections.policies)],
       ["faq", await idsOf(collections.faqs)],
     ];
     if (force) await state.deleteMany({ _id: { $ne: streamStateId as never } });
     let count = 0;
+    let failed = 0;
     for (const [kind, ids] of sources) {
       for (const id of ids) {
-        await rebuild(kind, id);
+        // One source that cannot be built must not keep every later one, and the sweep, waiting.
+        if (!(await rebuildOrReport({ kind, sourceId: id }, onFailure))) failed++;
         count++;
       }
     }
@@ -359,7 +381,7 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
     const stored = (await chunks.distinct("sourceId")) as ObjectId[];
     let removed = 0;
     for (const id of stored.filter((id) => !known.has(String(id)))) removed += await sweep(id);
-    return { sources: count, removed };
+    return { sources: count, removed, failed };
   }
 
   async function storedPlace(): Promise<ResumeToken | null> {
@@ -387,24 +409,60 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
       .watch([{ $match: { operationType: "insert" } }], { ...from, maxAwaitTimeMS: followWaitMs });
   }
 
-  /** Rebuilds an event's source; a failure other than a lost connection is reported, not thrown. */
+  /**
+   * Rebuilds a source; a failure other than a lost connection is reported, not thrown, and the
+   * result says whether the rebuild succeeded.
+   */
   async function rebuildOrReport(
     source: { kind: SourceKind; sourceId: ObjectId },
-    onFailure: FollowOptions["onFailure"],
-  ): Promise<void> {
+    onFailure: FailureHandler | undefined,
+  ): Promise<boolean> {
     try {
       await rebuild(source.kind, source.sourceId);
+      return true;
     } catch (error) {
       if (connectionLost(error)) throw error;
-      await state.deleteOne({ _id: stateId(source.kind, source.sourceId) as never });
+      // Chunks built from an older version may carry an audience or text the source no longer
+      // has, so they go with the built version: search then finds nothing of the source until a
+      // reconcile builds it again.
+      await forget(source.kind, source.sourceId);
       onFailure?.(source, error);
+      return false;
     }
   }
 
-  async function drain(stream: ChangeStream, signal: AbortSignal, options: FollowOptions) {
+  /** Removes a source's chunks and its built version together. */
+  async function forget(kind: SourceKind, sourceId: ObjectId): Promise<void> {
+    await inTransaction(async (session) => {
+      await chunks.deleteMany({ sourceId }, { session });
+      await state.deleteOne({ _id: stateId(kind, sourceId) as never }, { session });
+    });
+  }
+
+  /** Reconciles if one is due; a failure other than a lost connection is reported, not thrown. */
+  async function reconcileIfDue(schedule: { next: number }, options: FollowOptions) {
+    if (Date.now() < schedule.next) return;
+    schedule.next = Date.now() + (options.reconcileEveryMs ?? reconcileEveryMs);
+    try {
+      options.onReconciled?.(await reconcile({ onFailure: options.onFailure }));
+    } catch (error) {
+      if (connectionLost(error)) throw error;
+      options.onReconcileFailure?.(error);
+    }
+  }
+
+  async function drain(
+    stream: ChangeStream,
+    signal: AbortSignal,
+    options: FollowOptions,
+    schedule: { next: number },
+  ) {
     let last = stream.resumeToken ? JSON.stringify(stream.resumeToken) : null;
     let storedAt = Date.now();
     while (!signal.aborted) {
+      // Between events, so a reconcile never runs beside a rebuild of this indexer; the stream
+      // is already open, so a change made while it runs is still read afterwards.
+      await reconcileIfDue(schedule, options);
       const change = await stream.tryNext();
       if (change) {
         const source = sourceOf((change as { fullDocument?: Document }).fullDocument ?? {});
@@ -426,6 +484,8 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
 
   async function follow(options: FollowOptions) {
     const { signal } = options;
+    // The first reconcile runs as soon as the indexer follows, unless a full rebuild just ran.
+    const schedule = { next: 0 };
     while (!signal.aborted) {
       const place = await storedPlace();
       let stream: ChangeStream;
@@ -433,11 +493,12 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
         stream = watch({ resumeAfter: place });
       } else {
         const since = await clusterTime();
-        await reconcile();
+        options.onReconciled?.(await reconcile({ onFailure: options.onFailure }));
+        schedule.next = Date.now() + (options.reconcileEveryMs ?? reconcileEveryMs);
         stream = watch({ startAtOperationTime: since });
       }
       try {
-        await drain(stream, signal, options);
+        await drain(stream, signal, options, schedule);
       } catch (error) {
         if (!isServerError(error, historyLost)) throw error;
         // The stored place is too old for the server: start again from a full rebuild.
@@ -498,6 +559,17 @@ export function indexerFromEnv(env: Record<string, string | undefined> = indexer
   return { indexer: createIndexer({ client, database }), client };
 }
 
+const reportFailure: FailureHandler = ({ kind, sourceId }, error) =>
+  console.error(
+    `Could not rebuild ${kind} ${String(sourceId)}: ` +
+      `${error instanceof Error ? error.message : "unknown error"}; its chunks were removed ` +
+      "and the next reconcile tries it again.",
+  );
+
+const reconciledLine = ({ sources, removed, failed }: ReconcileResult) =>
+  `Reconciled ${sources} sources (${failed} could not be built); ` +
+  `removed the chunks of ${removed} missing ones.`;
+
 /**
  * The commands: `npm run indexer` follows the outbox until Ctrl-C or SIGTERM, and
  * `npm run index:reconcile [-- --force]` rebuilds everything once. Nothing secret is printed.
@@ -510,8 +582,12 @@ async function main(args: string[]): Promise<void> {
   const { indexer, client } = indexerFromEnv();
   try {
     if (command === "reconcile") {
-      const { sources, removed } = await indexer.reconcile({ force: options.includes("--force") });
-      console.log(`Reconciled ${sources} sources; removed the chunks of ${removed} missing ones.`);
+      const result = await indexer.reconcile({
+        force: options.includes("--force"),
+        onFailure: reportFailure,
+      });
+      console.log(reconciledLine(result));
+      if (result.failed > 0) process.exitCode = 1;
       return;
     }
     const controller = new AbortController();
@@ -521,10 +597,12 @@ async function main(args: string[]): Promise<void> {
     console.log("Indexer running; press Ctrl-C to stop.");
     await indexer.follow({
       signal: controller.signal,
-      onFailure: ({ kind, sourceId }, error) =>
+      onFailure: reportFailure,
+      onReconciled: (result) => console.log(reconciledLine(result)),
+      onReconcileFailure: (error) =>
         console.error(
-          `Could not rebuild ${kind} ${String(sourceId)}: ` +
-            `${error instanceof Error ? error.message : "unknown error"}; reconcile will retry it.`,
+          `Reconcile failed: ${error instanceof Error ? error.message : "unknown error"}; ` +
+            "it runs again at the next interval.",
         ),
     });
     console.log("Indexer stopped.");

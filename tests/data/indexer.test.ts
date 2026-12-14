@@ -488,14 +488,16 @@ describe("following the outbox", () => {
 });
 
 describe("following the outbox past a source it cannot build", () => {
-  it("reports it, forgets its built version, and goes on to the next change", async () => {
+  it("reports it, removes its chunks and built version, and goes on to the next change", async () => {
     const failures: string[] = [];
     const follower = await startFollowing((source) => failures.push(String(source.sourceId)));
     // An FAQ no chunk can hold: written as root, past the validators, with its outbox record.
+    // Its chunks from an earlier version, for an audience it no longer has, must not stay.
     const broken = String(org.newId());
     await root
       .collection(collections.indexerState)
       .insertOne({ _id: `faq:${broken}` as never, sourceVersion: 1, updatedAt: new Date() });
+    await root.collection(collections.knowledgeChunks).insertOne(staleChunk(broken));
     await root.collection(collections.faqs).insertOne(
       {
         _id: oid(broken),
@@ -527,6 +529,95 @@ describe("following the outbox past a source it cannot build", () => {
     expect(await stateOf("faq", broken)).toBeNull();
   });
 });
+
+describe("reconcile past a source it cannot build", () => {
+  it("removes that source's chunks, reports it, and still builds and sweeps the rest", async () => {
+    const broken = await brokenFaq();
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    const orphan = String(org.newId());
+    await root.collection(collections.knowledgeChunks).insertOne(staleChunk(orphan));
+    const failures: string[] = [];
+
+    const result = await indexer.reconcile({
+      onFailure: (source) => failures.push(String(source.sourceId)),
+    });
+
+    expect(failures).toContain(broken);
+    expect(result.failed).toBe(failures.length);
+    expect(await chunksOf(broken)).toEqual([]);
+    expect(await stateOf("faq", broken)).toBeNull();
+    expect(await chunksOf(faqId)).toHaveLength(3);
+    expect(await chunksOf(orphan)).toEqual([]);
+  });
+});
+
+describe("following the outbox on a schedule", () => {
+  it("reconciles as it starts and again at each interval, and reports each run", async () => {
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await indexer.rebuild("faq", oid(faqId));
+    const runs: number[] = [];
+    const controller = new AbortController();
+    const running = indexer.follow({
+      signal: controller.signal,
+      reconcileEveryMs: 300,
+      onReconciled: (result) => runs.push(result.sources),
+      onFailure: () => {},
+    });
+    try {
+      await vi.waitFor(() => expect(runs.length).toBeGreaterThan(0), wait);
+      // As a failed rebuild would leave it: no chunks and no built version, and no new event.
+      await root.collection(collections.knowledgeChunks).deleteMany({ sourceId: oid(faqId) });
+      await root.collection(collections.indexerState).deleteOne({ _id: `faq:${faqId}` as never });
+      const orphan = String(org.newId());
+      await root.collection(collections.knowledgeChunks).insertOne(staleChunk(orphan));
+      const before = runs.length;
+
+      await vi.waitFor(async () => {
+        expect(runs.length).toBeGreaterThan(before);
+        expect(await chunksOf(faqId)).toHaveLength(3);
+        expect(await chunksOf(orphan)).toEqual([]);
+      }, wait);
+    } finally {
+      controller.abort();
+      await running;
+    }
+  });
+});
+
+const wait = { timeout: 15_000, interval: 100 };
+
+/** A chunk left from an earlier build, for an audience no reader should match. */
+function staleChunk(sourceId: string) {
+  return {
+    kind: "faq_answer",
+    sourceId: oid(sourceId),
+    key: "answer",
+    audiences: ["managers"],
+    sourceVersion: 1,
+    text: "An older answer",
+    needsReview: false,
+    updatedAt: new Date(),
+  };
+}
+
+/** An FAQ no chunk can hold, written as root past the validators, with chunks from before. */
+async function brokenFaq(): Promise<string> {
+  const broken = String(org.newId());
+  await root.collection(collections.faqs).insertOne(
+    {
+      _id: oid(broken),
+      question: "Broken?",
+      answer: "Yes.",
+      audiences: [],
+      phrasings: [],
+      status: "active",
+      version: 2,
+    },
+    { bypassDocumentValidation: true },
+  );
+  await root.collection(collections.knowledgeChunks).insertOne(staleChunk(broken));
+  return broken;
+}
 
 /** Starts following, and returns once it has caught up with the outbox. */
 async function startFollowing(onFailure: Parameters<Indexer["follow"]>[0]["onFailure"]) {
