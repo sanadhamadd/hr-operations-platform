@@ -1,0 +1,1155 @@
+{
+  "name": "dev",
+  "entries": [
+    {
+      "type": "paraphrase",
+      "expect": "faq:annual-allowance",
+      "asker": "payroll",
+      "texts": [
+        "what is my yearly holiday entitlement",
+        "how many vacation days do full-time staff get",
+        "number of annual leave days per year"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:annual-carry-over",
+      "asker": "engineering",
+      "texts": [
+        "can leftover holiday be moved to next year",
+        "what happens to annual leave I don't use by December",
+        "carrying over unused vacation days"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:annual-cash-out",
+      "asker": "payroll",
+      "texts": [
+        "can I get paid instead of taking my holidays",
+        "exchange untaken annual leave for money",
+        "payment for annual leave not taken"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:annual-booking",
+      "asker": "engineering",
+      "texts": [
+        "how do I request time off for a holiday",
+        "where do I submit an annual leave request",
+        "process for booking vacation"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:annual-short-notice",
+      "asker": "payroll",
+      "texts": ["can I take tomorrow off", "last minute day off request"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:public-holidays",
+      "asker": "engineering",
+      "texts": [
+        "do we get national holidays off",
+        "which bank holidays apply to me",
+        "public holiday list for my office"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:sick-reporting",
+      "asker": "payroll",
+      "texts": [
+        "I am ill today, who do I tell",
+        "how to call in sick",
+        "reporting a sickness absence on the first day"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:sick-certificate",
+      "asker": "engineering",
+      "texts": [
+        "when is a fit note from the doctor required",
+        "how many sick days before I need a medical note",
+        "do I need a doctor's certificate for being ill"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:sick-pay",
+      "asker": "payroll",
+      "texts": [
+        "do I still get my salary when I'm ill",
+        "full pay during sickness absence",
+        "how many paid sick days do we have"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:sick-during-leave",
+      "asker": "engineering",
+      "texts": [
+        "I was ill during my vacation, can I get the days back",
+        "sickness while on annual leave",
+        "fell ill on holiday"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:maternity-leave",
+      "asker": "payroll",
+      "texts": [
+        "how long is maternity leave",
+        "maternity leave pay and length",
+        "time off when I have a baby as the mother"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:paternity-leave",
+      "asker": "engineering",
+      "texts": [
+        "leave for a new dad",
+        "how many weeks of paternity leave",
+        "time off for fathers after the birth"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:adoption-leave",
+      "asker": "payroll",
+      "texts": ["adoption leave entitlement", "time off to adopt a child"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:shared-parental-leave",
+      "asker": "engineering",
+      "texts": [
+        "can my partner and I split parental leave",
+        "shared parental leave between two parents"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:bereavement-leave",
+      "asker": "payroll",
+      "texts": [
+        "time off after a death in the family",
+        "bereavement leave days",
+        "my father died, how much leave do I get"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:unpaid-leave",
+      "asker": "engineering",
+      "texts": ["taking leave without pay", "can I have a few weeks off unpaid"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:jury-service",
+      "asker": "payroll",
+      "texts": ["I've been summoned for jury duty", "is jury duty paid leave"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:volunteering-days",
+      "asker": "engineering",
+      "texts": ["paid time off to volunteer for a charity", "charity volunteering leave"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:expenses-claim",
+      "asker": "payroll",
+      "texts": [
+        "how do I submit an expense claim",
+        "getting reimbursed for something I paid for work",
+        "claiming back work costs"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:expenses-deadline",
+      "asker": "engineering",
+      "texts": ["how long do I have to submit expenses", "time limit for expense claims"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:meal-allowance",
+      "asker": "payroll",
+      "texts": [
+        "food allowance on a business trip",
+        "how much can I claim for dinner when travelling",
+        "daily meal limit when away for work"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:mileage-rate",
+      "asker": "engineering",
+      "texts": ["mileage allowance per kilometre", "claiming for driving my car to a client"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:home-office-equipment",
+      "asker": "payroll",
+      "texts": [
+        "can I claim an office chair for home",
+        "budget for a home desk",
+        "equipment for working from home"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:internet-allowance",
+      "asker": "engineering",
+      "texts": ["broadband allowance for remote workers", "is my wifi at home reimbursed"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:travel-booking",
+      "asker": "payroll",
+      "texts": [
+        "how do I arrange flights for a work trip",
+        "booking travel for a client visit",
+        "who arranges trains and hotels for business travel"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:travel-insurance",
+      "asker": "engineering",
+      "texts": [
+        "do we have travel insurance for work trips",
+        "insurance cover on a business trip abroad"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:business-class",
+      "asker": "payroll",
+      "texts": ["are business class flights allowed", "can I upgrade from economy on long flights"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:work-from-home-days",
+      "asker": "engineering",
+      "texts": [
+        "how many remote days per week",
+        "can I work from home every day",
+        "hybrid working days allowed"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:flexible-working-request",
+      "asker": "payroll",
+      "texts": [
+        "request to work part-time",
+        "can I change my working pattern",
+        "applying for flexible working"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:payday",
+      "asker": "engineering",
+      "texts": ["when is salary paid each month", "what date do I get my wages", "pay date"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:payslips",
+      "asker": "payroll",
+      "texts": ["where is my pay slip", "download my payslip", "how do I see my salary statement"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:overtime-pay",
+      "asker": "engineering",
+      "texts": [
+        "do I get paid for extra hours",
+        "overtime rate of pay",
+        "am I compensated for working late"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:salary-review",
+      "asker": "payroll",
+      "texts": ["when do pay rises happen", "annual salary review date", "when will my pay go up"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:bonus",
+      "asker": "engineering",
+      "texts": ["am I eligible for a bonus", "when is the annual bonus paid"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:tax-statement",
+      "asker": "payroll",
+      "texts": ["where is my yearly tax document", "end of year tax form"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:training-budget",
+      "asker": "engineering",
+      "texts": [
+        "how much can I spend on courses",
+        "learning budget per year",
+        "does the company fund training"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:study-leave",
+      "asker": "payroll",
+      "texts": ["time off for exams", "paid leave to study for a qualification"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:equipment-return",
+      "asker": "engineering",
+      "texts": [
+        "do I give back my laptop when I leave",
+        "returning company equipment on my last day"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:notice-period",
+      "asker": "payroll",
+      "texts": [
+        "how much notice do I have to give",
+        "length of my notice period",
+        "how long is the notice"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:resigning",
+      "asker": "engineering",
+      "texts": ["I want to quit, what do I do", "how to submit my resignation", "handing in notice"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:supplier-gifts",
+      "asker": "payroll",
+      "texts": [
+        "a vendor sent me a present, can I keep it",
+        "accepting gifts from vendors",
+        "gift from a supplier rules"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:data-breach",
+      "asker": "engineering",
+      "texts": [
+        "I sent personal data to the wrong person",
+        "reporting a privacy incident",
+        "who do I tell about a data leak"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:password-reset",
+      "asker": "payroll",
+      "texts": ["forgot my password", "how to change my login password", "reset account password"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:parking",
+      "asker": "engineering",
+      "texts": ["can I park at work", "car parking spaces for staff"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:kitchen-cleaning",
+      "asker": "payroll",
+      "texts": [
+        "who is responsible for keeping the kitchen tidy",
+        "who washes the dishes in the office kitchen",
+        "is there a cleaning rota for the kitchen"
+      ]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:paternity-leave",
+      "asker": "payroll",
+      "texts": [
+        "how much leave does the father get, not the mother",
+        "secondary parent leave weeks"
+      ]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:maternity-leave",
+      "asker": "engineering",
+      "texts": ["leave for the birth mother, not paternity"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:sick-pay",
+      "asker": "payroll",
+      "texts": ["sick leave days per year, not annual leave", "how many sick days, not holidays"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:annual-allowance",
+      "asker": "engineering",
+      "texts": ["holiday allowance, not sick leave", "annual leave days, not public holidays"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:public-holidays",
+      "asker": "payroll",
+      "texts": ["bank holidays, not my own leave days"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:annual-cash-out",
+      "asker": "engineering",
+      "texts": ["can I be paid for holidays rather than carry them over"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:annual-carry-over",
+      "asker": "payroll",
+      "texts": ["I don't want money for my holidays, I want to keep them for next year"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:mileage-rate",
+      "asker": "engineering",
+      "texts": ["claiming travel costs for my own car, not a train"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:meal-allowance",
+      "asker": "payroll",
+      "texts": ["food costs on a trip, not the hotel"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:internet-allowance",
+      "asker": "engineering",
+      "texts": ["home broadband costs, not a desk or chair"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:home-office-equipment",
+      "asker": "payroll",
+      "texts": ["a chair for my home office, not internet"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:study-leave",
+      "asker": "engineering",
+      "texts": ["days off for an exam, not money for the course"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:training-budget",
+      "asker": "payroll",
+      "texts": ["money for a course, not time off"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:notice-period",
+      "asker": "engineering",
+      "texts": ["how long my notice lasts, not how to resign"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:overtime-pay",
+      "asker": "payroll",
+      "texts": ["extra hours paid, not on-call"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:unpaid-leave",
+      "asker": "engineering",
+      "texts": ["leave without pay, not holiday", "unpaid time off rather than annual leave"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:bereavement-leave",
+      "asker": "payroll",
+      "texts": ["leave after a funeral, not sick leave"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:sick-certificate",
+      "asker": "engineering",
+      "texts": ["doctor's note for being ill, not for a dentist appointment"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:travel-insurance",
+      "asker": "payroll",
+      "texts": ["insurance on a work trip, not private health insurance"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:payslips",
+      "asker": "engineering",
+      "texts": ["my monthly payslip, not the annual tax statement"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:tax-statement",
+      "asker": "payroll",
+      "texts": ["yearly tax statement, not my payslip"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:expenses-deadline",
+      "asker": "engineering",
+      "texts": ["how late can I claim expenses, not how to claim"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "none",
+      "asker": "payroll",
+      "texts": [
+        "can I carry over my training budget to next year",
+        "can I carry over sick days",
+        "is there a meal allowance in the office",
+        "can I be paid for unused sick days",
+        "paternity leave for grandparents",
+        "can I sell my pension",
+        "mileage rate for a company car",
+        "do volunteering days carry over",
+        "is overtime paid for directors",
+        "can I take my laptop on holiday",
+        "can I expense a gym membership",
+        "maternity leave for a pet adoption",
+        "bonus for referring a friend",
+        "can I book parking for a month",
+        "who cleans my home office",
+        "internet allowance for office staff on full-time office contracts",
+        "can I fly first class",
+        "is jury service paid for contractors",
+        "can I claim a speeding fine as an expense",
+        "do I get leave for my wedding"
+      ]
+    },
+    {
+      "type": "audience",
+      "expect": "none",
+      "asker": "payroll",
+      "texts": [
+        "how do I approve my team's expense claims",
+        "approving overtime for people in my team",
+        "preparing for a new starter in my team",
+        "starting a performance improvement plan",
+        "confirming probation for my report",
+        "how many of my team can be on leave together",
+        "when to hold a return to work meeting"
+      ]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:team-expenses-approval",
+      "asker": "manager",
+      "texts": ["how do I approve my team's expense claims"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:team-overtime-approval",
+      "asker": "manager",
+      "texts": ["approving overtime for people in my team"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:new-starter-prep",
+      "asker": "manager",
+      "texts": ["preparing for a new starter in my team"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:performance-plan",
+      "asker": "manager",
+      "texts": ["starting a performance improvement plan"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:probation-review",
+      "asker": "manager",
+      "texts": ["confirming probation for my report"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:team-leave-cover",
+      "asker": "manager",
+      "texts": ["how many of my team can be on leave together"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:return-to-work-meeting",
+      "asker": "manager",
+      "texts": ["when to hold a return to work meeting"]
+    },
+    {
+      "type": "audience",
+      "expect": "none",
+      "asker": "engineering",
+      "texts": [
+        "payroll cut-off date for changes",
+        "correcting a salary overpayment",
+        "how do I approve my team's expense claims",
+        "running a disciplinary hearing"
+      ]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:payroll-cutoff",
+      "asker": "payroll",
+      "texts": ["payroll cut-off date for changes", "last day to enter payroll changes this month"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:overpayment-correction",
+      "asker": "payroll",
+      "texts": [
+        "correcting a salary overpayment",
+        "an employee was paid too much, how do we fix it"
+      ]
+    },
+    {
+      "type": "audience",
+      "expect": "none",
+      "asker": "payroll",
+      "texts": ["on-call allowance per week", "rest after a night call-out", "getting a new laptop"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:on-call-allowance",
+      "asker": "engineering",
+      "texts": ["on-call allowance per week", "pay for being on call"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:on-call-rest",
+      "asker": "engineering",
+      "texts": ["rest after a night call-out"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:laptop-refresh",
+      "asker": "engineering",
+      "texts": ["getting a new laptop"]
+    },
+    {
+      "type": "audience",
+      "expect": "none",
+      "asker": "manager",
+      "texts": [
+        "running a disciplinary hearing",
+        "redundancy consultation steps",
+        "right to work checks for new hires",
+        "who approves a settlement agreement",
+        "on-call allowance per week"
+      ]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:disciplinary-hearing",
+      "asker": "hr",
+      "texts": ["running a disciplinary hearing"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:redundancy-consultation",
+      "asker": "hr",
+      "texts": ["redundancy consultation steps"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:right-to-work",
+      "asker": "hr",
+      "texts": ["right to work checks for new hires"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:settlement-agreement",
+      "asker": "hr",
+      "texts": ["who approves a settlement agreement"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:on-call-allowance",
+      "asker": "hr",
+      "texts": ["on-call allowance per week"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:annual-leave#Leave year",
+      "asker": "payroll",
+      "texts": ["when does the leave year start", "pro rata leave for someone joining mid-year"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:annual-leave#Leave during notice",
+      "asker": "engineering",
+      "texts": ["can I be made to use my leave while serving notice"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:sickness-absence#Long-term illness",
+      "asker": "payroll",
+      "texts": [
+        "occupational health referral after a long absence",
+        "phased return after a long illness"
+      ]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:sickness-absence#Medical appointments",
+      "asker": "engineering",
+      "texts": [
+        "is time off for a hospital appointment paid",
+        "dentist appointment during working hours"
+      ]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:family-leave#Keeping in touch days",
+      "asker": "payroll",
+      "texts": [
+        "keeping in touch days during maternity leave",
+        "can I work a few days while on leave with my baby"
+      ]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:family-leave#Returning part-time",
+      "asker": "engineering",
+      "texts": ["coming back on reduced hours after having a baby"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:expenses#Lost receipts",
+      "asker": "payroll",
+      "texts": ["I lost the receipt for a work purchase", "missing receipt declaration"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:expenses#Corporate cards",
+      "asker": "engineering",
+      "texts": ["how do I get a corporate credit card", "company card for frequent travellers"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:expenses#Client entertainment",
+      "asker": "payroll",
+      "texts": ["limit per guest for taking clients to dinner"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:business-travel#Hotels",
+      "asker": "engineering",
+      "texts": ["maximum hotel price per night", "what standard of hotel can I book"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:business-travel#Travel time",
+      "asker": "payroll",
+      "texts": ["travelling on a Sunday for work, do I get time back"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:business-travel#Safety abroad",
+      "asker": "engineering",
+      "texts": ["security briefing before travelling to a risky country"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:remote-work#Workspace safety",
+      "asker": "payroll",
+      "texts": ["home workstation self-assessment"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:remote-work#Core hours",
+      "asker": "engineering",
+      "texts": ["what are the core working hours", "do I have to be online at 9am"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:remote-work#Working abroad",
+      "asker": "payroll",
+      "texts": ["can I work from Spain for a few weeks"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:pay-and-benefits#Pension",
+      "asker": "engineering",
+      "texts": ["how much does the company put in my pension", "changing my pension contribution"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:pay-and-benefits#Health insurance",
+      "asker": "payroll",
+      "texts": ["adding my partner to private health insurance", "when does health cover start"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:pay-and-benefits#Bank details",
+      "asker": "engineering",
+      "texts": ["how do I change the bank account my salary goes to"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:overtime#Night work",
+      "asker": "payroll",
+      "texts": ["pay rate for working through the night"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:overtime#Maximum hours",
+      "asker": "engineering",
+      "texts": ["maximum weekly working hours"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:code-of-conduct#Conflicts of interest",
+      "asker": "payroll",
+      "texts": ["can I have a second job", "declaring a conflict of interest"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:code-of-conduct#Social media",
+      "asker": "engineering",
+      "texts": ["can I post about work on social media"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:code-of-conduct#Dignity at work",
+      "asker": "payroll",
+      "texts": ["how do I report bullying"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:code-of-conduct#Dress code",
+      "asker": "engineering",
+      "texts": ["is there a dress code"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:data-protection#Personal devices",
+      "asker": "payroll",
+      "texts": ["can I read work email on my own phone"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:data-protection#Subject access requests",
+      "asker": "engineering",
+      "texts": [
+        "someone asked for a copy of their personal data",
+        "subject access request deadline"
+      ]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:learning#Conferences",
+      "asker": "payroll",
+      "texts": ["going to an external conference"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:learning#Repayment",
+      "asker": "engineering",
+      "texts": ["do I repay course fees if I leave"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:learning#Mentoring",
+      "asker": "payroll",
+      "texts": ["how do I find a mentor"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:leaving#Exit interview",
+      "asker": "engineering",
+      "texts": ["will I have an exit interview"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:leaving#Final pay",
+      "asker": "payroll",
+      "texts": ["when do I get my last salary after leaving"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:leaving#References",
+      "asker": "engineering",
+      "texts": ["who gives a reference for a former employee"]
+    },
+    {
+      "type": "policy",
+      "expect": "policy:leaving#Garden leave",
+      "asker": "payroll",
+      "texts": ["what is garden leave"]
+    },
+    {
+      "type": "off_topic",
+      "expect": "none",
+      "asker": "payroll",
+      "texts": [
+        "what is the weather tomorrow",
+        "recommend a good restaurant nearby",
+        "how do I cook pasta",
+        "who won the football match",
+        "translate hello into French",
+        "what is the capital of Australia",
+        "write me a poem",
+        "how tall is Mount Everest",
+        "best laptop to buy for gaming",
+        "how do I fix a flat bicycle tyre"
+      ]
+    },
+    {
+      "type": "off_topic",
+      "expect": "none",
+      "asker": "engineering",
+      "texts": [
+        "what time does the cinema open",
+        "how do I learn the guitar",
+        "is it going to rain this weekend",
+        "what is two plus two",
+        "where can I buy concert tickets",
+        "tell me a joke",
+        "how do I grow tomatoes",
+        "what is the stock price today",
+        "how many legs does a spider have",
+        "the printer on floor two is jammed"
+      ]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:annual-allowance",
+      "asker": "engineering",
+      "texts": ["how much annual leave am I entitled to"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:sick-reporting",
+      "asker": "engineering",
+      "texts": ["what do I do if I can't come in because I'm unwell"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:kitchen-cleaning",
+      "asker": "engineering",
+      "texts": ["does anyone clean the shared kitchen"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:expenses-claim",
+      "asker": "engineering",
+      "texts": ["where do I upload receipts for reimbursement"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:payday",
+      "asker": "payroll",
+      "texts": ["which day of the month is salary paid"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:work-from-home-days",
+      "asker": "payroll",
+      "texts": ["what is the hybrid working policy on home days"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:maternity-leave",
+      "asker": "engineering",
+      "texts": ["maternity entitlement in weeks"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:resigning",
+      "asker": "payroll",
+      "texts": ["what is the process for resigning"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:password-reset",
+      "asker": "engineering",
+      "texts": ["locked out, need a new password"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:bereavement-leave",
+      "asker": "engineering",
+      "texts": ["compassionate leave for a family funeral"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:travel-booking",
+      "asker": "engineering",
+      "texts": ["travel desk for booking a work trip"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:overtime-pay",
+      "asker": "payroll",
+      "texts": ["is working extra hours paid at a higher rate"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:salary-review",
+      "asker": "engineering",
+      "texts": ["how often is pay reviewed"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:data-breach",
+      "asker": "payroll",
+      "texts": ["I lost a laptop with customer data on it"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:equipment-return",
+      "asker": "payroll",
+      "texts": ["handing back my badge and phone when leaving"]
+    },
+    {
+      "type": "paraphrase",
+      "expect": "faq:public-holidays",
+      "asker": "payroll",
+      "texts": ["are national holidays on top of my annual leave"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:sick-during-leave",
+      "asker": "payroll",
+      "texts": ["ill on vacation, not a normal sick day"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:adoption-leave",
+      "asker": "engineering",
+      "texts": ["leave for adopting, not giving birth"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:shared-parental-leave",
+      "asker": "payroll",
+      "texts": ["splitting leave between both parents, not just one"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:annual-booking",
+      "asker": "engineering",
+      "texts": ["how to book holiday, not how much I have"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:annual-short-notice",
+      "asker": "payroll",
+      "texts": ["day off tomorrow without two weeks' notice"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:business-class",
+      "asker": "engineering",
+      "texts": ["flight class on a long trip, not who books it"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:travel-booking",
+      "asker": "payroll",
+      "texts": ["who books the flights, not what class"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:payday",
+      "asker": "engineering",
+      "texts": ["the date salary arrives, not the payslip"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:bonus",
+      "asker": "payroll",
+      "texts": ["annual bonus, not the salary review"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "faq:salary-review",
+      "asker": "engineering",
+      "texts": ["pay rise timing, not bonus"]
+    },
+    {
+      "type": "hard_negative",
+      "expect": "none",
+      "asker": "engineering",
+      "texts": [
+        "can I carry over bereavement leave",
+        "is there leave for moving house",
+        "do I get paid for my commute",
+        "can I bring my dog to the office"
+      ]
+    },
+    {
+      "type": "audience",
+      "expect": "none",
+      "asker": "engineering",
+      "texts": ["preparing for a new starter in my team", "starting a performance improvement plan"]
+    },
+    {
+      "type": "audience",
+      "expect": "none",
+      "asker": "hr",
+      "texts": ["what is the weather tomorrow"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:team-expenses-approval",
+      "asker": "hr",
+      "texts": ["how do I approve my team's expense claims"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:payroll-cutoff",
+      "asker": "hr",
+      "texts": ["payroll cut-off date for changes"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:payroll-cutoff",
+      "asker": "manager",
+      "texts": ["payroll cut-off date for changes"]
+    },
+    {
+      "type": "audience",
+      "expect": "none",
+      "asker": "engineering",
+      "texts": ["last day to enter payroll changes this month"]
+    },
+    {
+      "type": "audience",
+      "expect": "none",
+      "asker": "payroll",
+      "texts": ["pay for being on call"]
+    },
+    {
+      "type": "audience",
+      "expect": "faq:new-starter-prep",
+      "asker": "hr",
+      "texts": ["preparing for a new starter in my team"]
+    },
+    {
+      "type": "audience",
+      "expect": "none",
+      "asker": "manager",
+      "texts": ["rest after a night call-out"]
+    }
+  ]
+}
