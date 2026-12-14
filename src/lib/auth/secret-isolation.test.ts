@@ -121,6 +121,19 @@ describe("privileged credential isolation", () => {
     );
   });
 
+  it("lets only the indexer read the indexer's connection string", () => {
+    // run-setup.ts writes it into .env.data for the indexer's commands; nothing else names it.
+    const readers = allFiles.filter((path) =>
+      readFileSync(path, "utf8").includes("MONGODB_INDEXER_URL"),
+    );
+    expect(readers.sort()).toEqual(
+      [
+        join("src", "lib", "data", "internal", "indexer", "indexer.ts"),
+        join("src", "lib", "data", "internal", "run-setup.ts"),
+      ].sort(),
+    );
+  });
+
   const peopleServiceModule = "src/lib/data/internal/privileged/people-service";
   const peopleChangesModule = "src/lib/data/access/people-changes";
   /** Files outside the data layer's internals that load `module`. */

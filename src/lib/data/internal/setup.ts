@@ -6,6 +6,7 @@ import {
   appRole,
   contentAdminRole,
   ensureRoles,
+  indexerRole,
   ensureUsers,
   peopleAdminRole,
   provisionerRole,
@@ -18,6 +19,7 @@ export const userNames = {
   admin: "hr-admin",
   provisioner: "hr-provisioner",
   contentAdmin: "hr-content-admin",
+  indexer: "hr-indexer",
 } as const;
 
 export type SetupOptions = {
@@ -31,6 +33,8 @@ export type SetupOptions = {
   provisionerPassword: string;
   /** The content service's password, for policies and FAQs. */
   contentAdminPassword: string;
+  /** The indexer's password, for the searchable chunks. */
+  indexerPassword: string;
   migrations?: readonly Migration[];
 };
 
@@ -40,6 +44,7 @@ const passwordFields = [
   "adminPassword",
   "provisionerPassword",
   "contentAdminPassword",
+  "indexerPassword",
 ] as const;
 
 /** The databases the test suites create for one run, the only ones dropTestDatabase removes. */
@@ -101,6 +106,7 @@ export async function setUpDatabase(options: SetupOptions): Promise<{ applied: n
         role: contentAdminRole.name,
         password: options.contentAdminPassword,
       },
+      { name: userNames.indexer, role: indexerRole.name, password: options.indexerPassword },
     ]);
   } finally {
     await root.close();

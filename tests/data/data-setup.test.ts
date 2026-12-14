@@ -11,10 +11,12 @@ import { createMongoClient } from "@/lib/data/internal/connection";
 import {
   appConnection,
   assertSetupTarget,
+  indexerConnection,
   passwordKeys,
   passwordsIn,
   provisionerConnection,
   writeAppUrls,
+  writeIndexerUrl,
   writeProvisionerUrl,
 } from "@/lib/data/internal/run-setup";
 import { dropTestDatabase, setUpDatabase } from "@/lib/data/internal/setup";
@@ -51,6 +53,7 @@ describe("data:setup's passwords", () => {
       adminPassword: "m1",
       provisionerPassword: "v1",
       contentAdminPassword: "c1",
+      indexerPassword: "x1",
     };
 
     writeAppUrls(path, appConnection("hr_operations", passwords, "27018"));
@@ -66,6 +69,9 @@ describe("data:setup's passwords", () => {
     // Nor the provisioner's, which grants people.manage.
     expect(text).not.toContain("v1");
     expect(text).not.toContain("PROVISIONER");
+    // Nor the indexer's, which only the indexer process uses.
+    expect(text).not.toContain("x1");
+    expect(text).not.toContain("INDEXER");
     expect(text).not.toMatch(/PASSWORD=/);
   });
 
@@ -86,6 +92,25 @@ describe("data:setup's passwords", () => {
     expect(text).toContain("MONGODB_ROOT_PASSWORD=root-password-value-long-enough");
     expect(passwordsIn(path)).toEqual(passwords);
     expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("data:setup's indexer password", () => {
+  it("is required, with its connection string in .env.data only", () => {
+    expect(passwordKeys.indexerPassword).toBe("MONGODB_INDEXER_PASSWORD");
+    const path = file(".env.data");
+    writeFileSync(path, "MONGODB_ROOT_PASSWORD=root-password-value-long-enough\n");
+    const passwords = passwordsIn(path);
+    expect(passwords.indexerPassword.length).toBeGreaterThanOrEqual(30);
+
+    const url = indexerConnection("hr_operations", passwords, "27018");
+    writeIndexerUrl(path, url);
+    writeIndexerUrl(path, url);
+
+    const text = readFileSync(path, "utf8");
+    expect(text.match(/^MONGODB_INDEXER_URL=/gm)).toHaveLength(1);
+    expect(text).toMatch(/^MONGODB_INDEXER_URL=mongodb:\/\/hr-indexer:/m);
+    expect(passwordsIn(path)).toEqual(passwords);
   });
 });
 
@@ -122,6 +147,7 @@ describe("data:setup end to end", () => {
       peopleAdminPassword: "p",
       adminPassword: "m",
       contentAdminPassword: "c",
+      indexerPassword: "x",
     };
     await expect(setUpDatabase(withoutProvisioner as never)).rejects.toThrow(/provisionerPassword/);
     await expect(setUpDatabase({ ...withoutProvisioner, provisionerPassword: "" })).rejects.toThrow(
@@ -137,10 +163,27 @@ describe("data:setup end to end", () => {
       peopleAdminPassword: "p",
       adminPassword: "m",
       provisionerPassword: "v",
+      indexerPassword: "x",
     };
     await expect(setUpDatabase(options as never)).rejects.toThrow(/contentAdminPassword/);
     await expect(setUpDatabase({ ...options, contentAdminPassword: "" })).rejects.toThrow(
       /contentAdminPassword/,
+    );
+  });
+
+  it("refuses to set up without the indexer's password", async () => {
+    const options = {
+      rootUrl: "mongodb://unused",
+      database: "hr_operations",
+      appPassword: "a",
+      peopleAdminPassword: "p",
+      adminPassword: "m",
+      provisionerPassword: "v",
+      contentAdminPassword: "c",
+    };
+    await expect(setUpDatabase(options as never)).rejects.toThrow(/indexerPassword/);
+    await expect(setUpDatabase({ ...options, indexerPassword: "" })).rejects.toThrow(
+      /indexerPassword/,
     );
   });
 
@@ -184,6 +227,9 @@ describe("data:setup end to end", () => {
         expect(data).toMatch(/^MONGODB_PROVISIONER_PASSWORD=/m);
         expect(local).not.toContain("PROVISIONER");
         expect(local).not.toContain("hr-provisioner");
+        expect(data).toMatch(/^MONGODB_INDEXER_URL=mongodb:\/\/hr-indexer:/m);
+        expect(local).not.toContain("INDEXER");
+        expect(local).not.toContain("hr-indexer");
 
         // The written connection string signs in as the provisioner, and as nobody else.
         const provisioner = createMongoClient(url!);
