@@ -9,6 +9,7 @@ import { freshChallengePath } from "@/lib/auth/two-factor";
 
 import { passFreshChallenge } from "./factor-trust";
 import {
+  agedSession,
   appUrl,
   Browser,
   createTestUser,
@@ -98,9 +99,6 @@ const sectionsOn = (html: string) =>
 
 let member: TestUser;
 let memberBrowser: Browser;
-/** Signed in when the file starts and used for nothing else, so its code ages untouched. */
-let agedBrowser: Browser;
-let startedAt: number;
 let codedAt: number;
 
 async function pageOf(path: string, browser = memberBrowser): Promise<string> {
@@ -195,11 +193,9 @@ async function flaggedFaq() {
 }
 
 beforeAll(async () => {
-  startedAt = Date.now();
   member = await seedHrAccount("stale", false);
   memberBrowser = await signedInBrowser(member);
   codedAt = Date.now();
-  agedBrowser = await signedInBrowser(member);
 }, 180_000);
 
 afterAll(async () => {
@@ -348,26 +344,26 @@ describe("a code older than a review allows", () => {
     { timeout: (freshSeconds + 240) * 1000 },
     async () => {
       const { faq } = await flaggedFaq();
-      const waitMs = startedAt + (freshSeconds + 5) * 1000 - Date.now();
-      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      // A session whose code is past the limit, made at the start of the suite for this check.
+      const aged = await agedSession("staleFaq", freshSeconds);
 
       const fields = {
         id: faq.id,
-        version: fieldOn(await pageOf(faq.page, agedBrowser), "version")!,
+        version: fieldOn(await pageOf(faq.page, aged.browser), "version")!,
       };
-      const refused = await post(agedBrowser, "confirmFaqAction", faq.page, fields);
+      const refused = await post(aged.browser, "confirmFaqAction", faq.page, fields);
       expect(refused.status).toBe(200);
       expect(refused.kind, JSON.stringify(refused.result)).toBe("reauthenticate");
       expect(refused.result!.to).toBe(freshChallengePath(faq.page));
-      expect(visibleText(await pageOf(faq.page, agedBrowser))).toContain("Needs review</h2>");
+      expect(visibleText(await pageOf(faq.page, aged.browser))).toContain("Needs review</h2>");
 
-      await passFreshChallenge(agedBrowser, enrolledFactorOf(member), {
+      await passFreshChallenge(aged.browser, aged.factor, {
         challenge: freshChallengePath(faq.page),
         returnTo: faq.page,
       });
-      const confirmed = await post(agedBrowser, "confirmFaqAction", faq.page, fields);
+      const confirmed = await post(aged.browser, "confirmFaqAction", faq.page, fields);
       expect(confirmed.kind, JSON.stringify(confirmed.result)).toBe("ok");
-      expect(visibleText(await pageOf(faq.page, agedBrowser))).not.toContain("Needs review</h2>");
+      expect(visibleText(await pageOf(faq.page, aged.browser))).not.toContain("Needs review</h2>");
     },
   );
 });

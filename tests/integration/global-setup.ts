@@ -9,6 +9,7 @@ import type { TestProject } from "vitest/node";
 
 import { grantPeopleManage, openStores, provisionAccount } from "@/lib/auth/provisioning";
 
+import { makeAgedSessions, type AgedSession, type AgedSessionKind } from "./aged-sessions";
 import { enrolTotp } from "./factor-trust";
 
 declare module "vitest" {
@@ -32,6 +33,8 @@ declare module "vitest" {
     fixtureHrFactorId: string;
     /** Its secret, provided only so expectNoCredentialLeaks can look for it. */
     fixtureHrTotpSecret: string;
+    /** The sessions the stale-proof checks use, made at the start of the suite (aged-sessions.ts). */
+    agedSessions: Record<AgedSessionKind, AgedSession>;
   }
 }
 
@@ -162,6 +165,18 @@ export default async function setup(project: TestProject) {
   const status = readSupabaseStatus();
   const { provisionerUrl, ...mongo } = setUpMongo();
   const fixtureHr = await attachFirstHr(status, provisionerUrl);
+  // First, so they are as old as possible by the time a stale-proof check runs.
+  const agedStores = openStores({
+    SUPABASE_URL: status.API_URL,
+    SUPABASE_SECRET_KEY: status.SECRET_KEY,
+    MONGODB_DATABASE: mongoDatabase,
+    MONGODB_PROVISIONER_URL: provisionerUrl,
+  });
+  const aged = await makeAgedSessions(agedStores, {
+    supabaseUrl: status.API_URL,
+    publishableKey: status.PUBLISHABLE_KEY,
+    fixtureManager,
+  });
   const port = process.env.INTEGRATION_APP_PORT ?? "3100";
   const appUrl = `http://127.0.0.1:${port}`;
 
@@ -216,9 +231,12 @@ export default async function setup(project: TestProject) {
   project.provide("fixtureHrPassword", fixtureHr.password);
   project.provide("fixtureHrFactorId", fixtureHr.factorId);
   project.provide("fixtureHrTotpSecret", fixtureHr.totpSecret);
+  project.provide("agedSessions", aged.sessions);
 
   return async () => {
     server.kill();
+    await aged.remove();
+    await agedStores.close();
     await fixtureHr.remove();
     // The per-run database, its users and its data go with the run.
     execFileSync("npm", ["run", "--silent", "data:setup", "--", "--drop-test-database"], {

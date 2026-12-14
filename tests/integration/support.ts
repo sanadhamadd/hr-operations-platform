@@ -20,6 +20,7 @@ import {
 // terminates a person, and tests get no new production surface for it.
 import { actingUser, peopleService } from "@/lib/data/internal/privileged/people-service";
 
+import type { AgedSessionKind } from "./aged-sessions";
 import { challengeToAal2, enrolTotp, type EnrolledFactor } from "./factor-trust";
 
 // The people service is the one internal module these helpers use (terminatePerson); it is
@@ -505,6 +506,35 @@ export async function signedInBrowser(user: TestUser): Promise<Browser> {
   expect(response.status).toBe(303);
   expect(browser.hasSession()).toBe(true);
   return browser;
+}
+
+/**
+ * The aged session made for one stale-proof check at the start of the suite (aged-sessions.ts),
+ * once its code is older than `limitSeconds` by five seconds: if the suite reached the check
+ * sooner, this waits for the rest, so the check never runs with a code that is still fresh. Only
+ * that check may use it. Its password and factor secret join the leak check; global setup removes
+ * the account.
+ */
+export async function agedSession(
+  kind: AgedSessionKind,
+  limitSeconds: number,
+): Promise<{ user: TestUser; browser: Browser; factor: EnrolledFactor }> {
+  const aged = inject("agedSessions")[kind];
+  testPasswords.push(aged.password, aged.totpSecret);
+  const waitMs = aged.provedAt + (limitSeconds + 5) * 1000 - Date.now();
+  if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  const browser = new Browser();
+  browser.writeSession(aged.session as unknown as Record<string, unknown>);
+  const factor = Object.defineProperty(
+    { factorId: aged.factorId, lastStep: aged.lastStep },
+    "secret",
+    { value: aged.totpSecret, enumerable: false },
+  ) as EnrolledFactor;
+  return {
+    user: { userId: aged.userId, email: aged.email, password: aged.password },
+    browser,
+    factor,
+  };
 }
 
 /** A Supabase client with only the publishable key, as any visitor could create. */
