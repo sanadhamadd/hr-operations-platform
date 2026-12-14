@@ -1,0 +1,697 @@
+{
+  "policies": [
+    {
+      "slug": "annual-leave",
+      "title": "Annual leave",
+      "sections": [
+        {
+          "heading": "Leave year",
+          "body": "The leave year runs from 1 January to 31 December. Joiners and leavers get a share of the yearly allowance in proportion to the months they work in that year, rounded up to the nearest half day."
+        },
+        {
+          "heading": "Allowance",
+          "body": "Full-time staff get 25 days of annual leave a year, on top of public holidays. Part-time staff get the same allowance in proportion to their contracted hours."
+        },
+        {
+          "heading": "Carry over",
+          "body": "Up to five unused days may be carried into the next leave year. Carried days must be used by 31 March, after which they are lost."
+        },
+        {
+          "heading": "Leave during notice",
+          "body": "During a notice period, the company may ask you to take any remaining leave before your last day. Leave taken beyond your accrued share is deducted from final pay."
+        }
+      ]
+    },
+    {
+      "slug": "sickness-absence",
+      "title": "Sickness absence",
+      "sections": [
+        {
+          "heading": "Reporting sickness",
+          "body": "Tell your manager by phone or message before 10:00 on the first day of absence, and record the absence in the HR portal when you are able to."
+        },
+        {
+          "heading": "Fit notes",
+          "body": "A doctor's fit note is needed from the fourth consecutive calendar day of sickness, including weekends."
+        },
+        {
+          "heading": "Long-term illness",
+          "body": "After four weeks of continuous absence, HR arranges an occupational health referral and agrees a phased return plan with you and your manager."
+        },
+        {
+          "heading": "Medical appointments",
+          "body": "Routine medical and dental appointments should be booked outside core hours where possible. Hospital appointments and antenatal care are paid time off."
+        }
+      ]
+    },
+    {
+      "slug": "family-leave",
+      "title": "Family leave",
+      "sections": [
+        {
+          "heading": "Primary carer leave",
+          "body": "A primary carer, after birth or adoption, gets 26 weeks of leave at full pay followed by up to 26 weeks unpaid."
+        },
+        {
+          "heading": "Secondary carer leave",
+          "body": "A secondary carer gets four weeks of leave at full pay, to be taken in one or two blocks within the first year."
+        },
+        {
+          "heading": "Keeping in touch days",
+          "body": "During primary carer leave you may work up to ten keeping in touch days, paid at your normal daily rate, without ending your leave."
+        },
+        {
+          "heading": "Returning part-time",
+          "body": "After family leave you may ask to return on reduced hours. The request is answered within four weeks and a refusal must give a business reason."
+        }
+      ]
+    },
+    {
+      "slug": "expenses",
+      "title": "Expenses",
+      "sections": [
+        {
+          "heading": "Claiming",
+          "body": "Claims are made in the expenses tool with a photo of each receipt, within 30 days of spending the money."
+        },
+        {
+          "heading": "Lost receipts",
+          "body": "If a receipt is lost, complete a missing receipt declaration. Without a receipt, claims over 25 euro are refused."
+        },
+        {
+          "heading": "Corporate cards",
+          "body": "Staff who travel more than six times a year may apply for a corporate card. Card statements are reconciled monthly in the expenses tool; personal spending on the card is not allowed."
+        },
+        {
+          "heading": "Client entertainment",
+          "body": "Entertaining clients needs prior approval from your director and is limited to 75 euro per guest. List every attendee on the claim."
+        }
+      ]
+    },
+    {
+      "slug": "business-travel",
+      "title": "Business travel",
+      "sections": [
+        {
+          "heading": "Booking",
+          "body": "All business travel is booked through the travel desk. Flights under six hours are economy class."
+        },
+        {
+          "heading": "Hotels",
+          "body": "Hotels should be mid-range and close to the place of work, up to 150 euro a night in most cities and 220 euro in capital cities."
+        },
+        {
+          "heading": "Travel time",
+          "body": "Travel outside working hours on a working day is not paid extra. Travel on a weekend or public holiday earns time off in lieu, hour for hour."
+        },
+        {
+          "heading": "Safety abroad",
+          "body": "Before travelling to a country on the security watch list, register your trip with the security team and complete the travel safety briefing."
+        }
+      ]
+    },
+    {
+      "slug": "remote-work",
+      "title": "Remote and hybrid work",
+      "sections": [
+        {
+          "heading": "Hybrid pattern",
+          "body": "Most roles may work from home up to three days a week, agreed with the manager and recorded in the HR portal."
+        },
+        {
+          "heading": "Workspace safety",
+          "body": "Remote workers complete a home workstation self-assessment each year. Report any problem with your setup to facilities, who can arrange a chair or screen."
+        },
+        {
+          "heading": "Core hours",
+          "body": "Core hours are 10:00 to 16:00 in your local time zone. Outside core hours you may arrange your day flexibly."
+        },
+        {
+          "heading": "Working abroad",
+          "body": "Working from another country is limited to 20 days a year and needs HR approval in advance, for tax and insurance reasons."
+        }
+      ]
+    },
+    {
+      "slug": "pay-and-benefits",
+      "title": "Pay and benefits",
+      "sections": [
+        {
+          "heading": "Pay dates",
+          "body": "Salaries are paid on the last working day of each month into the bank account held in the payroll portal."
+        },
+        {
+          "heading": "Pension",
+          "body": "The company pays 6 percent of salary into the pension scheme when you pay at least 4 percent. You may change your own contribution once a quarter."
+        },
+        {
+          "heading": "Health insurance",
+          "body": "Private health insurance covers you from the first day, and a partner and children may be added at a reduced rate during the enrolment window in November."
+        },
+        {
+          "heading": "Bank details",
+          "body": "Change your bank details in the payroll portal before the 15th of the month for the change to apply to that month's salary."
+        }
+      ]
+    },
+    {
+      "slug": "overtime",
+      "title": "Overtime",
+      "sections": [
+        {
+          "heading": "Approval",
+          "body": "Overtime must be approved by your manager before it is worked, except in an emergency."
+        },
+        {
+          "heading": "Night work",
+          "body": "Work between 23:00 and 06:00 is paid at double rate. Night workers are offered a free health assessment every year."
+        },
+        {
+          "heading": "Maximum hours",
+          "body": "Working time, overtime included, must not average more than 48 hours a week over a 17-week period."
+        },
+        {
+          "heading": "Time off in lieu",
+          "body": "Instead of payment, overtime may be taken as time off in lieu, hour for hour, within three months."
+        }
+      ]
+    },
+    {
+      "slug": "code-of-conduct",
+      "title": "Code of conduct",
+      "sections": [
+        {
+          "heading": "Conflicts of interest",
+          "body": "Declare any outside job, directorship or relationship with a supplier that could conflict with your role, using the declaration form in the HR portal."
+        },
+        {
+          "heading": "Social media",
+          "body": "Do not post confidential company information online. When you comment on the company, make clear that the views are your own."
+        },
+        {
+          "heading": "Dignity at work",
+          "body": "Bullying and harassment are not tolerated. Concerns may be raised with a manager, HR or the confidential speak-up line."
+        },
+        {
+          "heading": "Dress code",
+          "body": "There is no dress code in the office. When meeting clients, dress as the client would expect."
+        }
+      ]
+    },
+    {
+      "slug": "data-protection",
+      "title": "Data protection",
+      "sections": [
+        {
+          "heading": "Clean desk",
+          "body": "Lock your screen when you step away and keep no personal data on paper at your desk overnight."
+        },
+        {
+          "heading": "Personal devices",
+          "body": "Company email may be used on a personal phone only through the managed work profile. Company data must never be stored on a personal laptop."
+        },
+        {
+          "heading": "Retention",
+          "body": "Personal data is kept only as long as the retention schedule says, then deleted. Ask the privacy team before keeping anything longer."
+        },
+        {
+          "heading": "Subject access requests",
+          "body": "Anyone may ask for a copy of the personal data we hold about them. Forward any such request to the privacy team on the day it arrives; it must be answered within one month."
+        }
+      ]
+    },
+    {
+      "slug": "learning",
+      "title": "Learning and development",
+      "sections": [
+        {
+          "heading": "Conferences",
+          "body": "Attending an external conference needs manager approval and counts against the training budget, travel included. Share what you learned with your team afterwards."
+        },
+        {
+          "heading": "Professional memberships",
+          "body": "The company pays one professional body membership a year where it relates to your role."
+        },
+        {
+          "heading": "Repayment",
+          "body": "If you leave within twelve months of a course costing more than 2,000 euro, you repay a share of its cost, falling each month."
+        },
+        {
+          "heading": "Mentoring",
+          "body": "Anyone may join the mentoring programme as a mentor or a mentee. Pairs are matched each quarter."
+        }
+      ]
+    },
+    {
+      "slug": "leaving",
+      "title": "Leaving the company",
+      "sections": [
+        {
+          "heading": "Exit interview",
+          "body": "HR offers every leaver an exit interview in their last two weeks. Feedback is reported in summary only."
+        },
+        {
+          "heading": "Final pay",
+          "body": "Final pay includes salary to the last day and any untaken leave, and is paid on the next normal pay date after you leave."
+        },
+        {
+          "heading": "References",
+          "body": "Only HR gives references, confirming the dates of employment and the job title. Managers do not give personal references on behalf of the company."
+        },
+        {
+          "heading": "Garden leave",
+          "body": "The company may place you on garden leave for some or all of your notice. You stay employed and paid but do not work or contact clients."
+        }
+      ]
+    }
+  ],
+  "faqs": [
+    {
+      "label": "annual-allowance",
+      "question": "How many days of annual leave do I get?",
+      "answer": "Full-time staff get 25 days a year plus public holidays; part-time staff get a pro-rata share.",
+      "phrasings": ["How much holiday do I get a year?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "annual-carry-over",
+      "question": "Can I carry unused annual leave into next year?",
+      "answer": "Yes, up to five days, which must be used by 31 March.",
+      "phrasings": ["Do unused holidays roll over?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "annual-cash-out",
+      "question": "Can I be paid for annual leave I have not taken?",
+      "answer": "Untaken leave is only paid out in your final pay when you leave the company.",
+      "phrasings": ["Can I sell my holiday days?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "annual-booking",
+      "question": "How do I book annual leave?",
+      "answer": "Request it in the HR portal at least two weeks ahead; your manager approves it there.",
+      "phrasings": ["Where do I request holiday?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "annual-short-notice",
+      "question": "Can I take a day off at short notice?",
+      "answer": "Ask your manager; single days requested 48 hours ahead are usually approved.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "public-holidays",
+      "question": "Which public holidays do we get?",
+      "answer": "You get the public holidays of the country where your work location is.",
+      "phrasings": ["Are bank holidays extra to my leave?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "sick-reporting",
+      "question": "How do I report that I am sick?",
+      "answer": "Tell your manager before 10:00 on the first day and record the absence in the HR portal.",
+      "phrasings": ["Who do I call when I am ill?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "sick-certificate",
+      "question": "When do I need a doctor's note for sickness?",
+      "answer": "From the fourth consecutive calendar day of sickness, weekends included.",
+      "phrasings": ["Do I need a medical certificate?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "sick-pay",
+      "question": "Am I paid when I am off sick?",
+      "answer": "You get full pay for up to 20 working days of sickness a year, then statutory sick pay.",
+      "phrasings": ["How much sick pay is there?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "sick-during-leave",
+      "question": "What happens if I fall ill during my annual leave?",
+      "answer": "Days of sickness during leave, backed by a doctor's note, are given back to your allowance.",
+      "phrasings": ["I got sick on holiday, do I lose those days?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "maternity-leave",
+      "question": "How much maternity leave do I get?",
+      "answer": "26 weeks at full pay followed by up to 26 weeks unpaid, as the primary carer.",
+      "phrasings": ["What is the maternity pay?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "paternity-leave",
+      "question": "How much paternity leave do I get?",
+      "answer": "Four weeks at full pay, in one or two blocks within the child's first year.",
+      "phrasings": ["How long is leave for new fathers?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "adoption-leave",
+      "question": "Is there leave when I adopt a child?",
+      "answer": "Yes: the primary adopter gets the same leave as primary carer leave after a birth.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "shared-parental-leave",
+      "question": "Can parents share their parental leave?",
+      "answer": "Yes, two parents who both work here may share up to 26 weeks of paid leave between them.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "bereavement-leave",
+      "question": "How much leave do I get when a relative dies?",
+      "answer": "Five days of paid bereavement leave for a close family member, more by agreement.",
+      "phrasings": ["Is there compassionate leave?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "unpaid-leave",
+      "question": "Can I take unpaid leave?",
+      "answer": "Up to four weeks a year with your manager's approval.",
+      "phrasings": ["Can I take a career break?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "jury-service",
+      "question": "Am I paid when I am called for jury service?",
+      "answer": "Yes, jury service is paid leave; send the summons to HR.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "volunteering-days",
+      "question": "Do we get days off for volunteering?",
+      "answer": "Everyone gets two paid volunteering days a year for a registered charity.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "expenses-claim",
+      "question": "How do I claim expenses?",
+      "answer": "Submit the claim in the expenses tool with a photo of each receipt.",
+      "phrasings": ["How do I get money back for work purchases?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "expenses-deadline",
+      "question": "Is there a deadline for expense claims?",
+      "answer": "Claims must be made within 30 days; older claims need the finance director's approval.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "meal-allowance",
+      "question": "How much can I spend on meals when travelling for work?",
+      "answer": "Up to 40 euro a day for meals on a business trip, with receipts.",
+      "phrasings": ["What is the daily food allowance on trips?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "mileage-rate",
+      "question": "What is the mileage rate for using my own car?",
+      "answer": "0.30 euro per kilometre for business journeys in your own car.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "team-expenses-approval",
+      "question": "How do I approve my team's expense claims?",
+      "answer": "Open Team claims in the expenses tool and approve or reject each claim within five working days.",
+      "phrasings": [],
+      "audiences": ["managers"]
+    },
+    {
+      "label": "home-office-equipment",
+      "question": "Can I expense a desk or chair for working from home?",
+      "answer": "Yes, once, up to 300 euro through the equipment budget, with your manager's approval.",
+      "phrasings": ["Will the company pay for a home office setup?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "internet-allowance",
+      "question": "Does the company pay for my home internet?",
+      "answer": "Hybrid and remote staff get a 25 euro monthly internet allowance through payroll.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "travel-booking",
+      "question": "How do I book a business trip?",
+      "answer": "Book through the travel desk, which arranges flights, trains and hotels.",
+      "phrasings": ["Who books my flights for work?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "travel-insurance",
+      "question": "Am I insured when travelling abroad for work?",
+      "answer": "Yes, company travel insurance covers business trips; the policy card is in the HR portal.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "business-class",
+      "question": "Can I fly business class?",
+      "answer": "Only on flights over six hours, with your director's approval.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "work-from-home-days",
+      "question": "How many days a week can I work from home?",
+      "answer": "Up to three days a week, as agreed with your manager.",
+      "phrasings": ["How much remote working is allowed?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "flexible-working-request",
+      "question": "How do I ask to change my working hours?",
+      "answer": "Make a flexible working request in the HR portal; it is answered within four weeks.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "payday",
+      "question": "When do we get paid?",
+      "answer": "On the last working day of each month.",
+      "phrasings": ["What day is payday?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "payslips",
+      "question": "Where can I find my payslips?",
+      "answer": "In the payroll portal under Documents, from your first pay date.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "overtime-pay",
+      "question": "Is overtime paid?",
+      "answer": "Approved overtime is paid at one and a half times your hourly rate, or taken as time off.",
+      "phrasings": ["What is the overtime rate?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "team-overtime-approval",
+      "question": "How do I approve overtime for my team?",
+      "answer": "Approve it in the HR portal before the work is done; each person is capped at 20 hours a month.",
+      "phrasings": [],
+      "audiences": ["managers"]
+    },
+    {
+      "label": "salary-review",
+      "question": "When are salaries reviewed?",
+      "answer": "Once a year, with changes taking effect in April.",
+      "phrasings": ["When is the next pay rise?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "bonus",
+      "question": "Who is eligible for the annual bonus?",
+      "answer": "Everyone employed by 1 October and still employed when the bonus is paid in March.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "tax-statement",
+      "question": "Where do I get my annual tax statement?",
+      "answer": "It is published in the payroll portal each January.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "payroll-cutoff",
+      "question": "What is the payroll cut-off for changes each month?",
+      "answer": "The 15th: changes entered later run in the following month's payroll.",
+      "phrasings": [],
+      "audiences": ["payroll"]
+    },
+    {
+      "label": "overpayment-correction",
+      "question": "How do we correct an overpayment of salary?",
+      "answer": "Raise a correction in the payroll system with HR approval; recover it over no more than three months.",
+      "phrasings": [],
+      "audiences": ["payroll"]
+    },
+    {
+      "label": "on-call-allowance",
+      "question": "Is on-call duty paid?",
+      "answer": "Each on-call week pays 150 euro, plus overtime for every call-out.",
+      "phrasings": ["How much is the on-call allowance?"],
+      "audiences": ["engineering"]
+    },
+    {
+      "label": "on-call-rest",
+      "question": "Do I get rest after being called out at night?",
+      "answer": "Yes: after a night call-out, start late so that you have eleven hours of rest.",
+      "phrasings": [],
+      "audiences": ["engineering"]
+    },
+    {
+      "label": "laptop-refresh",
+      "question": "When can I get a new laptop?",
+      "answer": "Laptops are replaced every three years, or sooner with your manager's approval.",
+      "phrasings": [],
+      "audiences": ["engineering"]
+    },
+    {
+      "label": "new-starter-prep",
+      "question": "How do I prepare for a new starter joining my team?",
+      "answer": "Complete the onboarding checklist in the HR portal one week before their first day.",
+      "phrasings": [],
+      "audiences": ["managers"]
+    },
+    {
+      "label": "performance-plan",
+      "question": "How do I start a performance improvement plan?",
+      "answer": "Speak to your HR partner first; a plan runs for eight weeks with fortnightly reviews.",
+      "phrasings": [],
+      "audiences": ["managers"]
+    },
+    {
+      "label": "probation-review",
+      "question": "How do I confirm someone's probation?",
+      "answer": "Complete the probation review form before the end of their sixth month.",
+      "phrasings": [],
+      "audiences": ["managers"]
+    },
+    {
+      "label": "team-leave-cover",
+      "question": "How many people in my team can be on leave at once?",
+      "answer": "Keep at least half the team available, and approve requests in the order they arrive.",
+      "phrasings": [],
+      "audiences": ["managers"]
+    },
+    {
+      "label": "return-to-work-meeting",
+      "question": "When should I hold a return-to-work meeting?",
+      "answer": "After any absence longer than three days, or after three absences within six months.",
+      "phrasings": [],
+      "audiences": ["managers"]
+    },
+    {
+      "label": "disciplinary-hearing",
+      "question": "How do we run a disciplinary hearing?",
+      "answer": "Invite the employee in writing with five days' notice and tell them they may be accompanied.",
+      "phrasings": [],
+      "audiences": ["hr"]
+    },
+    {
+      "label": "redundancy-consultation",
+      "question": "What are the steps of a redundancy consultation?",
+      "answer": "Announce the proposal, consult for at least 30 days, consider alternatives, then confirm in writing.",
+      "phrasings": [],
+      "audiences": ["hr"]
+    },
+    {
+      "label": "right-to-work",
+      "question": "When do we check a new hire's right to work?",
+      "answer": "Before their first day; keep the copies for two years after they leave.",
+      "phrasings": [],
+      "audiences": ["hr"]
+    },
+    {
+      "label": "settlement-agreement",
+      "question": "Who signs off a settlement agreement?",
+      "answer": "Legal must approve every settlement agreement before it is offered.",
+      "phrasings": [],
+      "audiences": ["hr"]
+    },
+    {
+      "label": "training-budget",
+      "question": "How much is my training budget?",
+      "answer": "1,000 euro a year for courses, books and events, with your manager's approval.",
+      "phrasings": ["Will the company pay for a course?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "study-leave",
+      "question": "Do I get time off to study?",
+      "answer": "Up to five days of study leave a year for an approved course or exam.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "equipment-return",
+      "question": "What do I have to return when I leave?",
+      "answer": "Your laptop, badge, phone and any other equipment, in your last week.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "notice-period",
+      "question": "What is my notice period?",
+      "answer": "One month during your first year, then three months.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "resigning",
+      "question": "How do I resign?",
+      "answer": "Write to your manager and HR; your notice starts the following day.",
+      "phrasings": ["How do I hand in my notice?"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "supplier-gifts",
+      "question": "Can I accept a gift from a supplier?",
+      "answer": "Gifts worth under 50 euro may be accepted but must be recorded in the gift register.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "data-breach",
+      "question": "How do I report a data breach?",
+      "answer": "Email the privacy team straight away, and within 24 hours at the latest.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "password-reset",
+      "question": "How do I reset my password?",
+      "answer": "Use the self-service reset on the IT portal, or call the IT service desk.",
+      "phrasings": ["I am locked out of my account"],
+      "audiences": ["all"]
+    },
+    {
+      "label": "parking",
+      "question": "Is there staff parking at the office?",
+      "answer": "There are a few spaces, booked a week at a time through the facilities desk.",
+      "phrasings": [],
+      "audiences": ["all"]
+    },
+    {
+      "label": "kitchen-cleaning",
+      "question": "Who cleans the office kitchen?",
+      "answer": "Cleaners come every evening; during the day, everyone washes their own cups and plates.",
+      "phrasings": [],
+      "audiences": ["all"]
+    }
+  ]
+}
