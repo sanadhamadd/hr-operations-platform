@@ -6,7 +6,6 @@ import {
   ensurePersonCommand,
   grantPeopleManage,
   provisionAccount,
-  revokePeopleManage,
   type MembershipRole,
   type openStores,
 } from "@/lib/auth/provisioning";
@@ -58,10 +57,12 @@ export async function makeAgedSessions(
   stores: Stores,
   settings: { supabaseUrl: string; publishableKey: string; fixtureManager: string },
 ): Promise<{ sessions: Record<AgedSessionKind, AgedSession>; remove: () => Promise<void> }> {
-  const made: { userId: string; email: string; peopleManage: boolean }[] = [];
+  const made: { userId: string; peopleManage: boolean }[] = [];
   const remove = async () => {
-    for (const { email, peopleManage } of made) {
-      if (peopleManage) await revokePeopleManage(stores, email);
+    // By id through the provisioner: by the end of the suite these are the oldest of many
+    // accounts, and a lookup by email would page through every one.
+    for (const { userId, peopleManage } of made) {
+      if (peopleManage) await stores.provisioner.revoke(userId);
     }
     for (const { userId } of made) await stores.admin.auth.admin.deleteUser(userId);
   };
@@ -87,7 +88,7 @@ export async function makeAgedSessions(
         role,
         invite: false,
       });
-      made.push({ userId, email, peopleManage });
+      made.push({ userId, peopleManage });
       if (peopleManage) await grantPeopleManage(stores, email);
 
       const client = createClient(settings.supabaseUrl, settings.publishableKey, {
