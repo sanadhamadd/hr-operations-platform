@@ -97,4 +97,40 @@ export function createCachedEmbedder({
   };
 }
 
+/**
+ * An evaluation run's embedder: the committed cache, with the local model filling any text it
+ * lacks when `refresh` is set. `finish` writes the cache back only after a refresh of the dev
+ * set, so a set kept elsewhere, such as the holdout, never leaves its texts in the repository.
+ */
+export async function evalEmbedder({
+  file,
+  model,
+  dimensions,
+  refresh,
+  outsideSet,
+  loadSource,
+}: {
+  file: string;
+  model: string;
+  dimensions: number;
+  refresh: boolean;
+  /** True for any set but the committed dev set. */
+  outsideSet: boolean;
+  /** Loads the local model; called only when refreshing. */
+  loadSource: () => Promise<Embedder>;
+}): Promise<{ embedder: CachedEmbedder; finish(): void }> {
+  const embedder = createCachedEmbedder({
+    file,
+    model,
+    dimensions,
+    source: refresh ? await loadSource() : undefined,
+  });
+  return {
+    embedder,
+    finish() {
+      if (refresh && !outsideSet) embedder.save();
+    },
+  };
+}
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

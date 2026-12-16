@@ -15,6 +15,9 @@ export function lowerOnly(band: Band, cap: Band): Band {
 }
 
 export const guardNames = ["margin", "section_first", "contrast", "needs_review"] as const;
+
+/** Raised whenever what a guard checks changes, so frozen settings no longer match. */
+export const guardLogicVersion = 1;
 export type GuardName = (typeof guardNames)[number];
 
 export type Guards = {

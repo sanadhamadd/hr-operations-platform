@@ -47,7 +47,7 @@ export type Match = {
 export type MatchSettings = { bands: Bands; guards: Guards };
 
 /** The most FAQs offered for the asker to choose from. */
-const candidateLimit = 3;
+export const candidateLimit = 3;
 
 const notAnswered: Match = {
   state: "not_answered",

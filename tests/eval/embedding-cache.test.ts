@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Embedder } from "../data/eval-loader";
-import { cacheKey, createCachedEmbedder } from "./embedding-cache";
+import { cacheKey, createCachedEmbedder, evalEmbedder } from "./embedding-cache";
 import { gateResults } from "./gates";
 import type { Metrics } from "./metrics";
 
@@ -140,6 +140,63 @@ describe("the gates", () => {
       bar: "<= 0",
       met: false,
     });
+  });
+});
+
+describe("an evaluation run's embedder", () => {
+  const empty = () => {
+    const file = cacheFile();
+    writeFileSync(file, JSON.stringify({ model: "m", dimensions: 3, vectors: {} }));
+    return file;
+  };
+
+  it("embeds a set kept elsewhere with the local model, and never saves its texts", async () => {
+    const file = empty();
+    const before = readFileSync(file, "utf8");
+    const run = await evalEmbedder({
+      file,
+      model: "m",
+      dimensions: 3,
+      refresh: true,
+      outsideSet: true,
+      loadSource: async () => source(),
+    });
+    expect(await run.embedder.embedQuery("a holdout question")).toHaveLength(3);
+    run.finish();
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it("writes the dev set's cache back after a refresh", async () => {
+    const file = empty();
+    const run = await evalEmbedder({
+      file,
+      model: "m",
+      dimensions: 3,
+      refresh: true,
+      outsideSet: false,
+      loadSource: async () => source(),
+    });
+    await run.embedder.embedQuery("a dev question");
+    run.finish();
+    const saved = JSON.parse(readFileSync(file, "utf8")) as { vectors: Record<string, string> };
+    expect(Object.keys(saved.vectors)).toEqual([cacheKey("m", "query", "a dev question")]);
+  });
+
+  it("loads no model without a refresh, and stops on a text the cache lacks", async () => {
+    let loaded = false;
+    const run = await evalEmbedder({
+      file: empty(),
+      model: "m",
+      dimensions: 3,
+      refresh: false,
+      outsideSet: true,
+      loadSource: async () => {
+        loaded = true;
+        return source();
+      },
+    });
+    await expect(run.embedder.embedQuery("missing")).rejects.toThrow(/--refresh-embeddings/);
+    expect(loaded).toBe(false);
   });
 });
 

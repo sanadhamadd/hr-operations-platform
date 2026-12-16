@@ -1,17 +1,19 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { match, type MatchSettings } from "@/lib/data/access/matching";
+import { candidateLimit, match, type MatchSettings } from "@/lib/data/access/matching";
 import { vectorSearch, type SearchResult } from "@/lib/data/access/retrieval";
 import { bandRules, bands } from "@/lib/matching/bands";
 import { guardNames, guards, contrasts } from "@/lib/matching/guards";
 
-import { loadEvalStore, localModel, type EvalStore } from "../data/eval-loader";
-import { createCachedEmbedder, type CachedEmbedder } from "./embedding-cache";
+import { loadEvalStore, loadLocalEmbedder, localModel, type EvalStore } from "../data/eval-loader";
+import { evalEmbedder, type CachedEmbedder } from "./embedding-cache";
 import { askAll, currentCommit } from "./harness";
 import {
+  assertFrozen,
   highFor,
   matchingGates,
   matchingMetrics,
@@ -28,9 +30,10 @@ vi.mock("server-only", () => ({}));
 /*
  * FAQ matching over an evaluation set, with the local model's vectors read from the committed
  * cache, so the run needs neither the model nor the network: any fetch fails the run, and so does
- * a question the cache lacks. A dev run checks that the bands still follow their rules and writes
+ * a question the cache lacks. With EVAL_REFRESH_EMBEDDINGS=1 the fetched local model embeds what
+ * the cache lacks, as a holdout run needs; only a dev run writes the cache back. A dev run checks that the bands still follow their rules and writes
  * tests/eval/reports/matching.json with a hash of every setting. A holdout run refuses to start
- * unless the settings still have that hash, and prints and writes only metrics.
+ * unless the checkout is clean and the settings still have the hash committed at HEAD, and prints and writes only metrics.
  */
 
 const holdout = process.env.EVAL_HOLDOUT === "1";
@@ -42,19 +45,23 @@ const cacheFile =
   join(process.cwd(), "tests", "eval", "embeddings", `${localModel.id}.json`);
 const devReport = join(process.cwd(), "tests", "eval", "reports", "matching.json");
 const out = process.env.EVAL_OUT || (holdout ? undefined : devReport);
-const hash = settingsHash(bands, guards);
+const refresh = process.env.EVAL_REFRESH_EMBEDDINGS === "1";
+const hash = settingsHash(bands, guards, candidateLimit);
 
 let store: EvalStore;
 let embedder: CachedEmbedder;
+let finishEmbedding: () => void;
 
 beforeAll(async () => {
   if (holdout) {
-    const frozen = existsSync(devReport)
-      ? (JSON.parse(readFileSync(devReport, "utf8")) as { settingsHash?: string }).settingsHash
-      : undefined;
-    if (frozen !== hash) {
-      throw new Error("The band and guard settings differ from the committed dev report's.");
+    const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" });
+    let committedReport: string | null = null;
+    try {
+      committedReport = git("show", "HEAD:tests/eval/reports/matching.json");
+    } catch {
+      committedReport = null;
     }
+    assertFrozen({ hash, committedReport, dirty: git("status", "--porcelain").trim() !== "" });
   }
   vi.stubGlobal(
     "fetch",
@@ -62,11 +69,17 @@ beforeAll(async () => {
       throw new Error("The evaluation may not use the network.");
     }),
   );
-  embedder = createCachedEmbedder({
+  // A set kept elsewhere, such as the holdout, needs --refresh-embeddings: the committed cache
+  // holds only the dev set's texts, and the local model fills the rest without saving them.
+  const modelDirectory = process.env.EMBEDDING_MODEL_DIR || join(process.cwd(), ".models");
+  ({ embedder, finish: finishEmbedding } = await evalEmbedder({
     file: cacheFile,
     model: localModel.id,
     dimensions: localModel.dimensions,
-  });
+    refresh,
+    outsideSet: !dev,
+    loadSource: () => loadLocalEmbedder(modelDirectory),
+  }));
   store = await loadEvalStore(import.meta.url, set, { embedder });
 });
 
@@ -175,6 +188,7 @@ it("matches within the gates' sight, leaks nothing, and writes the report", asyn
       );
   }
 
+  finishEmbedding();
   if (out) {
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);

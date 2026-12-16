@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { bandRules, type Bands } from "@/lib/matching/bands";
-import type { GuardName, Guards } from "@/lib/matching/guards";
+import { guardLogicVersion, type GuardName, type Guards } from "@/lib/matching/guards";
 
 import type { Asker, Expected, QuestionType } from "./set";
 
@@ -148,8 +148,10 @@ export function highFor(outcomes: readonly MatchOutcome[], possible: number): nu
 }
 
 /** The hash a holdout run must match: every band and guard setting, in a fixed order. */
-export function settingsHash(bands: Bands, guards: Guards): string {
+export function settingsHash(bands: Bands, guards: Guards, candidateLimit: number): string {
   const settings = [
+    guardLogicVersion,
+    candidateLimit,
     bands.model,
     bands.high,
     bands.possible,
@@ -159,6 +161,30 @@ export function settingsHash(bands: Bands, guards: Guards): string {
     [...guards.contrast],
   ];
   return createHash("sha256").update(JSON.stringify(settings)).digest("hex");
+}
+
+/**
+ * Refuses a holdout run unless the checkout is clean and the settings hash committed at HEAD in
+ * the dev report equals `hash`: the holdout measures exactly what was chosen and committed on dev.
+ */
+export function assertFrozen({
+  hash,
+  committedReport,
+  dirty,
+}: {
+  hash: string;
+  /** The dev report as committed at HEAD, or null when there is none. */
+  committedReport: string | null;
+  dirty: boolean;
+}): void {
+  if (dirty) throw new Error("A holdout run needs a checkout with no uncommitted changes.");
+  const frozen =
+    committedReport === null
+      ? undefined
+      : (JSON.parse(committedReport) as { settingsHash?: string }).settingsHash;
+  if (frozen !== hash) {
+    throw new Error("The band and guard settings differ from the committed dev report's.");
+  }
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
