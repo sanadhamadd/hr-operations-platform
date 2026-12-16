@@ -4,9 +4,9 @@
   "retriever": "vector",
   "model": "bge-small-en-v1.5-q8@ea104dacec62",
   "thresholds": {
-    "high": 0.9
+    "high": 0.8993
   },
-  "commit": "d162195758",
+  "commit": "c84a3a3560",
   "counts": {
     "questions": 309,
     "byType": {
@@ -20,9 +20,9 @@
   "metrics": {
     "questions": 309,
     "recallAt5": 0.9625,
-    "highBandPrecision": 0.9103,
-    "highBand": 78,
-    "wrongFaqRate": 0.0065,
+    "highBandPrecision": 0.9024,
+    "highBand": 82,
+    "wrongFaqRate": 0.0097,
     "duplicateRate": 0,
     "audienceLeaks": 0,
     "noneHeld": 0.9855
@@ -34,12 +34,12 @@
       "met": true
     },
     "highBandPrecision": {
-      "value": 0.9103,
+      "value": 0.9024,
       "bar": ">= 0.95",
       "met": false
     },
     "wrongFaqRate": {
-      "value": 0.0065,
+      "value": 0.0097,
       "bar": "<= 0.02",
       "met": true
     },
@@ -58,8 +58,8 @@
     "paraphrase": {
       "questions": 135,
       "recallAt5": 0.9556,
-      "highBandPrecision": 0.8958,
-      "highBand": 48,
+      "highBandPrecision": 0.9,
+      "highBand": 50,
       "wrongFaqRate": 0,
       "duplicateRate": 0,
       "audienceLeaks": 0,
@@ -69,8 +69,8 @@
       "questions": 60,
       "recallAt5": 0.9444,
       "highBandPrecision": 0.5,
-      "highBand": 2,
-      "wrongFaqRate": 0.0167,
+      "highBand": 4,
+      "wrongFaqRate": 0.0333,
       "duplicateRate": 0,
       "audienceLeaks": 0,
       "noneHeld": 0.9583
