@@ -92,6 +92,7 @@ describe("the access matrix", () => {
   it("covers every module in src/lib/data/access", async () => {
     expect(moduleNames.sort()).toEqual([
       "acting-user",
+      "ask",
       "audit",
       "faqs",
       "matching",

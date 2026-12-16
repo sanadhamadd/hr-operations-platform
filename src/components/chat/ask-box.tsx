@@ -1,0 +1,172 @@
+"use client";
+
+import { useActionState } from "react";
+import Link from "next/link";
+
+import { paragraphsOf } from "@/components/policies/policy-view";
+
+import styles from "./chat.module.css";
+import type { ChatAction, ChatResult, ShownFaq } from "./types";
+
+/*
+ * The ask box: one question, and what came of it. Every answer is rendered as text, never as
+ * markup. A possible match offers each FAQ with "Yes, this answers it" and one "No, send to HR";
+ * the asker's choice is posted with the question's id, and the server keeps it only if that FAQ
+ * was offered.
+ */
+
+/**
+ * What happens to a question, under the box. The question service keeps its words and asker for
+ * 90 days, and HR's view of questions lists groups with a count and words, never who asked.
+ */
+export const retentionNotice =
+  "Your question is kept for 90 days so HR can improve answers. HR sees questions grouped, without your name.";
+
+/** The longest question the box takes; the server checks it again. */
+export const questionMaxLength = 300;
+
+function Answer({ faq }: { faq: ShownFaq }) {
+  return (
+    <>
+      <h2 className={styles.question}>{faq.question}</h2>
+      {paragraphsOf(faq.answer).map((paragraph, index) => (
+        <p key={index}>
+          {paragraph.split("\n").map((line, lineIndex) => (
+            <span key={lineIndex}>
+              {lineIndex > 0 ? <br /> : null}
+              {line}
+            </span>
+          ))}
+        </p>
+      ))}
+      {faq.links.length > 0 ? (
+        <ul aria-label="Policy sections">
+          {faq.links.map((link) => (
+            <li key={link.href}>
+              <Link href={link.href} prefetch={false}>
+                {link.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
+  );
+}
+
+const messages: Partial<Record<ChatResult["kind"], string>> = {
+  not_answered: "We couldn't find an answer, so your question has gone to HR.",
+  refused: "We couldn't record that.",
+  busy: "Your last question is still being answered. Please wait a moment.",
+  unavailable: "Asking isn't available right now. Please try again later.",
+  forbidden: "This request was refused.",
+};
+
+/** The words for a result with no FAQ to show. */
+export function messageFor(result: ChatResult): string | null {
+  switch (result.kind) {
+    case "invalid":
+      return result.reason === "too_short"
+        ? "Please write a few more words."
+        : `Please keep your question to ${questionMaxLength} characters or fewer.`;
+    case "limit":
+      return `You've reached today's limit of ${result.limit} questions. Please try again tomorrow.`;
+    case "settled":
+      return result.choice === "answered"
+        ? "Thanks, we've noted that this answered it."
+        : "Your question has gone to HR.";
+    default:
+      return messages[result.kind] ?? null;
+  }
+}
+
+function Choices({
+  questionId,
+  faqs,
+  settle,
+}: {
+  questionId: string;
+  faqs: readonly ShownFaq[];
+  settle: ChatAction;
+}) {
+  const [settled, submit, pending] = useActionState(settle, null);
+  // A settle that failed for a moment keeps the choices, so the question can still reach HR.
+  const retry = settled?.kind === "unavailable" || settled?.kind === "busy";
+  if (settled && !retry) return <p role="status">{messageFor(settled)}</p>;
+  return (
+    <>
+      {retry ? <p role="status">{messageFor(settled)}</p> : null}
+      <p>These might answer your question.</p>
+      <ol className={styles.list}>
+        {faqs.map((faq) => (
+          <li key={faq.id} className={styles.row}>
+            <Answer faq={faq} />
+            <form action={submit}>
+              <input type="hidden" name="questionId" value={questionId} />
+              <input type="hidden" name="choice" value="answered" />
+              <input type="hidden" name="faqId" value={faq.id} />
+              <button type="submit" disabled={pending}>
+                Yes, this answers it
+              </button>
+            </form>
+          </li>
+        ))}
+      </ol>
+      <form action={submit}>
+        <input type="hidden" name="questionId" value={questionId} />
+        <input type="hidden" name="choice" value="sent_to_hr" />
+        <p className={styles.muted}>If none of these answers it, send your question to HR.</p>
+        <button type="submit" disabled={pending}>
+          No, send to HR
+        </button>
+      </form>
+    </>
+  );
+}
+
+/** What came of the last question. */
+export function AskResult({ result, settle }: { result: ChatResult; settle: ChatAction }) {
+  if (result.kind === "answered") {
+    return (
+      <article className={styles.row}>
+        <Answer faq={result.faq} />
+      </article>
+    );
+  }
+  if (result.kind === "possible") {
+    return (
+      <Choices
+        key={result.questionId}
+        questionId={result.questionId}
+        faqs={result.faqs}
+        settle={settle}
+      />
+    );
+  }
+  return <p role="status">{messageFor(result)}</p>;
+}
+
+export function AskBox({ ask, settle }: { ask: ChatAction; settle: ChatAction }) {
+  const [result, submit, pending] = useActionState(ask, null);
+  return (
+    <>
+      <form action={submit} className={styles.form}>
+        <label htmlFor="ask-question">Your question</label>
+        <textarea
+          id="ask-question"
+          name="question"
+          rows={3}
+          maxLength={questionMaxLength}
+          required
+        />
+        <button type="submit" disabled={pending}>
+          {pending ? "Asking…" : "Ask"}
+        </button>
+      </form>
+      <p className={styles.muted}>{retentionNotice}</p>
+      {result ? <AskResult result={result} settle={settle} /> : null}
+    </>
+  );
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

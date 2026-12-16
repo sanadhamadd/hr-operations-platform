@@ -166,6 +166,11 @@ function violationsIn(file: string, source: string): string[] {
 
       const target = dataTarget(file, specifier);
       if (target === null || inData || inDataTests) return [];
+      // The matcher takes bands and guards from its caller; the application asks through
+      // access/ask, which always uses the frozen ones.
+      if (target === "access/matching" && file.startsWith("src/")) {
+        return [`${file} imports the matcher; it asks through access/ask`];
+      }
       if (target === "access" || target.startsWith("access/")) return [];
       if (inScripts && target === "internal/setup") return [];
       // The integration helpers terminate a person through the people service (eslint.config.mjs).
@@ -333,6 +338,33 @@ describe("data access boundary", () => {
 
   it("accepts a dynamic import of an unrelated module by a plain literal", () => {
     expect(violationsIn("src/app/example/route.ts", 'await import("next/headers");')).toEqual([]);
+  });
+
+  it("lets the application ask through access/ask but never call the matcher", () => {
+    for (const specifier of [
+      "@/lib/data/access/matching",
+      "../../../lib/data/access/matching.ts",
+      "@/lib/data/access/../access/matching",
+    ]) {
+      expect(
+        violationsIn("src/app/(employee)/chat/actions.ts", `import { match } from "${specifier}";`),
+      ).toEqual([
+        "src/app/(employee)/chat/actions.ts imports the matcher; it asks through access/ask",
+      ]);
+    }
+    expect(
+      violationsIn(
+        "src/app/(employee)/chat/actions.ts",
+        'import { askQuestion } from "@/lib/data/access/ask";',
+      ),
+    ).toEqual([]);
+    // The evaluation measures the matcher itself, with the bands it is testing.
+    expect(
+      violationsIn(
+        "tests/eval/matching.eval.ts",
+        'import { match } from "@/lib/data/access/matching";',
+      ),
+    ).toEqual([]);
   });
 
   it.each(leakingAccessModules)("refuses an access module that hands on a handle: %s", (code) => {

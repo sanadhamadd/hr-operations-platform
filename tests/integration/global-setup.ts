@@ -35,6 +35,10 @@ declare module "vitest" {
     fixtureHrTotpSecret: string;
     /** The sessions the stale-proof checks use, made at the start of the suite (aged-sessions.ts). */
     agedSessions: Record<AgedSessionKind, AgedSession>;
+    /** The indexer's URL, for the ask box's tests to index with the model; never the app's env. */
+    indexerUrl: string;
+    /** The local model's folder when it was fetched by hand, else "": the ask box needs it. */
+    askModelDirectory: string;
   }
 }
 
@@ -105,6 +109,7 @@ function setUpMongo(): Record<string, string> {
       MONGODB_QUESTIONS_URL: settings.questionsUrl,
       MONGODB_DATABASE: settings.database,
       provisionerUrl: settings.provisionerUrl,
+      indexerUrl: settings.indexerUrl,
     };
   } catch {
     throw new Error(
@@ -164,7 +169,13 @@ export default async function setup(project: TestProject) {
   }
 
   const status = readSupabaseStatus();
-  const { provisionerUrl, ...mongo } = setUpMongo();
+  const { provisionerUrl, indexerUrl, ...mongo } = setUpMongo();
+  // The ask box runs with the local model only where it was fetched by hand; CI never has it,
+  // and the ask box is then unavailable, which its tests check instead.
+  const modelRoot = process.env.EMBEDDING_MODEL_DIR || join(process.cwd(), ".models");
+  const askModelDirectory = existsSync(join(modelRoot, "Xenova", "bge-small-en-v1.5"))
+    ? modelRoot
+    : "";
   const fixtureHr = await attachFirstHr(status, provisionerUrl);
   // First, so they are as old as possible by the time a stale-proof check runs.
   const agedStores = openStores({
@@ -205,6 +216,9 @@ export default async function setup(project: TestProject) {
         SUPABASE_PUBLISHABLE_KEY: status.PUBLISHABLE_KEY,
         SUPABASE_SECRET_KEY: status.SECRET_KEY,
         ...mongo,
+        EMBEDDING_MODEL_DIR: askModelDirectory,
+        // Low, so the ask box's limit is reached in a few asks.
+        ASK_LIMIT_PER_DAY: "5",
       },
       stdio: ["ignore", log, log],
     },
@@ -233,6 +247,8 @@ export default async function setup(project: TestProject) {
   project.provide("fixtureHrFactorId", fixtureHr.factorId);
   project.provide("fixtureHrTotpSecret", fixtureHr.totpSecret);
   project.provide("agedSessions", aged.sessions);
+  project.provide("indexerUrl", indexerUrl!);
+  project.provide("askModelDirectory", askModelDirectory);
 
   return async () => {
     server.kill();

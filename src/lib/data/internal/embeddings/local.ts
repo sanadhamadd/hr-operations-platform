@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { localModel, type Embedder } from "./index";
@@ -41,8 +41,15 @@ type Extract = (
 ) => Promise<{ tolist(): unknown }>;
 
 /** The installed WebAssembly runtime's own folder, as a file URL: never a web address. */
-export function localWasmPaths(): string {
-  const entry = createRequire(import.meta.url).resolve("onnxruntime-web");
+export function localWasmPaths(root: string = process.cwd()): string {
+  // Resolved at run time from the project's own node_modules. A bundler rewrites a literal
+  // package name in require.resolve into its module number, which has no folder.
+  const runtimePackage = ["onnxruntime", "web"].join("-");
+  const entry = createRequire(join(root, "package.json")).resolve(runtimePackage);
+  // Only the copy installed in this project, never one found further up the disk.
+  if (!resolve(entry).startsWith(join(resolve(root), "node_modules") + sep)) {
+    throw new Error("The WebAssembly runtime is not the one installed in this project.");
+  }
   return pathToFileURL(`${dirname(entry)}/`).href;
 }
 
