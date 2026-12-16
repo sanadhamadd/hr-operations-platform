@@ -85,7 +85,10 @@ async function post(
   action: string,
   page: string,
   fields: Record<string, string>,
-  origin = new URL(appUrl).origin,
+  {
+    origin = new URL(appUrl).origin,
+    site = "same-origin",
+  }: { origin?: string; site?: string } = {},
 ): Promise<Posted> {
   const id = actionIds.get(action);
   if (!id) throw new Error(`The build has no ${action}.`);
@@ -94,12 +97,7 @@ async function post(
   const body = await encodeReply([null, form]);
   const response = await browser.request(page, {
     method: "POST",
-    headers: {
-      "next-action": id,
-      accept: "text/x-component",
-      origin,
-      "sec-fetch-site": origin === new URL(appUrl).origin ? "same-origin" : "cross-site",
-    },
+    headers: { "next-action": id, accept: "text/x-component", origin, "sec-fetch-site": site },
     body,
   });
   return { status: response.status, body: response.body, result: resultIn(response.body) };
@@ -132,14 +130,18 @@ describe("the ask box's gates", { timeout: 60_000 }, () => {
   });
 
   it("refuses a post from another site", async () => {
-    const forged = await post(
-      employeeBrowser,
-      "askAction",
-      askPage,
-      { question: "How much annual leave do I get?" },
-      "https://evil.example",
-    );
-    expect(forged.result).toEqual({ kind: "forbidden" });
+    const fields = { question: "How much annual leave do I get?" };
+    // The framework refuses an Origin from another host before the action runs at all.
+    const foreign = await post(employeeBrowser, "askAction", askPage, fields, {
+      origin: "https://evil.example",
+      site: "cross-site",
+    });
+    expect(foreign.result).toBeNull();
+    // A cross-site fetch that names this host reaches the action, whose own check refuses it.
+    const crossSite = await post(employeeBrowser, "askAction", askPage, fields, {
+      site: "cross-site",
+    });
+    expect(crossSite.result).toEqual({ kind: "forbidden" });
   });
 
   it("refuses words too short or too long before anything else", async () => {

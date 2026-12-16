@@ -51,8 +51,12 @@ function askEmbedder(): Promise<Embedder | null> {
   if (!embedder) {
     const directory = process.env.EMBEDDING_MODEL_DIR;
     embedder = directory
-      ? loadLocalEmbedder(directory).catch(() => {
-          console.error("The ask box could not load the local model; asking is unavailable.");
+      ? loadLocalEmbedder(directory).catch((error: unknown) => {
+          // The cause names a file or the runtime, never a question or a credential.
+          const cause = error instanceof Error ? `${error.name}: ${error.message}` : "unknown";
+          console.error(
+            `The ask box could not load the local model (${cause}); asking is unavailable.`,
+          );
           return null;
         })
       : Promise.resolve(null);

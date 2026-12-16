@@ -42,7 +42,10 @@ type Extract = (
 
 /** The installed WebAssembly runtime's own folder, as a file URL: never a web address. */
 export function localWasmPaths(): string {
-  const entry = createRequire(import.meta.url).resolve("onnxruntime-web");
+  // Resolved at run time from the project's own node_modules. A bundler rewrites a literal
+  // package name in require.resolve into its module number, which has no folder.
+  const runtimePackage = ["onnxruntime", "web"].join("-");
+  const entry = createRequire(join(process.cwd(), "package.json")).resolve(runtimePackage);
   return pathToFileURL(`${dirname(entry)}/`).href;
 }
 
