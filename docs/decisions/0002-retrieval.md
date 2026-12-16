@@ -22,16 +22,18 @@ at a hand-picked cut-off: the lowest top score at which confidently wrong FAQs s
 Vector search, by the rule set before the numbers were seen: hybrid is adopted only if its recall@5 beats both
 others without a lower high-band precision; otherwise the higher recall@5 wins, then the higher precision.
 
-| Retriever | Recall@5 | High-band precision | Wrong FAQ | Duplicates |
-| --------- | -------- | ------------------- | --------- | ---------- |
-| keyword   | 86.67%   | 86.36%              | 0.97%     | 0.00%      |
-| vector    | 96.25%   | 90.24%              | 0.97%     | 0.00%      |
-| hybrid    | 93.33%   | none answered       | 0.00%     | 0.00%      |
+| Retriever | Recall@5  | High-band precision | Wrong FAQ | Duplicates |
+| --------- | --------- | ------------------- | --------- | ---------- |
+| keyword   | 86.67%    | 86.36%              | 0.97%     | 0.00%      |
+| vector    | 96.25%    | 90.24%              | 0.97%     | 0.00%      |
+| hybrid    | about 93% | none answered       | 0.00%     | 0.00%      |
 
 The full table, with thresholds and commits, is
 [`tests/eval/reports/comparison.md`](../../tests/eval/reports/comparison.md), written from the committed reports.
 
-Hybrid finds fewer targets in its top 5 than vector alone. Its fused score, which only says where a source ranked,
+Hybrid finds fewer targets in its top 5 than vector alone. Its recall moves by one question between runs (92.92%
+to 93.33%), since the keyword ranking it draws on breaks ties below the top results by ids that each loaded corpus
+gets afresh; the committed report holds one such run. Its fused score, which only says where a source ranked,
 also gives no usable confidence: even a source ranked first by both searches is a wrong FAQ for 11% of the questions, so the rule leaves hybrid with no confident answers. Hybrid stays in the
 code and in the evaluation, so it can be measured again when the corpus or the model changes.
 
