@@ -7,6 +7,7 @@ import { collections } from "@/lib/data/internal/collections";
 import { createFakeEmbedder, type Embedder } from "@/lib/data/internal/embeddings";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { questionTextRetentionDays } from "@/lib/data/internal/migrations/0017-questions";
+import { questionVectorIndexName } from "@/lib/data/internal/migrations/0018-question-vectors";
 import { actingUser } from "@/lib/data/internal/privileged/people-service";
 import {
   createQuestionService,
@@ -80,7 +81,37 @@ beforeAll(async () => {
   employee = await addMember(root, org);
   colleague = await addMember(root, org);
   hr = await addMember(root, org, { role: "hr", permissions: [] });
-});
+  await questionVectorsQueryable();
+}, 180_000);
+
+/**
+ * Waits until the question vectors' search index is ready and answers a search. Until then a
+ * vector search fails ("index not initialized") and the service groups by words alone, as it
+ * should; tests of grouping by meaning need the index itself.
+ */
+async function questionVectorsQueryable() {
+  const vectors = (await db.as("root")).collection(collections.questionVectors);
+  await vi.waitFor(
+    async () => {
+      const [index] = await vectors.listSearchIndexes(questionVectorIndexName).toArray();
+      expect(index).toMatchObject({ status: "READY", queryable: true });
+      await vectors
+        .aggregate([
+          {
+            $vectorSearch: {
+              index: questionVectorIndexName,
+              path: "embedding",
+              queryVector: await fake.embedQuery("ready"),
+              numCandidates: 1,
+              limit: 1,
+            },
+          },
+        ])
+        .toArray();
+    },
+    { timeout: 170_000, interval: 500 },
+  );
+}
 
 afterAll(async () => {
   await db?.drop();
@@ -441,7 +472,8 @@ describe("grouping by meaning, off by default", () => {
   });
 });
 
-describe("grouping by meaning", () => {
+// A vector joins the index a moment after it is stored, so these tests wait for it.
+describe("grouping by meaning", { timeout: 120_000 }, () => {
   let topic = 0;
   /** Ten words of their own, and a paraphrase sharing `shared` of them (0.1 per word changed). */
   const wordsOf = (n: number) =>
