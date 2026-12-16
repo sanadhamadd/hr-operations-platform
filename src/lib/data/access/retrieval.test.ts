@@ -103,6 +103,7 @@ describe("keyword search", () => {
         id: id(1).toString(),
         question: "How much leave?",
         answer: "Twenty-five days.",
+        status: "active",
         score: 3,
       },
     ]);
@@ -112,7 +113,7 @@ describe("keyword search", () => {
       audiences: { $in: ["all", "d1"] },
     });
     expect(faqRead.args[1]).toEqual({
-      projection: { question: 1, answer: 1 },
+      projection: { question: 1, answer: 1, status: 1 },
       maxTimeMS: 2_000,
     });
   });

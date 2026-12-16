@@ -31,7 +31,7 @@ const cacheFile =
   process.env.EVAL_EMBEDDINGS ||
   join(process.cwd(), "tests", "eval", "embeddings", `${localModel.id}.json`);
 const reports = join(process.cwd(), "tests", "eval", "reports");
-const out = process.env.EVAL_OUT || (holdout ? undefined : join(reports, "hybrid.json"));
+const out = process.env.EVAL_OUT || (dev ? join(reports, "hybrid.json") : undefined);
 
 let store: EvalStore;
 let embedder: CachedEmbedder;

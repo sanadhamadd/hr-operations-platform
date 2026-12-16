@@ -48,4 +48,20 @@ code and in the evaluation, so it can be measured again when the corpus or the m
   the holdout. If none reaches the gate while still answering enough questions, the results are shown as
   suggestions instead of an answer.
 
+## Matching bands (dev)
+
+FAQ matching answers from vector search in three bands, set on dev by two fixed rules and frozen before the
+holdout:
+
+- **possible:** the lowest score at which at least 90% of the questions whose answer is an FAQ still have it
+  offered. A possible match is a suggestion the asker confirms, so missing an answerable question costs more than
+  offering one: on dev, 28 of 69 questions with no answer (40.6%) are offered an FAQ.
+- **high:** the lowest score above possible at which answered wrong FAQs stay within 1% of the questions, with
+  every guard on.
+
+On dev they land at 0.8371 and 0.8385, almost together, so scores alone place few questions in the middle band:
+138 of its 140 matches are confident ones that a guard lowered (a narrow lead, a policy section ranked first, a
+question contrasting two things, or an FAQ needing review). Answered precision is 96.43% on dev, with wrong FAQs
+at 0.97%; the holdout decides whether the high band stays.
+
 <!-- Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. -->

@@ -94,6 +94,7 @@ describe("the access matrix", () => {
       "acting-user",
       "audit",
       "faqs",
+      "matching",
       "org",
       "people",
       "policies",
