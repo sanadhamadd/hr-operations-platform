@@ -33,6 +33,8 @@ export type FaqResult = {
   id: string;
   question: string;
   answer: string;
+  /** needs_review once a policy it links to is published again: its answer may be out of date. */
+  status: "active" | "needs_review";
   score: number;
 };
 
@@ -59,8 +61,11 @@ const candidateLimit = 20;
 const vectorCandidates = 150;
 /** Nearest chunks kept by a vector search before they are grouped by source. */
 const vectorLimit = 25;
-/** Sources taken from each list into the fusion: more than are kept, so it sees past rank 5. */
-const fusionDepth = 20;
+/**
+ * Sources read again before the cut to `searchResultLimit`, so a source the viewer can no longer
+ * read does not hide one they can; also how deep the fusion sees into each list.
+ */
+const sourceDepth = 20;
 /** The usual reciprocal rank constant, fixed rather than tuned. */
 const fusionK = 60;
 
@@ -107,7 +112,7 @@ export async function keywordSearch(
   if (words === null) return [];
 
   return readAccessData(async () =>
-    resultsFor(bestPerSource(await keywordHits(words, audiences)), audiences),
+    resultsFor(bestPerSource(await keywordHits(words, audiences), sourceDepth), audiences),
   );
 }
 
@@ -154,7 +159,10 @@ export async function vectorSearch(
   const queryVector = await questionVector(words, embedder);
 
   return readAccessData(async () =>
-    resultsFor(bestPerSource(await vectorHits(queryVector, embedder, audiences)), audiences),
+    resultsFor(
+      bestPerSource(await vectorHits(queryVector, embedder, audiences), sourceDepth),
+      audiences,
+    ),
   );
 }
 
@@ -179,7 +187,7 @@ export async function hybridSearch(
       vectorHits(queryVector, embedder, audiences),
     ]);
     return resultsFor(
-      fused(bestPerSource(keyword, fusionDepth), bestPerSource(vector, fusionDepth)),
+      fused(bestPerSource(keyword, sourceDepth), bestPerSource(vector, sourceDepth)),
       audiences,
     );
   });
@@ -208,7 +216,6 @@ function fused(keyword: readonly Hit[], vector: readonly Hit[]): Hit[] {
       ([keyA, a], [keyB, b]) =>
         b.score - a.score || b.similarity - a.similarity || (keyA < keyB ? -1 : 1),
     )
-    .slice(0, searchResultLimit)
     .map(([, entry]) => ({ ...entry.hit, score: Math.min(1, entry.score / best) }));
 }
 
@@ -257,7 +264,10 @@ async function vectorHits(
     .toArray()) as Hit[];
 }
 
-/** Each hit answered from its source as members may read it now; a hit with none is dropped. */
+/**
+ * Each hit answered from its source as members may read it now, best first, at most
+ * `searchResultLimit`; a hit with none is dropped before the cut.
+ */
 async function resultsFor(
   best: readonly Hit[],
   audiences: string[] | null,
@@ -266,13 +276,15 @@ async function resultsFor(
     readableFaqs(best, audiences),
     publishedSections(best),
   ]);
-  return best.flatMap((hit): SearchResult[] => {
-    const found =
-      hit.kind === "policy_section"
-        ? sections.get(`${String(hit.sourceId)}:${hit.key}`)
-        : faqs.get(String(hit.sourceId));
-    return found ? [{ ...found, score: hit.score }] : [];
-  });
+  return best
+    .flatMap((hit): SearchResult[] => {
+      const found =
+        hit.kind === "policy_section"
+          ? sections.get(`${String(hit.sourceId)}:${hit.key}`)
+          : faqs.get(String(hit.sourceId));
+      return found ? [{ ...found, score: hit.score }] : [];
+    })
+    .slice(0, searchResultLimit);
 }
 
 /** The FAQs hit, read again as the FAQ module reads them: readable, and for the viewer's audiences. */
@@ -286,7 +298,7 @@ async function readableFaqs(
     .collection(collections.faqs)
     .find(
       { _id: { $in: ids }, ...readable, ...(audiences ? { audiences: { $in: audiences } } : {}) },
-      { projection: { question: 1, answer: 1 }, maxTimeMS: readTimeLimitMs },
+      { projection: { question: 1, answer: 1, status: 1 }, maxTimeMS: readTimeLimitMs },
     )
     .toArray();
   return new Map(
@@ -297,6 +309,7 @@ async function readableFaqs(
         id: String(row._id),
         question: String(row.question),
         answer: String(row.answer),
+        status: row.status === "needs_review" ? "needs_review" : "active",
       },
     ]),
   );
