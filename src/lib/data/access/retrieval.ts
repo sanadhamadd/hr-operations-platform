@@ -5,17 +5,23 @@ import type { Document, ObjectId } from "mongodb";
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
 import { readAccessData, type Capabilities } from "../internal/policy";
+import { isVectorOf, vectorFilter, type Embedder } from "../internal/embeddings";
 import { chunkSearchIndexName } from "../internal/migrations/0015-chunk-search-index";
+import { chunkVectorIndexName } from "../internal/migrations/0016-chunk-vector-index";
 import { readerAudiences } from "./audiences";
 import { readTimeLimitMs } from "./read-limits";
 
 /*
- * Keyword search over the searchable chunks. The viewer's audiences, from the rule FAQs use, are
+ * Keyword and vector search over the searchable chunks. The viewer's audiences, from the rule FAQs use, are
  * a filter inside the search itself, so a chunk the viewer may not read is never scored or
  * returned. A chunk is only a pointer to its source: an FAQ hit is answered from the FAQ's current
  * record, read again with the FAQ module's own conditions, and a policy hit from the section of
  * the version the policy publishes now. So a phrasing's words, which may be how one employee put a
  * question, are never shown to anyone, and nothing older than the source is shown either.
+ *
+ * Vector search finds chunks by meaning: the question is embedded by the same model as the stored
+ * vectors, and the search's own filter keeps to searchable kinds, that model's vectors and the
+ * viewer's audiences, so nothing else is ever scored. Its score is the cosine similarity, 0 to 1.
  */
 
 export type FaqResult = {
@@ -45,6 +51,10 @@ export const searchResultLimit = 5;
 export const questionLength = { min: 3, max: 300 } as const;
 /** Chunks read from the index before they are grouped by source. */
 const candidateLimit = 20;
+/** Vectors compared before the nearest are kept: more than are kept, for better recall. */
+const vectorCandidates = 150;
+/** Nearest chunks kept by a vector search before they are grouped by source. */
+const vectorLimit = 25;
 
 const readable = { status: { $in: ["active", "needs_review"] } };
 
@@ -110,18 +120,76 @@ export async function keywordSearch(
       )
       .toArray()) as Hit[];
 
-    const best = bestPerSource(hits);
-    const [faqs, sections] = await Promise.all([
-      readableFaqs(best, audiences),
-      publishedSections(best),
-    ]);
-    return best.flatMap((hit): SearchResult[] => {
-      const found =
-        hit.kind === "policy_section"
-          ? sections.get(`${String(hit.sourceId)}:${hit.key}`)
-          : faqs.get(String(hit.sourceId));
-      return found ? [{ ...found, score: hit.score }] : [];
-    });
+    return resultsFor(bestPerSource(hits), audiences);
+  });
+}
+
+/**
+ * The chunks nearest in meaning to `question`, among those the viewer may read, as `embedder`'s
+ * model places them; only vectors of that model are compared.
+ */
+export async function vectorSearch(
+  caps: Capabilities,
+  question: unknown,
+  embedder: Embedder,
+): Promise<SearchResult[]> {
+  // First, so an object that was not resolved is refused whatever the question.
+  const audiences = readerAudiences(caps);
+  const words = searchableQuestion(question);
+  if (words === null) return [];
+  const queryVector = await embedder.embedQuery(words);
+  if (!isVectorOf(embedder, queryVector)) {
+    throw new Error(`The ${embedder.model} embedder returned a vector of the wrong shape.`);
+  }
+
+  return readAccessData(async () => {
+    const hits = (await getDatabase()
+      .collection(collections.knowledgeChunks)
+      .aggregate(
+        [
+          {
+            $vectorSearch: {
+              index: chunkVectorIndexName,
+              path: "embedding",
+              queryVector,
+              numCandidates: vectorCandidates,
+              limit: vectorLimit,
+              filter: vectorFilter(embedder.model, audiences),
+            },
+          },
+          // Only what points at the source leaves the database: never a chunk's text or vector.
+          {
+            $project: {
+              _id: 0,
+              kind: 1,
+              sourceId: 1,
+              key: 1,
+              score: { $meta: "vectorSearchScore" },
+            },
+          },
+        ],
+        { maxTimeMS: readTimeLimitMs },
+      )
+      .toArray()) as Hit[];
+    return resultsFor(bestPerSource(hits), audiences);
+  });
+}
+
+/** Each hit answered from its source as members may read it now; a hit with none is dropped. */
+async function resultsFor(
+  best: readonly Hit[],
+  audiences: string[] | null,
+): Promise<SearchResult[]> {
+  const [faqs, sections] = await Promise.all([
+    readableFaqs(best, audiences),
+    publishedSections(best),
+  ]);
+  return best.flatMap((hit): SearchResult[] => {
+    const found =
+      hit.kind === "policy_section"
+        ? sections.get(`${String(hit.sourceId)}:${hit.key}`)
+        : faqs.get(String(hit.sourceId));
+    return found ? [{ ...found, score: hit.score }] : [];
   });
 }
 

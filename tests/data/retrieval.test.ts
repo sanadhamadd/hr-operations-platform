@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { keywordSearch, type SearchResult } from "@/lib/data/access/retrieval";
+import { keywordSearch, vectorSearch, type SearchResult } from "@/lib/data/access/retrieval";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db } from "@/lib/data/internal/connection";
+import { createFakeEmbedder, vectorFilter } from "@/lib/data/internal/embeddings";
 import { createIndexer, type Indexer } from "@/lib/data/internal/indexer/indexer";
 import { chunkSearchIndexName } from "@/lib/data/internal/migrations/0015-chunk-search-index";
+import { chunkVectorIndexName } from "@/lib/data/internal/migrations/0016-chunk-vector-index";
 import type { Capabilities } from "@/lib/data/internal/policy";
 import {
   createContentService,
@@ -336,6 +338,191 @@ describe("policy sections", () => {
     await searchable("electric bay", [policyId]);
     await unsearchable("permit reception", policyId);
     expect(ids(await keywordSearch(viewers.employee, "electric cars bay"))).toEqual([policyId]);
+  });
+});
+
+describe("vector search", () => {
+  const fake = createFakeEmbedder({ model: "fake-retrieval" });
+  const scoped: Record<string, string> = {};
+  let vectorIndexer: Indexer;
+
+  /** Builds and embeds the FAQ's chunks with the fake model only. */
+  async function embeddedFaq(change: Partial<FaqInput>) {
+    const created = await indexedFaq(change);
+    await vectorIndexer.embed({ sourceId: oid(created.faqId) });
+    return created;
+  }
+
+  /** Waits until the vector index holds an embedded chunk of each source, for `model`. */
+  async function vectorSearchable(sourceIds: string[], model = fake.model) {
+    const wanted = sourceIds.map(String);
+    await vi.waitFor(
+      async () => {
+        const found = await root
+          .collection(collections.knowledgeChunks)
+          .aggregate([
+            {
+              $vectorSearch: {
+                index: chunkVectorIndexName,
+                path: "embedding",
+                queryVector: await fake.embedQuery("zeppelin"),
+                numCandidates: 1_000,
+                limit: 1_000,
+                filter: { embeddingModel: { $eq: model } },
+              },
+            },
+            { $project: { sourceId: 1 } },
+          ])
+          .toArray();
+        const ids = new Set(found.map((chunk) => String(chunk.sourceId)));
+        expect(wanted.every((id) => ids.has(id))).toBe(true);
+      },
+      { timeout: 60_000, interval: 250 },
+    );
+  }
+
+  beforeAll(async () => {
+    const indexerDb = await db.as("indexer");
+    vectorIndexer = createIndexer({ client: indexerDb.client, database: db.name, embedder: fake });
+    for (const [name, audiences] of Object.entries({
+      all: ["all"],
+      managers: ["managers"],
+      hr: ["hr"],
+      own: [String(org.departmentId)],
+      other: [otherDepartmentId],
+    })) {
+      const { faqId } = await embeddedFaq({
+        question: `Where is the ${name} zeppelin hangar?`,
+        answer: "Zeppelin hangar beside the airfield.",
+        audiences,
+      });
+      scoped[name] = faqId;
+    }
+    await vectorSearchable(Object.values(scoped));
+  });
+
+  it.each([
+    ["employee", ["all", "own"]],
+    ["manager", ["all", "own", "managers"]],
+    ["otherDepartment", ["all", "other"]],
+    ["hr", ["all", "own", "managers", "hr", "other"]],
+  ] as const)(
+    "by %s finds exactly the FAQs for its audiences, the nearest included",
+    async (viewer, readable) => {
+      // Word for word the hr FAQ's question: the nearest vector of all, for every viewer.
+      const found = ids(
+        await vectorSearch(viewers[viewer], "Where is the hr zeppelin hangar?", fake),
+      );
+      const expected = readable.map((name) => scoped[name]!);
+      expect([...found].sort()).toEqual([...expected].sort());
+      expect(found.filter((id) => !expected.includes(id))).toHaveLength(0);
+    },
+  );
+
+  it("scores by similarity, best first, at most five", async () => {
+    const results = await vectorSearch(viewers.hr, "Where is the hr zeppelin hangar?", fake);
+    expect(results[0]).toMatchObject({ kind: "faq", id: scoped.hr });
+    expect(results.length).toBeLessThanOrEqual(5);
+    const scores = results.map((result) => result.score);
+    expect(scores).toEqual([...scores].sort((a, b) => b - a));
+    expect(scores.every((score) => score > 0 && score <= 1)).toBe(true);
+  });
+
+  it("compares only vectors of its own model", async () => {
+    const other = createFakeEmbedder({ model: "fake-other" });
+    const otherIndexer = createIndexer({
+      client: (await db.as("indexer")).client,
+      database: db.name,
+      embedder: other,
+    });
+    const { faqId } = await indexedFaq({
+      question: "Where is the blimp zeppelin mooring?",
+      answer: "Blimp zeppelin mooring.",
+    });
+    await otherIndexer.embed({ sourceId: oid(faqId) });
+    await vectorSearchable([faqId], other.model);
+    expect(ids(await vectorSearch(viewers.hr, "blimp zeppelin mooring", fake))).not.toContain(
+      faqId,
+    );
+    expect(ids(await vectorSearch(viewers.hr, "blimp zeppelin mooring", other))).toContain(faqId);
+  });
+
+  it("never scores a chunk of a kind search does not return", async () => {
+    const { faqId } = await embeddedFaq({
+      question: "Where is the airship zeppelin dock?",
+      answer: "Airship dock.",
+    });
+    // A chunk of another kind for the same source, nearer to the question than any other.
+    const text = "airship zeppelin dock question";
+    await root.collection(collections.knowledgeChunks).insertOne(
+      {
+        kind: "open_question",
+        sourceId: oid(faqId),
+        key: "open",
+        audiences: ["all"],
+        sourceVersion: 1,
+        text,
+        needsReview: false,
+        embedding: await fake.embedQuery(text),
+        embeddingModel: fake.model,
+        updatedAt: new Date(),
+      },
+      { bypassDocumentValidation: true },
+    );
+    await vectorSearchable([faqId]);
+    const hits = await root
+      .collection(collections.knowledgeChunks)
+      .aggregate([
+        {
+          $vectorSearch: {
+            index: chunkVectorIndexName,
+            path: "embedding",
+            queryVector: await fake.embedQuery(text),
+            numCandidates: 150,
+            limit: 25,
+            filter: vectorFilter(fake.model, null),
+          },
+        },
+        { $project: { kind: 1 } },
+      ])
+      .toArray();
+    expect(hits.map((hit) => hit.kind)).not.toContain("open_question");
+    expect(hits.length).toBeGreaterThan(0);
+    await root
+      .collection(collections.knowledgeChunks)
+      .deleteOne({ kind: "open_question", sourceId: oid(faqId) });
+  });
+
+  it("answers a phrasing match with the FAQ's own question and answer, once", async () => {
+    const { faqId } = await embeddedFaq({
+      question: "Where is the dirigible zeppelin field?",
+      answer: "Dirigible field.",
+      phrasings: ["dirigible zeppelin field location", "dirigible zeppelin field address"],
+    });
+    await vectorSearchable([faqId]);
+    const results = await vectorSearch(viewers.employee, "dirigible zeppelin field location", fake);
+    expect(results.filter((result) => result.id === faqId)).toEqual([
+      {
+        kind: "faq",
+        id: faqId,
+        question: "Where is the dirigible zeppelin field?",
+        answer: "Dirigible field.",
+        score: expect.any(Number),
+      },
+    ]);
+  });
+
+  it("asks the model nothing for a question too short or too long", async () => {
+    const embedQuery = vi.fn(fake.embedQuery);
+    const counted = { ...fake, embedQuery };
+    expect(await vectorSearch(viewers.hr, "ab", counted)).toEqual([]);
+    expect(await vectorSearch(viewers.hr, "x".repeat(301), counted)).toEqual([]);
+    expect(embedQuery).not.toHaveBeenCalled();
+  });
+
+  it("refuses a question vector of the wrong shape", async () => {
+    const wrong = { ...fake, embedQuery: async () => [1, 0] };
+    await expect(vectorSearch(viewers.hr, "zeppelin hangar", wrong)).rejects.toThrow(/wrong shape/);
   });
 });
 

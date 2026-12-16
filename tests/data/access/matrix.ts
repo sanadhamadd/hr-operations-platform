@@ -4,6 +4,11 @@
  * src/lib/data/access/matrix-meta.test.ts fails when an exported function has no entry here.
  */
 
+import { createFakeEmbedder } from "../../../src/lib/data/internal/embeddings";
+
+/** The model vector search runs with in the matrix; matrix.test.ts embeds the world's chunks with it. */
+export const matrixEmbedder = createFakeEmbedder({ model: "fake-matrix" });
+
 /**
  * HR members whose second factor is not in order. Each viewer is the real pending object
  * resolveCapabilities returns for them, never capabilities, so every access function refuses it as
@@ -120,6 +125,35 @@ const everyone = (outcome: Outcome) =>
 
 type Page = { people: { id: string }[] };
 const ids = (result: unknown) => (result as { id: string }[]).map((item) => item.id);
+
+/**
+ * What a search finds for each viewer: the same audiences as listFaqs, applied inside the search,
+ * so an FAQ the viewer may not read is never returned, and a result shows the FAQ's own question
+ * and answer. Keyword and vector search must agree.
+ */
+const searchExpectations: Entry["expect"] = (() => {
+  const found = (seesHr: boolean, managing: boolean) =>
+    allow(searchFaqKeys, (result, world) => {
+      const hits = ids(result);
+      return (
+        hits.includes(world.faqForAllId) &&
+        hits.includes(world.faqForOwnDepartmentId) &&
+        hits.includes(world.faqForManagersId) === (managing || seesHr) &&
+        hits.includes(world.faqForHrId) === seesHr &&
+        hits.includes(world.faqForOtherDepartmentId) === seesHr &&
+        (result as { question: string }[]).every((hit) => hit.question.startsWith("Question for"))
+      );
+    });
+  const manager = found(false, true);
+  return {
+    ...everyone(found(false, false)),
+    teamManager: manager,
+    otherManager: manager,
+    lonelyManager: manager,
+    hr: found(true, false),
+    peopleHr: found(true, false),
+  };
+})();
 
 export const matrix: Entry[] = [
   {
@@ -426,33 +460,14 @@ export const matrix: Entry[] = [
     fn: "keywordSearch",
     case: "a search every FAQ of the world matches",
     call: (fn, caps) => fn(caps as never, "Question" as never),
-    expect: (() => {
-      // The same audiences as listFaqs, applied inside the search: an FAQ the viewer may not
-      // read is never returned, and a result shows the FAQ's own question and answer.
-      const found = (seesHr: boolean, managing: boolean) =>
-        allow(searchFaqKeys, (result, world) => {
-          const hits = ids(result);
-          return (
-            hits.includes(world.faqForAllId) &&
-            hits.includes(world.faqForOwnDepartmentId) &&
-            hits.includes(world.faqForManagersId) === (managing || seesHr) &&
-            hits.includes(world.faqForHrId) === seesHr &&
-            hits.includes(world.faqForOtherDepartmentId) === seesHr &&
-            (result as { question: string }[]).every((hit) =>
-              hit.question.startsWith("Question for"),
-            )
-          );
-        });
-      const manager = found(false, true);
-      return {
-        ...everyone(found(false, false)),
-        teamManager: manager,
-        otherManager: manager,
-        lonelyManager: manager,
-        hr: found(true, false),
-        peopleHr: found(true, false),
-      };
-    })(),
+    expect: searchExpectations,
+  },
+  {
+    module: "retrieval",
+    fn: "vectorSearch",
+    case: "a vector search near every FAQ of the world",
+    call: (fn, caps) => fn(caps as never, "Question" as never, matrixEmbedder as never),
+    expect: searchExpectations,
   },
   {
     module: "faqs",
