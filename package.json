@@ -30,10 +30,12 @@
     "data:seed": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/lib/data/internal/seed/run.ts",
     "data:stop": "node scripts/data-env.mjs && docker compose --env-file .env.data down --volumes --remove-orphans",
     "indexer": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/data/internal/indexer/indexer.ts follow",
+    "embeddings:fetch": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/data/internal/embeddings/fetch.ts",
     "index:reconcile": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/data/internal/indexer/indexer.ts reconcile",
     "auth:provision": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/auth/provisioning.ts"
   },
   "dependencies": {
+    "@huggingface/transformers": "4.3.2",
     "@supabase/ssr": "0.12.7",
     "@supabase/supabase-js": "2.119.2",
     "mongodb": "7.9.1",
