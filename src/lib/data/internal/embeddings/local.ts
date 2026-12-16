@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { localModel, type Embedder } from "./index";
 
@@ -38,12 +40,31 @@ type Extract = (
   options: { pooling: "cls"; normalize: true },
 ) => Promise<{ tolist(): unknown }>;
 
+/** The installed WebAssembly runtime's own folder, as a file URL: never a web address. */
+export function localWasmPaths(): string {
+  const entry = createRequire(import.meta.url).resolve("onnxruntime-web");
+  return pathToFileURL(`${dirname(entry)}/`).href;
+}
+
 /**
  * Opens the model's runtime on the files in `directory`, local files only. It does not check the
  * hashes, so it is exported only for the test that shows it never fetches.
  */
 export async function openExtractor(directory: string): Promise<Extract> {
   const { env, pipeline } = await import("@huggingface/transformers");
+  // Only the native runtime, which reads files and nothing else. The WebAssembly runtime would
+  // look for its own files on a public CDN by default, so the load stops rather than use it,
+  // and its files are pointed at the copy installed here in case anything reaches for them.
+  const onnx = env.backends.onnx as {
+    versions?: { node?: string };
+    wasm?: { wasmPaths?: unknown };
+  };
+  if (!onnx?.versions?.node) {
+    throw new Error(
+      "The native ONNX runtime did not load; the embedder never runs on WebAssembly.",
+    );
+  }
+  if (onnx.wasm) onnx.wasm.wasmPaths = localWasmPaths();
   env.allowRemoteModels = false;
   env.allowLocalModels = true;
   env.localModelPath = `${resolve(directory)}/`;
@@ -51,6 +72,7 @@ export async function openExtractor(directory: string): Promise<Extract> {
   env.useBrowserCache = false;
   const extractor = await pipeline("feature-extraction", localModel.repository, {
     dtype: "q8",
+    device: "cpu",
     local_files_only: true,
   });
   return extractor as unknown as Extract;
