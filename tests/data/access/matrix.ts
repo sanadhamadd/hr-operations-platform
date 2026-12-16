@@ -470,6 +470,13 @@ export const matrix: Entry[] = [
     expect: searchExpectations,
   },
   {
+    module: "retrieval",
+    fn: "hybridSearch",
+    case: "a keyword and vector search near every FAQ of the world",
+    call: (fn, caps) => fn(caps as never, "Question" as never, matrixEmbedder as never),
+    expect: searchExpectations,
+  },
+  {
     module: "faqs",
     fn: "listFaqsForHr",
     case: "every FAQ for HR, whatever its audience",
