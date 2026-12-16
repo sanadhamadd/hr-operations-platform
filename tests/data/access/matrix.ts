@@ -5,6 +5,7 @@
  */
 
 import { createFakeEmbedder } from "../../../src/lib/data/internal/embeddings";
+import { guards } from "../../../src/lib/matching/guards";
 
 /** The model vector search runs with in the matrix; matrix.test.ts embeds the world's chunks with it. */
 export const matrixEmbedder = createFakeEmbedder({ model: "fake-matrix" });
@@ -66,7 +67,8 @@ export type Outcome =
   | { allow: { keys: readonly string[]; check?: (result: unknown, world: World) => boolean } };
 
 export type Entry = {
-  module: "org" | "people" | "audit" | "acting-user" | "policies" | "faqs" | "retrieval";
+  module:
+    "org" | "people" | "audit" | "acting-user" | "policies" | "faqs" | "retrieval" | "matching";
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -82,7 +84,8 @@ const listingLeaver = [...listing, "leftOn"].sort();
 const membershipKeys = ["accountId", "holdsPeopleManage", "role", "status", "version"];
 const history = ["action", "actor", "after", "at", "before", "id", "requestId", "target"];
 const faqKeys = ["answer", "id", "linkedSections", "question"];
-const searchFaqKeys = ["answer", "id", "kind", "question", "score"];
+const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
+const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "state"];
 const faqListKeys = ["audiences", "id", "number", "question", "status", "updatedAt"];
 const faqEditKeys = [
   ...faqKeys,
@@ -152,6 +155,37 @@ const searchExpectations: Entry["expect"] = (() => {
     lonelyManager: manager,
     hr: found(true, false),
     peopleHr: found(true, false),
+  };
+})();
+
+/**
+ * What a match offers each viewer, with the high band empty and the possible band open, so every
+ * near FAQ is a candidate: only FAQs the viewer may read, never one of another audience.
+ */
+const matchExpectations: Entry["expect"] = (() => {
+  const offered = (seesHr: boolean, managing: boolean) =>
+    allow(matchKeys, (result, world) => {
+      const { state, candidates } = result as { state: string; candidates: { faqId: string }[] };
+      const readable = [
+        world.faqForAllId,
+        world.faqForOwnDepartmentId,
+        ...(managing || seesHr ? [world.faqForManagersId] : []),
+        ...(seesHr ? [world.faqForHrId, world.faqForOtherDepartmentId] : []),
+      ];
+      return (
+        state === "possible" &&
+        candidates.length > 0 &&
+        candidates.every((candidate) => readable.includes(candidate.faqId))
+      );
+    });
+  const manager = offered(false, true);
+  return {
+    ...everyone(offered(false, false)),
+    teamManager: manager,
+    otherManager: manager,
+    lonelyManager: manager,
+    hr: offered(true, false),
+    peopleHr: offered(true, false),
   };
 })();
 
@@ -468,6 +502,22 @@ export const matrix: Entry[] = [
     case: "a vector search near every FAQ of the world",
     call: (fn, caps) => fn(caps as never, "Question" as never, matrixEmbedder as never),
     expect: searchExpectations,
+  },
+  {
+    module: "matching",
+    fn: "match",
+    case: "a match near every FAQ of the world, every near FAQ a candidate",
+    call: (fn, caps) =>
+      fn(
+        caps as never,
+        "Question" as never,
+        matrixEmbedder as never,
+        {
+          bands: { model: matrixEmbedder.model, high: null, possible: 0 },
+          guards,
+        } as never,
+      ),
+    expect: matchExpectations,
   },
   {
     module: "retrieval",
