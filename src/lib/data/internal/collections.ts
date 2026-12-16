@@ -82,6 +82,29 @@ export const collections = {
   knowledgeChunks: "knowledgeChunks",
   /** The indexer's own state: where in the content outbox it has read up to. */
   indexerState: "indexerState",
+  /**
+   * One per question asked: its UTC day, outcome, FAQ and group, and nothing that names its asker
+   * or its words. Its _id is a random UUID, so the id cannot date the ask. Future shard key:
+   * { _id: "hashed" }.
+   */
+  questions: "questions",
+  /**
+   * A question's words and its asker, keyed by the question's id, deleted by a TTL index 90 days
+   * after the ask. With them gone, the question is anonymous. Future shard key: { askedBy: 1 }.
+   */
+  questionTexts: "questionTexts",
+  /** Questions grouped by their exact words, with a count and no text. Shard key: none. */
+  questionGroups: "questionGroups",
+  /**
+   * The key of each open group, a hash of its normalised words, unique, so two identical questions
+   * join one group. It expires with its representative's words. Shard key: none.
+   */
+  openKeys: "openKeys",
+  /**
+   * Each asker's number of asks on one UTC day, keyed by a hash of the account and the day, so
+   * concurrent asks write the same document and a daily limit holds. Deleted two days later.
+   */
+  dailyAsks: "dailyAsks",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -106,6 +129,11 @@ export const applicationCollections: readonly string[] = [
   collections.faqVersions,
   collections.knowledgeChunks,
   collections.indexerState,
+  collections.questions,
+  collections.questionTexts,
+  collections.questionGroups,
+  collections.openKeys,
+  collections.dailyAsks,
 ];
 
 /**

@@ -54,6 +54,7 @@ describe("data:setup's passwords", () => {
       provisionerPassword: "v1",
       contentAdminPassword: "c1",
       indexerPassword: "x1",
+      questionsPassword: "q1",
     };
 
     writeAppUrls(path, appConnection("hr_operations", passwords, "27018"));
@@ -63,6 +64,7 @@ describe("data:setup's passwords", () => {
     expect(text).toMatch(/^MONGODB_URL=mongodb:\/\/hr-app:a1@127\.0\.0\.1:27018\/\?/m);
     expect(text).toMatch(/^MONGODB_PEOPLE_ADMIN_URL=mongodb:\/\/hr-people-admin:p1@/m);
     expect(text).toMatch(/^MONGODB_CONTENT_ADMIN_URL=mongodb:\/\/hr-content-admin:c1@/m);
+    expect(text).toMatch(/^MONGODB_QUESTIONS_URL=mongodb:\/\/hr-questions:q1@/m);
     expect(text).not.toContain("MONGODB_URL=old");
     // The migration user's password is never written where the application reads it.
     expect(text).not.toContain("m1");
@@ -148,6 +150,7 @@ describe("data:setup end to end", () => {
       adminPassword: "m",
       contentAdminPassword: "c",
       indexerPassword: "x",
+      questionsPassword: "q",
     };
     await expect(setUpDatabase(withoutProvisioner as never)).rejects.toThrow(/provisionerPassword/);
     await expect(setUpDatabase({ ...withoutProvisioner, provisionerPassword: "" })).rejects.toThrow(
@@ -164,6 +167,7 @@ describe("data:setup end to end", () => {
       adminPassword: "m",
       provisionerPassword: "v",
       indexerPassword: "x",
+      questionsPassword: "q",
     };
     await expect(setUpDatabase(options as never)).rejects.toThrow(/contentAdminPassword/);
     await expect(setUpDatabase({ ...options, contentAdminPassword: "" })).rejects.toThrow(
@@ -180,10 +184,28 @@ describe("data:setup end to end", () => {
       adminPassword: "m",
       provisionerPassword: "v",
       contentAdminPassword: "c",
+      questionsPassword: "q",
     };
     await expect(setUpDatabase(options as never)).rejects.toThrow(/indexerPassword/);
     await expect(setUpDatabase({ ...options, indexerPassword: "" })).rejects.toThrow(
       /indexerPassword/,
+    );
+  });
+
+  it("refuses to set up without the question user's password", async () => {
+    const options = {
+      rootUrl: "mongodb://unused",
+      database: "hr_operations",
+      appPassword: "a",
+      peopleAdminPassword: "p",
+      adminPassword: "m",
+      provisionerPassword: "v",
+      contentAdminPassword: "c",
+      indexerPassword: "x",
+    };
+    await expect(setUpDatabase(options as never)).rejects.toThrow(/questionsPassword/);
+    await expect(setUpDatabase({ ...options, questionsPassword: "" })).rejects.toThrow(
+      /questionsPassword/,
     );
   });
 

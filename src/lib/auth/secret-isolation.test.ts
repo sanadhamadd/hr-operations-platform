@@ -121,6 +121,19 @@ describe("privileged credential isolation", () => {
     );
   });
 
+  it("lets only the question service read the question user's connection string", () => {
+    // run-setup.ts writes it into .env.local for the server; nothing else names it.
+    const readers = allFiles.filter((path) =>
+      readFileSync(path, "utf8").includes("MONGODB_QUESTIONS_URL"),
+    );
+    expect(readers.sort()).toEqual(
+      [
+        join("src", "lib", "data", "internal", "privileged", "question-service.ts"),
+        join("src", "lib", "data", "internal", "run-setup.ts"),
+      ].sort(),
+    );
+  });
+
   it("lets only the indexer read the indexer's connection string", () => {
     // run-setup.ts writes it into .env.data for the indexer's commands; nothing else names it.
     const readers = allFiles.filter((path) =>

@@ -1,0 +1,473 @@
+import { randomUUID } from "node:crypto";
+
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { myQuestions, questionGroups } from "@/lib/data/access/questions";
+import { collections } from "@/lib/data/internal/collections";
+import type { Db, Document } from "@/lib/data/internal/connection";
+import { questionTextRetentionDays } from "@/lib/data/internal/migrations/0017-questions";
+import { actingUser } from "@/lib/data/internal/privileged/people-service";
+import {
+  createQuestionService,
+  normalisedQuestion,
+  openKeyOf,
+  questionsUser,
+  utcDay,
+  type QuestionService,
+} from "@/lib/data/internal/privileged/question-service";
+import { userNames } from "@/lib/data/internal/setup";
+
+import {
+  addMember,
+  addOrg,
+  capsFor,
+  sessionFor,
+  useAppDatabase,
+  type Org,
+} from "./access/fixtures";
+import type { TestDatabase } from "./support";
+
+// The reads are server-only; outside Next.js the marker would throw.
+vi.mock("server-only", () => ({}));
+
+const dayMs = 86_400_000;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+let db: TestDatabase;
+let root: Db;
+let org: Org;
+let questionsDb: Db;
+let service: QuestionService;
+let employee: { authUserId: string };
+let colleague: { authUserId: string };
+let hr: { authUserId: string };
+
+/** A service whose clock reads `at`, for asks on another day. */
+const serviceAt = (at: () => Date) =>
+  createQuestionService({ client: questionsDb.client, database: db.name, now: at });
+const as = (member: { authUserId: string }) => actingUser({ userId: member.authUserId });
+const questionOf = (id: string) =>
+  root.collection<Document>(collections.questions).findOne({ _id: id as never });
+const textOf = (id: string) =>
+  root.collection<Document>(collections.questionTexts).findOne({ _id: id as never });
+const groupOf = (id: string) =>
+  root.collection<Document>(collections.questionGroups).findOne({ _id: id as never });
+let sequence = 0;
+const fresh = (words = "How do I claim travel expenses") => `${words} ${++sequence}?`;
+const settled = <T>(promises: Promise<T>[]) => Promise.allSettled(promises);
+const codeOf = (result: PromiseSettledResult<unknown>) =>
+  result.status === "fulfilled" ? "ok" : (result.reason as { code?: string }).code;
+
+beforeAll(async () => {
+  ({ db, root } = await useAppDatabase(import.meta.url));
+  questionsDb = await db.as("questions");
+  service = createQuestionService({ client: questionsDb.client, database: db.name });
+  org = await addOrg(root);
+  employee = await addMember(root, org);
+  colleague = await addMember(root, org);
+  hr = await addMember(root, org, { role: "hr", permissions: [] });
+});
+
+afterAll(async () => {
+  await db?.drop();
+});
+
+describe("the question user", () => {
+  it("is the one setup creates", () => {
+    expect(questionsUser).toBe(userNames.questions);
+  });
+
+  it("is the only user the service accepts, for its own database", async () => {
+    const content = await db.as("contentAdmin");
+    expect(() => createQuestionService({ client: content.client, database: db.name })).toThrow(
+      /question user/,
+    );
+    expect(() => createQuestionService({ client: questionsDb.client, database: "other" })).toThrow(
+      /question user/,
+    );
+  });
+});
+
+describe("recording a question", () => {
+  it("keeps the words apart from an anonymous question with a random id and a UTC day", async () => {
+    const text = fresh();
+    const { questionId, groupId } = await service.recordAsk(as(employee), {
+      text,
+      outcome: "not_answered",
+    });
+    expect(questionId).toMatch(uuidPattern);
+    expect(groupId).toMatch(uuidPattern);
+    const question = await questionOf(questionId);
+    expect(Object.keys(question ?? {}).sort()).toEqual(["_id", "askedOn", "groupId", "outcome"]);
+    expect(question?.askedOn).toEqual(utcDay(new Date()));
+    const words = await textOf(questionId);
+    expect(words).toMatchObject({ askedBy: employee.authUserId, text, askedOn: question?.askedOn });
+    const kept = (words?.expiresAt as Date).getTime() - Date.now();
+    expect(Math.abs(kept - questionTextRetentionDays * dayMs)).toBeLessThan(60_000);
+    expect(questionTextRetentionDays).toBe(90);
+    const group = await groupOf(String(groupId));
+    expect(Object.keys(group ?? {}).sort()).toEqual(
+      ["_id", "count", "createdOn", "representativeId", "state", "updatedOn"].sort(),
+    );
+    expect(group?.createdOn).toEqual(utcDay(new Date()));
+  });
+
+  it("refuses words too short or too long, and an outcome without its FAQ", async () => {
+    for (const text of ["hi", " a ", "x".repeat(301)]) {
+      await expect(
+        service.recordAsk(as(employee), { text, outcome: "not_answered" }),
+      ).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    await expect(
+      service.recordAsk(as(employee), { text: fresh(), outcome: "answered" }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      service.recordAsk(as(employee), {
+        text: fresh(),
+        outcome: "not_answered",
+        faqId: "0123456789abcdef01234567",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    for (const candidateIds of [
+      [],
+      ["0123456789abcdef01234567", "0123456789abcdef01234567"],
+      [
+        "0123456789abcdef01234561",
+        "0123456789abcdef01234562",
+        "0123456789abcdef01234563",
+        "0123456789abcdef01234564",
+      ],
+    ]) {
+      await expect(
+        service.recordAsk(as(employee), { text: fresh(), outcome: "possible", candidateIds }),
+      ).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    await expect(
+      service.recordAsk(as(employee), {
+        text: fresh(),
+        outcome: "possible",
+        faqId: "0123456789abcdef01234567",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  });
+
+  it("refuses someone who is not an active member", async () => {
+    const disabled = await addMember(root, org, { status: "disabled" });
+    await expect(
+      service.recordAsk(as(disabled), { text: fresh(), outcome: "not_answered" }),
+    ).rejects.toMatchObject({ code: "not_authorized" });
+  });
+});
+
+describe("grouping by the exact words", () => {
+  it("puts identical questions asked at once into one group, case, spaces and quotes aside", async () => {
+    for (let round = 0; round < 10; round++) {
+      const words = `What’s the notice period, round ${round}`;
+      const variants = [
+        `${words}?`,
+        `  what's the NOTICE period,  round ${round}  `,
+        `${words.toUpperCase()}!`,
+        `What's   the notice period, round ${round}.`,
+        `${words}`,
+      ];
+      const results = await Promise.all(
+        variants.map((text) => service.recordAsk(as(employee), { text, outcome: "not_answered" })),
+      );
+      const groups = new Set(results.map((result) => result.groupId));
+      expect(groups.size).toBe(1);
+      expect((await groupOf(String([...groups][0])))?.count).toBe(5);
+    }
+    expect(normalisedQuestion("“Leave”  Policy?!")).toBe('"leave" policy');
+  });
+
+  it("never joins a resolved group: the same words open a new one, and the resolve is audited", async () => {
+    const text = fresh("When are payslips sent");
+    const first = await service.recordAsk(as(employee), { text, outcome: "not_answered" });
+    const groupId = String(first.groupId);
+    await expect(
+      service.resolveGroup(as(employee), groupId, { requestId: "req-q-1" }),
+    ).rejects.toMatchObject({ code: "not_authorized" });
+    await service.resolveGroup(as(hr), groupId, { requestId: "req-q-1" });
+    await expect(
+      service.resolveGroup(as(hr), groupId, { requestId: "req-q-2" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(await groupOf(groupId)).toMatchObject({ state: "resolved", resolvedBy: hr.authUserId });
+    const audit = await root
+      .collection(collections.auditEvents)
+      .findOne({ "target.type": "question_group", "target.id": groupId });
+    expect(audit).toMatchObject({
+      action: "questions.group_resolved",
+      requestId: "req-q-1",
+      actor: { kind: "person", authUserId: hr.authUserId },
+      before: { state: "open", count: 1 },
+      after: { state: "resolved" },
+    });
+
+    const again = await service.recordAsk(as(colleague), { text, outcome: "not_answered" });
+    expect(again.groupId).not.toBe(groupId);
+    expect(await groupOf(groupId)).toMatchObject({ count: 1, state: "resolved" });
+  });
+});
+
+describe("settling a possible match", () => {
+  const candidateIds = [
+    "0123456789abcdef01234561",
+    "0123456789abcdef01234562",
+    "0123456789abcdef01234563",
+  ];
+  const possible = (member: { authUserId: string }, text = fresh()) =>
+    service.recordAsk(as(member), { text, outcome: "possible", candidateIds });
+  const faqOf = async (id: string) => String((await questionOf(id))?.faqId);
+
+  it("keeps the FAQs offered, best first, and no answer yet", async () => {
+    const { questionId } = await possible(employee);
+    const question = await questionOf(questionId);
+    expect(question?.candidateIds.map(String)).toEqual(candidateIds);
+    expect(question).not.toHaveProperty("faqId");
+  });
+
+  it.each([0, 1, 2])("records the offered FAQ the asker chose: candidate %i", async (index) => {
+    const { questionId } = await possible(employee);
+    await service.settleAsk(as(employee), questionId, "answered", candidateIds[index]);
+    expect(await questionOf(questionId)).toMatchObject({ outcome: "answered" });
+    expect(await faqOf(questionId)).toBe(candidateIds[index]);
+  });
+
+  it("refuses an FAQ that was not offered, and an answer without one", async () => {
+    const { questionId } = await possible(employee);
+    await expect(
+      service.settleAsk(as(employee), questionId, "answered", "0123456789abcdef01234569"),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(service.settleAsk(as(employee), questionId, "answered")).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+    await expect(
+      service.settleAsk(as(employee), questionId, "sent_to_hr", candidateIds[0]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    expect(await questionOf(questionId)).toMatchObject({ outcome: "possible" });
+  });
+
+  it("is the asker's alone, from possible only, and once", async () => {
+    const { questionId } = await possible(employee);
+    await expect(
+      service.settleAsk(as(colleague), questionId, "answered", candidateIds[0]),
+    ).rejects.toMatchObject({ code: "not_found" });
+    const results = await settled([
+      service.settleAsk(as(employee), questionId, "answered", candidateIds[1]),
+      service.settleAsk(as(employee), questionId, "answered", candidateIds[2]),
+    ]);
+    expect(results.map(codeOf).sort()).toEqual(["conflict", "ok"]);
+    expect((await questionOf(questionId))?.outcome).toBe("answered");
+
+    const unanswered = await service.recordAsk(as(employee), {
+      text: fresh(),
+      outcome: "not_answered",
+    });
+    await expect(
+      service.settleAsk(as(employee), unanswered.questionId, "sent_to_hr"),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("groups a question sent to HR", async () => {
+    const text = fresh("Can I carry over leave");
+    const unanswered = await service.recordAsk(as(colleague), { text, outcome: "not_answered" });
+    const { questionId } = await possible(employee, text);
+    const { groupId } = await service.settleAsk(as(employee), questionId, "sent_to_hr");
+    expect(groupId).toBe(unanswered.groupId);
+    expect(await questionOf(questionId)).toMatchObject({ outcome: "sent_to_hr", groupId });
+    expect((await groupOf(String(groupId)))?.count).toBe(2);
+  });
+});
+
+describe("the daily count", () => {
+  it("counts only the asker's own questions of the current UTC day", async () => {
+    const member = await addMember(root, org);
+    const before = new Date("2026-03-01T23:59:59Z");
+    const after = new Date("2026-03-02T00:00:00Z");
+    await serviceAt(() => before).recordAsk(as(member), { text: fresh(), outcome: "not_answered" });
+    await serviceAt(() => after).recordAsk(as(member), { text: fresh(), outcome: "not_answered" });
+    await serviceAt(() => after).recordAsk(as(member), { text: fresh(), outcome: "not_answered" });
+    await serviceAt(() => after).recordAsk(as(colleague), {
+      text: fresh(),
+      outcome: "not_answered",
+    });
+    const count = await serviceAt(() => after).asksToday(as(member));
+    expect(typeof count).toBe("number");
+    expect(count).toBe(2);
+    expect(await serviceAt(() => before).asksToday(as(member))).toBe(1);
+    expect(await serviceAt(() => new Date("2026-03-03T12:00:00Z")).asksToday(as(member))).toBe(0);
+    // Both stores of the day agree.
+    const days = await root
+      .collection(collections.questionTexts)
+      .find({ askedBy: member.authUserId }, { projection: { askedOn: 1 } })
+      .toArray();
+    for (const day of days) {
+      expect((await questionOf(String(day._id)))?.askedOn).toEqual(day.askedOn);
+    }
+  });
+
+  it("refuses an ask past the daily limit, even when asks arrive at once", async () => {
+    const member = await addMember(root, org);
+    const ask = (at: Date) =>
+      serviceAt(() => at).recordAsk(
+        as(member),
+        { text: fresh(), outcome: "not_answered" },
+        { dailyLimit: 3 },
+      );
+    const day = new Date("2026-04-01T09:00:00Z");
+    for (let i = 0; i < 3; i++) await ask(day);
+    await expect(ask(day)).rejects.toMatchObject({ code: "rate_limited" });
+
+    for (let round = 0; round < 10; round++) {
+      const at = new Date(Date.UTC(2026, 4, 1 + round, 9));
+      const results = await settled(Array.from({ length: 10 }, () => ask(at)));
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(3);
+      expect(
+        results.map(codeOf).filter((code) => code !== "ok" && code !== "rate_limited"),
+      ).toEqual([]);
+      expect(await serviceAt(() => at).asksToday(as(member))).toBe(3);
+      const recorded = await root
+        .collection(collections.questionTexts)
+        .countDocuments({ askedBy: member.authUserId, askedOn: utcDay(at) });
+      expect(recorded).toBe(3);
+    }
+  });
+
+  it("never tells someone under the limit that they reached it, and counts exactly without one", async () => {
+    const member = await addMember(root, org);
+    const at = new Date("2026-06-01T09:00:00Z");
+    const limited = await settled(
+      Array.from({ length: 10 }, () =>
+        serviceAt(() => at).recordAsk(
+          as(member),
+          { text: fresh(), outcome: "not_answered" },
+          { dailyLimit: 30 },
+        ),
+      ),
+    );
+    expect(limited.map(codeOf).filter((code) => code === "rate_limited")).toEqual([]);
+    const other = await addMember(root, org);
+    await Promise.all(
+      Array.from({ length: 10 }, () =>
+        serviceAt(() => at).recordAsk(as(other), { text: fresh(), outcome: "not_answered" }),
+      ),
+    );
+    expect(await serviceAt(() => at).asksToday(as(other))).toBe(10);
+  });
+});
+
+describe("reading questions", () => {
+  it("shows an asker their own questions only, and HR the groups without askers", async () => {
+    const member = await addMember(root, org);
+    const text = fresh("Is there a cycle to work scheme");
+    const { questionId, groupId } = await service.recordAsk(as(member), {
+      text,
+      outcome: "not_answered",
+    });
+    const mine = await myQuestions(await capsFor(sessionFor(member.authUserId)));
+    expect(mine).toEqual([
+      { id: questionId, text, askedOn: utcDay(new Date()), outcome: "not_answered" },
+    ]);
+    const theirs = await myQuestions(await capsFor(sessionFor(colleague.authUserId)));
+    expect(theirs.map((question) => question.id)).not.toContain(questionId);
+
+    await expect(
+      questionGroups(await capsFor(sessionFor(member.authUserId))),
+    ).rejects.toMatchObject({ name: "ReadRefused" });
+    const groups = await questionGroups(await capsFor(sessionFor(hr.authUserId)), {
+      state: "open",
+    });
+    const listed = groups.find((group) => group.id === groupId);
+    expect(listed).toMatchObject({ state: "open", count: 1, representative: text });
+    expect(Object.keys(listed ?? {}).sort()).toEqual(
+      ["count", "createdOn", "id", "representative", "state", "updatedOn"].sort(),
+    );
+    expect(JSON.stringify(groups)).not.toContain(member.authUserId);
+  });
+});
+
+describe("after 90 days", () => {
+  const ttlSleep = async (seconds: number) => {
+    const admin = (await db.as("root")).client.db("admin");
+    const { was } = await admin.command({ setParameter: 1, ttlMonitorSleepSecs: seconds });
+    return Number(was);
+  };
+
+  it("keeps only the anonymous question and the count; the words, asker and key are gone", async () => {
+    const previous = await ttlSleep(1);
+    try {
+      const old = new Date(Date.now() - (questionTextRetentionDays + 1) * dayMs);
+      const text = fresh("Who approves overtime");
+      const { questionId, groupId } = await serviceAt(() => old).recordAsk(as(employee), {
+        text,
+        outcome: "not_answered",
+      });
+      // A group whose representative's words have expired, while a newer member's are kept.
+      const keptGroup = randomUUID();
+      const [representative, member] = [randomUUID(), randomUUID()];
+      await root.collection<Document>(collections.questionGroups).insertOne({
+        _id: keptGroup as never,
+        state: "open",
+        count: 2,
+        representativeId: representative,
+        createdOn: utcDay(old),
+        updatedOn: utcDay(new Date()),
+      });
+      for (const [id, expiresAt, words] of [
+        [representative, new Date(Date.now() - dayMs), "Old words"],
+        [member, new Date(Date.now() + dayMs), "Newer words"],
+      ] as const) {
+        await root.collection<Document>(collections.questions).insertOne({
+          _id: id as never,
+          askedOn: utcDay(old),
+          outcome: "not_answered",
+          groupId: keptGroup,
+        });
+        await root.collection<Document>(collections.questionTexts).insertOne({
+          _id: id as never,
+          askedBy: colleague.authUserId,
+          text: words,
+          askedOn: utcDay(old),
+          expiresAt,
+        });
+      }
+
+      await vi.waitFor(
+        async () => {
+          expect(await textOf(questionId)).toBeNull();
+          expect(await textOf(representative)).toBeNull();
+          expect(
+            await root.collection(collections.openKeys).findOne({ _id: openKeyOf(text) as never }),
+          ).toBeNull();
+        },
+        { timeout: 90_000, interval: 500 },
+      );
+
+      const question = await questionOf(questionId);
+      expect(Object.keys(question ?? {}).sort()).toEqual(["_id", "askedOn", "groupId", "outcome"]);
+      expect(question?.askedOn).toEqual(utcDay(old));
+      expect(await groupOf(String(groupId))).toMatchObject({ count: 1, state: "open" });
+      expect(await textOf(member)).toMatchObject({ text: "Newer words" });
+
+      const groups = await questionGroups(await capsFor(sessionFor(hr.authUserId)));
+      const byId = new Map(groups.map((group) => [group.id, group.representative]));
+      expect(byId.get(String(groupId))).toBeNull();
+      expect(byId.get(keptGroup)).toBe("Newer words");
+      const mine = await myQuestions(await capsFor(sessionFor(employee.authUserId)));
+      expect(mine.map((entry) => entry.id)).not.toContain(questionId);
+
+      // The same words now open a new group, and the expired question can no longer be settled.
+      const again = await service.recordAsk(as(colleague), { text, outcome: "not_answered" });
+      expect(again.groupId).not.toBe(groupId);
+      await expect(service.settleAsk(as(employee), questionId, "sent_to_hr")).rejects.toMatchObject(
+        {
+          code: "not_found",
+        },
+      );
+    } finally {
+      await ttlSleep(previous);
+    }
+  }, 120_000);
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
