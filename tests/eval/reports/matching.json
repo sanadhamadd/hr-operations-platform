@@ -2,8 +2,8 @@
   "set": "dev",
   "setVersion": "34576243f8d0",
   "model": "bge-small-en-v1.5-q8@ea104dacec62",
-  "commit": "60c65900ae",
-  "settingsHash": "4bd2b5f748da812ef8a2903a1f13dabc6e235840d00b36ee87a824b0cc6c359d",
+  "commit": "be9e1297b6",
+  "settingsHash": "d1dd62d71261ef1d927bde948f7c174f0363c8ec2ef7997649cfab084799c5f5",
   "bands": {
     "model": "bge-small-en-v1.5-q8@ea104dacec62",
     "high": 0.8385,
