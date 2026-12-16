@@ -63,9 +63,10 @@ export const smallCellMinimum = 5;
 /**
  * How a grouped question was grouped: "meaning" when its vector was made and searched, so it
  * joined or opened a group with meaning considered and can attract later joins; "unavailable"
- * when there was no model or the search failed, so only its words counted. null when not grouped.
+ * when there was no model or the search failed, so only its words counted; "off" when grouping
+ * by meaning is turned off, so no vector was made. null when not grouped.
  */
-export type Meaning = "meaning" | "unavailable" | null;
+export type Meaning = "meaning" | "unavailable" | "off" | null;
 
 export type QuestionService = {
   /**
@@ -237,7 +238,8 @@ export function createQuestionService({
     embedder: Embedder | null | undefined,
     at: Date,
   ): Promise<Nearest | null> {
-    if (!embedder) return null;
+    // Off: no vector is made, searched or stored.
+    if (settings.joinThreshold === null || !embedder) return null;
     const deadline = Date.now() + meaningTimeLimitMs;
     try {
       assertGroupingModel(settings, embedder.model);
@@ -258,6 +260,9 @@ export function createQuestionService({
       return null;
     }
   }
+
+  const meaningOf = (near: Nearest | null): Meaning =>
+    settings.joinThreshold === null ? "off" : near ? "meaning" : "unavailable";
 
   /** One transaction. A duplicate key is passed on as it is, for `retried` to judge. */
   async function transact<T>(work: (tx: QuestionTx) => Promise<T>): Promise<T> {
@@ -352,7 +357,10 @@ export function createQuestionService({
     }
 
     const close = (near?.hits ?? []).filter(
-      (hit) => hit.score >= settings.joinThreshold && hit.questionId !== questionId,
+      (hit) =>
+        settings.joinThreshold !== null &&
+        hit.score >= settings.joinThreshold &&
+        hit.questionId !== questionId,
     );
     if (close.length > 0) {
       const members = await tx.questions.findMany(
@@ -424,7 +432,7 @@ export function createQuestionService({
       const questionId = randomUUID();
       let asker: string | null = null;
       const near = outcome === "not_answered" ? await nearest(text, options.embedder, at) : null;
-      const meaning: Meaning = outcome !== "not_answered" ? null : near ? "meaning" : "unavailable";
+      const meaning: Meaning = outcome !== "not_answered" ? null : meaningOf(near);
 
       return retried(
         () =>
@@ -496,8 +504,8 @@ export function createQuestionService({
       // The words are read first, outside the transaction, only to embed them: the transaction
       // reads them again and refuses unless they are the asker's and still kept.
       let near: Nearest | null = null;
-      let meaning: Meaning = null;
-      if (outcome === "sent_to_hr") {
+      let meaning: Meaning = outcome === "sent_to_hr" ? meaningOf(null) : null;
+      if (outcome === "sent_to_hr" && settings.joinThreshold !== null) {
         const words = await transact(async (tx) => {
           const { authUserId } = await loadMember(tx, user);
           return tx.questionTexts.findOne(
@@ -507,7 +515,7 @@ export function createQuestionService({
         });
         if (!words) return fail("not_found", "No such question of yours.");
         near = await nearest(String(words.text), options.embedder, now());
-        meaning = near ? "meaning" : "unavailable";
+        meaning = meaningOf(near);
       }
       return retried(() =>
         transact(async (tx) => {

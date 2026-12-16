@@ -4,11 +4,12 @@ import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  collapseIdentical,
   cosine,
   countsOf,
+  curveThresholds,
   groupsCacheFile,
   replayGroups,
-  thresholdFor,
   type GroupedText,
 } from "./groups-rules";
 
@@ -32,27 +33,48 @@ describe("replaying the grouping", () => {
     expect(replayGroups(items, 0.99)).toEqual([0, 1, 0, 2, 3]);
   });
 
-  it("counts wrong merges among all pairs, and intended groups split apart", () => {
+  it("counts wrong merges among the pairs placed together, and intended groups split apart", () => {
     const items = [item("one", "a", [1, 0]), item("two", "a", [1, 0]), item("three", "b", [1, 0])];
     expect(countsOf(items, [0, 0, 0])).toEqual({
-      pairs: 3,
+      together: 3,
       wrongMerges: 2,
       intendedGroups: 2,
       duplicated: 0,
       groups: 1,
     });
-    expect(countsOf(items, [0, 1, 2])).toMatchObject({ wrongMerges: 0, duplicated: 1, groups: 3 });
+    expect(countsOf(items, [0, 1, 2])).toMatchObject({
+      together: 0,
+      wrongMerges: 0,
+      duplicated: 1,
+      groups: 3,
+    });
   });
 
-  it("takes the lowest threshold from which wrong merges stay within the allowance", () => {
+  it("groups by the words alone with no threshold", () => {
     const items = [
-      item("alpha", "a", [1, 0]),
-      item("alpha again", "a", [0.9, 0.436]),
-      item("beta", "b", [0.6, 0.8]),
+      item("Leave?", "a", [1, 0]),
+      item("leave", "a", [1, 0]),
+      item("Holiday", "a", [1, 0]),
     ];
-    // Below cos(beta, alpha again) = 0.889, beta joins and the merges are wrong.
-    expect(thresholdFor(items, 0, [0.5, 0.8, 0.88, 0.89, 0.9, 0.95])).toBe(0.89);
-    expect(thresholdFor(items, 1, [0.5, 0.9])).toBe(0.5);
+    expect(replayGroups(items, null)).toEqual([0, 0, 1]);
+  });
+
+  it("collapses the same words into one text, counting copies that belong apart", () => {
+    const items = [
+      item("How much leave?", "faq:leave", [1, 0]),
+      item("how much leave", "faq:leave-managers", [1, 0]),
+      item("How much leave", "faq:leave", [1, 0]),
+      item("Pay day", "faq:pay", [0, 1]),
+    ];
+    const { kept, copies, copiesApart } = collapseIdentical(items);
+    expect(kept.map((kept) => kept.text)).toEqual(["How much leave?", "Pay day"]);
+    expect({ copies, copiesApart }).toEqual({ copies: 2, copiesApart: 1 });
+  });
+
+  it("draws the curve every 0.02 from 0.7 to 0.9", () => {
+    expect(curveThresholds).toEqual([
+      0.7, 0.72, 0.74, 0.76, 0.78, 0.8, 0.82, 0.84, 0.86, 0.88, 0.9,
+    ]);
   });
 
   it("scores vectors by cosine, 0 for an empty one", () => {

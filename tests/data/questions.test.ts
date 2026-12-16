@@ -406,6 +406,41 @@ describe("reading questions", () => {
   });
 });
 
+describe("grouping by meaning, off by default", () => {
+  it("makes, searches and stores no vector, and groups by the words alone", async () => {
+    const embedPassages = vi.fn(fake.embedPassages);
+    const watched: Embedder = { ...fake, embedPassages };
+    const text = fresh("Is grouping by meaning on");
+    const recorded = await service.recordAsk(
+      as(employee),
+      { text, outcome: "not_answered" },
+      { embedder: watched },
+    );
+    expect(recorded).toMatchObject({ meaning: "off", groupId: expect.any(String) });
+    const possible = await service.recordAsk(as(employee), {
+      text: fresh("Is grouping by meaning on"),
+      outcome: "possible",
+      candidateIds: [String(org.newId())],
+    });
+    const sent = await service.settleAsk(
+      as(employee),
+      possible.questionId,
+      "sent_to_hr",
+      undefined,
+      {
+        embedder: watched,
+      },
+    );
+    expect(sent).toMatchObject({ meaning: "off", groupId: expect.any(String) });
+    expect(embedPassages).not.toHaveBeenCalled();
+    for (const id of [recorded.questionId, possible.questionId]) {
+      expect(
+        await root.collection(collections.questionVectors).findOne({ _id: id as never }),
+      ).toBeNull();
+    }
+  });
+});
+
 describe("grouping by meaning", () => {
   let topic = 0;
   /** Ten words of their own, and a paraphrase sharing `shared` of them (0.1 per word changed). */

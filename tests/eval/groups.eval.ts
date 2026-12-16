@@ -3,16 +3,17 @@ import { dirname, join } from "node:path";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { grouping, groupingRules } from "@/lib/matching/grouping";
+import { grouping } from "@/lib/matching/grouping";
 
 import { loadLocalEmbedder, localModel } from "../data/eval-loader";
 import { evalEmbedder, type CachedEmbedder } from "./embedding-cache";
 import { currentCommit } from "./harness";
 import {
+  collapseIdentical,
   countsOf,
+  curveThresholds,
   groupsCacheFile,
   replayGroups,
-  thresholdFor,
   type GroupedText,
 } from "./groups-rules";
 import { devSetDirectory } from "./set";
@@ -21,22 +22,22 @@ import { devSetDirectory } from "./set";
 vi.mock("server-only", () => ({}));
 
 /*
- * The join threshold for grouping unanswered questions by meaning, on the synthetic dev set only:
- * there is no holdout run and no freeze. Every dev text is treated as an unanswered question, in
- * the set's order, embedded as a passage, as the question service embeds them, with vectors read
- * from their own committed cache. The run checks that the committed threshold still follows its
- * rule (groupingRules) and writes tests/eval/reports/groups.json. With EVAL_REFRESH_EMBEDDINGS=1
- * the fetched local model fills the cache. Only aggregate counts are reported.
+ * What grouping unanswered questions by meaning would do, on the synthetic dev set only: there is
+ * no holdout run and no freeze. Every dev text is treated as an unanswered question, in the set's
+ * order, embedded as a passage, as the question service embeds them, with vectors read from their
+ * own committed cache; texts with the same words are collapsed first. The run writes the curve of
+ * groups, wrong pairs among those grouped together, and intended groups split, from exact words
+ * only through thresholds 0.7 to 0.9, to tests/eval/reports/groups.json, for the owner to decide
+ * whether to turn grouping by meaning on. With EVAL_REFRESH_EMBEDDINGS=1 the fetched local model
+ * fills the cache. Only aggregate counts are reported.
  */
 
 if (process.env.EVAL_HOLDOUT === "1" || process.env.EVAL_SET_DIR) {
-  throw new Error("The join threshold is chosen on the dev set only; there is no holdout run.");
+  throw new Error("Grouping is measured on the dev set only; there is no holdout run.");
 }
 
 /** The owner's bar for intended groups split apart, reported, not enforced. */
 const duplicateGate = 0.05;
-/** Thresholds reported beside the rule's, to show what lowering it trades. */
-const tradeOffThresholds = [0.7, 0.725, 0.75, 0.775];
 const report = join(process.cwd(), "tests", "eval", "reports", "groups.json");
 
 let embedder: CachedEmbedder;
@@ -77,26 +78,26 @@ it("groups the dev texts by the committed threshold's rule, and writes the repor
     })),
   );
   const vectors = await embedder.embedPassages(texts.map(({ text }) => text));
-  // Saved before any check, so a refreshed cache is kept even when the threshold must change.
+  // Saved before any check, so a refreshed cache is kept whatever the run finds.
   finishEmbedding();
-  const items: GroupedText[] = texts.map((text, i) => ({ ...text, vector: vectors[i]! }));
+  const all: GroupedText[] = texts.map((text, i) => ({ ...text, vector: vectors[i]! }));
+  // The same words are one question to the service, whoever asks.
+  const { kept: items, copies, copiesApart } = collapseIdentical(all);
 
-  const threshold = thresholdFor(items, groupingRules.wrongMergeAllowance);
-  console.log(JSON.stringify({ rules: { joinThreshold: threshold } }));
   expect(grouping.model).toBe(localModel.id);
-  expect(grouping.joinThreshold).toBe(threshold);
-
-  const counts = countsOf(items, replayGroups(items, grouping.joinThreshold));
-  const rate = (n: number, of: number) => Math.round((n / of) * 10_000) / 10_000;
-  const tradeOff = [...tradeOffThresholds, grouping.joinThreshold].map((threshold) => {
+  const rate = (n: number, of: number) => (of === 0 ? 0 : Math.round((n / of) * 10_000) / 10_000);
+  const row = (threshold: number | null) => {
     const at = countsOf(items, replayGroups(items, threshold));
     return {
-      threshold,
+      threshold: threshold ?? "exact words only",
       groups: at.groups,
-      wrongMerges: `${at.wrongMerges} of ${at.pairs} (${rate(at.wrongMerges, at.pairs)})`,
+      wrongOfTogether: `${at.wrongMerges} of ${at.together} (${rate(at.wrongMerges, at.together)})`,
       split: `${at.duplicated} of ${at.intendedGroups} (${rate(at.duplicated, at.intendedGroups)})`,
     };
-  });
+  };
+  const curve = [row(null), ...curveThresholds.map(row)];
+  console.log(JSON.stringify({ curve }));
+
   mkdirSync(dirname(report), { recursive: true });
   writeFileSync(
     report,
@@ -109,21 +110,16 @@ it("groups the dev texts by the committed threshold's rule, and writes the repor
         method:
           "a replay of the question service's grouping rule over cached passage vectors, " +
           "not a run of the service",
-        rules: groupingRules,
         joinThreshold: grouping.joinThreshold,
-        texts: items.length,
-        groups: counts.groups,
-        wrongMerges: {
-          rate: rate(counts.wrongMerges, counts.pairs),
-          pairs: `${counts.wrongMerges} of ${counts.pairs}`,
+        texts: all.length,
+        identicalCopies: {
+          collapsed: copies,
+          belongingApart: copiesApart,
+          note: "same words, different intended group: no threshold can part them",
         },
-        duplicates: {
-          rate: rate(counts.duplicated, counts.intendedGroups),
-          intendedGroups: `${counts.duplicated} of ${counts.intendedGroups}`,
-          gate: `<= ${duplicateGate}`,
-          met: counts.duplicated / counts.intendedGroups <= duplicateGate,
-        },
-        tradeOff,
+        measured: items.length,
+        duplicateGate: `split <= ${duplicateGate}`,
+        curve,
       },
       null,
       2,

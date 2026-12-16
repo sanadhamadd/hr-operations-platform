@@ -9,7 +9,11 @@ import { normalisedQuestion } from "@/lib/matching/grouping";
  * scores at least the threshold; else it opens a group. No group is resolved here.
  *
  * Two texts belong together when they expect the same FAQ or policy section; a text that expects
- * none belongs only with its own entry's texts.
+ * none belongs only with its own entry's texts. Texts with the same words are one question to the
+ * service, whoever asks, so they are collapsed into one before measuring; those whose copies
+ * belong apart are counted on their own, since no threshold can part them.
+ *
+ * Wrong merges are counted among the pairs placed together, which is what HR sees in a group.
  */
 
 export type GroupedText = { text: string; intended: string; vector: readonly number[] };
@@ -38,10 +42,35 @@ export function scoresOf(items: readonly GroupedText[]): number[][] {
   );
 }
 
-/** The group each text ends in, by the service's rule, at `threshold`. */
+/**
+ * Texts with the same words as an earlier one dropped, and how many dropped copies belonged in
+ * another intended group than the text kept.
+ */
+export function collapseIdentical(items: readonly GroupedText[]): {
+  kept: GroupedText[];
+  copies: number;
+  copiesApart: number;
+} {
+  const first = new Map<string, GroupedText>();
+  let copies = 0;
+  let copiesApart = 0;
+  for (const item of items) {
+    const key = normalisedQuestion(item.text);
+    const earlier = first.get(key);
+    if (!earlier) {
+      first.set(key, item);
+      continue;
+    }
+    copies += 1;
+    if (earlier.intended !== item.intended) copiesApart += 1;
+  }
+  return { kept: [...first.values()], copies, copiesApart };
+}
+
+/** The group each text ends in, by the service's rule, at `threshold`; null for words only. */
 export function replayGroups(
   items: readonly GroupedText[],
-  threshold: number,
+  threshold: number | null,
   scores: number[][] = scoresOf(items),
 ): number[] {
   const groupOf: number[] = [];
@@ -57,7 +86,7 @@ export function replayGroups(
     let best = -1;
     let bestScore = -Infinity;
     for (let j = 0; j < i; j++) {
-      if (scores[i]![j]! >= threshold && scores[i]![j]! > bestScore) {
+      if (threshold !== null && scores[i]![j]! >= threshold && scores[i]![j]! > bestScore) {
         best = j;
         bestScore = scores[i]![j]!;
       }
@@ -74,8 +103,9 @@ export function replayGroups(
 }
 
 export type GroupCounts = {
-  pairs: number;
-  /** Pairs of texts that belong apart, placed in one group. */
+  /** Pairs of texts placed in one group. */
+  together: number;
+  /** Of those, the pairs that belong apart. */
   wrongMerges: number;
   intendedGroups: number;
   /** Intended groups whose texts were split across more than one group. */
@@ -84,12 +114,13 @@ export type GroupCounts = {
 };
 
 export function countsOf(items: readonly GroupedText[], groupOf: readonly number[]): GroupCounts {
-  let pairs = 0;
+  let together = 0;
   let wrongMerges = 0;
   for (let i = 0; i < items.length; i++) {
     for (let j = 0; j < i; j++) {
-      pairs += 1;
-      if (groupOf[i] === groupOf[j] && items[i]!.intended !== items[j]!.intended) wrongMerges += 1;
+      if (groupOf[i] !== groupOf[j]) continue;
+      together += 1;
+      if (items[i]!.intended !== items[j]!.intended) wrongMerges += 1;
     }
   }
   const placed = new Map<string, Set<number>>();
@@ -99,7 +130,7 @@ export function countsOf(items: readonly GroupedText[], groupOf: readonly number
     placed.set(item.intended, groups);
   });
   return {
-    pairs,
+    together,
     wrongMerges,
     intendedGroups: placed.size,
     duplicated: [...placed.values()].filter((groups) => groups.size > 1).length,
@@ -107,28 +138,9 @@ export function countsOf(items: readonly GroupedText[], groupOf: readonly number
   };
 }
 
-/** The thresholds tried: every 0.0001 from 0.5 to 1. */
-export const candidateThresholds = Array.from({ length: 5_001 }, (_, i) =>
-  Number((0.5 + i / 10_000).toFixed(4)),
+/** The thresholds the curve shows: every 0.02 from 0.7 to 0.9. */
+export const curveThresholds = Array.from({ length: 11 }, (_, i) =>
+  Number((0.7 + i * 0.02).toFixed(2)),
 );
-
-/**
- * The lowest threshold from which, at every threshold tried above it too, wrong merges stay within
- * `allowance` of all pairs. Null when even 1 does not meet it.
- */
-export function thresholdFor(
-  items: readonly GroupedText[],
-  allowance: number,
-  candidates: readonly number[] = candidateThresholds,
-): number | null {
-  const scores = scoresOf(items);
-  let lowest: number | null = null;
-  for (const threshold of [...candidates].sort((a, b) => b - a)) {
-    const counts = countsOf(items, replayGroups(items, threshold, scores));
-    if (counts.wrongMerges > allowance * counts.pairs) break;
-    lowest = threshold;
-  }
-  return lowest;
-}
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

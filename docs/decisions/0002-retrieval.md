@@ -66,37 +66,42 @@ at 0.97%; the holdout decides whether the high band stays.
 
 ## Question groups (dev)
 
-Questions no FAQ answers, and those an asker sends to HR, are grouped for HR. The same words join their open
-group; otherwise a question joins the open group of the kept question nearest it by meaning when that scores at
-least the join threshold, and opens a group when none does. The vectors are made from the question's words as
-passages, kept in their own collection that only the question service can read, and deleted with the words at 90
-days. Searches never read them. Without the model, or when the vector search fails, a question is grouped by its
-words alone.
+Questions no FAQ answers, and those an asker sends to HR, are grouped for HR by their exact words (case, spacing,
+quotes and closing punctuation aside). Grouping by meaning as well is built and **off by default**
+(`joinThreshold: null` in `src/lib/matching/grouping.ts`); the owner decides whether to turn it on, and at which
+score, from the curve below. Turned on, a question with no open group in its words joins the open group of the kept
+question nearest it by meaning when that scores at least the threshold. Its vector is made from its words as a
+passage, kept in its own collection that only the question service can read, and deleted with the words at 90 days;
+searches never read it. Embedding and searching together have two seconds, and a slow or failed model or search
+leaves the question grouped by its words. Off, no vector is made or stored.
 
-The threshold is set on the synthetic dev set only, with no holdout and no freeze: a wrong join costs HR a
-glance, not an employee an answer. tests/eval/groups.eval.ts measures it by replaying the question service's
-rule (same words first, then the nearest kept question at or above the threshold, open groups only) over cached
-passage vectors of every dev text, in the set's order; it is not a run of the service, whose data tests hold it
-to the same rule. Texts belong together when they expect the same FAQ or section, or come from one entry
-expecting none: 309 texts in 107 intended groups.
+`tests/eval/groups.eval.ts` measures it on the synthetic dev set only, with no holdout and no freeze, by replaying
+the service's rule (same words first, then the nearest kept question at or above the threshold, open groups only)
+over cached passage vectors of every dev text in the set's order; it is not a run of the service, whose data tests
+hold it to the same rule. Texts belong together when they expect the same FAQ or section, or come from one entry
+expecting none. The 30 dev texts that repeat another's words for a different asker are collapsed first: grouping
+ignores the asker, and all 30 belong in another group than their twin, which no threshold can change. That leaves
+279 texts in 89 intended groups. "Wrong" counts the pairs placed in one group that belong apart, among all pairs
+placed together, which is what HR would see:
 
-The rule is the lowest score at which texts meant apart and grouped together stay within 1% of all pairs. On dev
-it lands at 0.7887. Lower thresholds trade wrong merges for fewer split groups, but none comes near the 5% the
-owner set for duplicates:
+| Threshold        | Groups | Wrong of pairs grouped together | Intended groups split |
+| ---------------- | ------ | ------------------------------- | --------------------- |
+| exact words only | 279    | 0 of 0                          | 65 of 89 (73.0%)      |
+| 0.70             | 50     | 6,821 of 7,030 (97.0%)          | 35 of 89 (39.3%)      |
+| 0.74             | 91     | 2,661 of 2,827 (94.1%)          | 39 of 89 (43.8%)      |
+| 0.78             | 145    | 658 of 767 (85.8%)              | 51 of 89 (57.3%)      |
+| 0.80             | 180    | 136 of 209 (65.1%)              | 56 of 89 (62.9%)      |
+| 0.82             | 211    | 49 of 103 (47.6%)               | 58 of 89 (65.2%)      |
+| 0.84             | 237    | 17 of 52 (32.7%)                | 61 of 89 (68.5%)      |
+| 0.86             | 258    | 6 of 23 (26.1%)                 | 65 of 89 (73.0%)      |
+| 0.88             | 267    | 1 of 13 (7.7%)                  | 65 of 89 (73.0%)      |
 
-| Threshold | Groups | Pairs wrongly merged | Intended groups split |
-| --------- | ------ | -------------------- | --------------------- |
-| 0.7       | 50     | 8,555 (17.98%)       | 36 of 107 (33.6%)     |
-| 0.725     | 70     | 5,368 (11.28%)       | 38 of 107 (35.5%)     |
-| 0.75      | 102    | 2,228 (4.68%)        | 43 of 107 (40.2%)     |
-| 0.775     | 138    | 1,267 (2.66%)        | 51 of 107 (47.7%)     |
-| 0.7887    | 160    | 410 (0.86%)          | 54 of 107 (50.5%)     |
+On this model, every threshold that brings paraphrases together groups more questions wrongly than rightly, and from
+0.86 up it splits as many intended groups as exact words do. None comes near the 5% the owner set for duplicates.
+The full curve, every 0.02 from 0.70 to 0.90, is in `tests/eval/reports/groups.json`.
 
-On this model, meaning alone roughly halves the duplicates HR would see and no more; whether that is worth
-having, or the bar should change, is the owner's decision.
-
-Two questions asked at the same moment can each open a group, since neither sees the other's vector; the
-nearest search looks at the 50 nearest kept questions, so a join is missed when all 50 sit in resolved groups.
-Group counts under five are shown, and audited, only as "under 5".
+Turned on, two questions asked at the same moment can each open a group, since neither sees the other's vector; the
+nearest search looks at the 50 nearest kept questions, so a join is missed when all 50 sit in resolved groups. Group
+counts under five are shown, and audited, only as "under 5".
 
 <!-- Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. -->

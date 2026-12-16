@@ -4,10 +4,11 @@ import { bands } from "./bands";
 import { assertGroupingModel, checkedGrouping, grouping, normalisedQuestion } from "./grouping";
 
 describe("the join threshold", () => {
-  it("is for the local model, as a score above 0 and at most 1", () => {
+  it("is off by default, for the local model", () => {
     // The same local model as the bands; the evaluation checks both against the model itself.
-    expect(grouping.model).toBe(bands.model);
+    expect(grouping).toEqual({ model: bands.model, joinThreshold: null });
     expect(checkedGrouping(grouping)).toBe(grouping);
+    expect(checkedGrouping({ model: "m", joinThreshold: 0.8 }).joinThreshold).toBe(0.8);
   });
 
   it("refuses a score outside (0, 1] or no model", () => {
