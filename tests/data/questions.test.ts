@@ -436,6 +436,7 @@ describe("grouping by meaning", () => {
           vector: vector!,
           model: fake.model,
           now: new Date(),
+          maxTimeMS: 5_000,
         });
         expect(hits.map((hit) => hit.questionId)).toContain(questionId);
       },
@@ -582,10 +583,58 @@ describe("grouping by meaning", () => {
     }
   });
 
-  it("refuses vectors of another model than the threshold's", async () => {
-    await expect(
-      ask(employee, asked(newTopic()), createFakeEmbedder({ model: "another" })),
-    ).rejects.toThrow(/not for vectors of another/);
+  it("groups by words alone with a model that is not the threshold's", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const recorded = await ask(
+        employee,
+        asked(newTopic()),
+        createFakeEmbedder({ model: "another" }),
+      );
+      expect(recorded).toMatchObject({ meaning: "unavailable", groupId: expect.any(String) });
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("groups by words alone when the model is stuck, for an ask and a question sent to HR", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const stuck: Embedder = { ...fake, embedPassages: () => new Promise(() => {}) };
+      const quick = createQuestionService({
+        client: questionsDb.client,
+        database: db.name,
+        grouping: { model: fake.model, joinThreshold },
+        meaningTimeLimitMs: 200,
+      });
+      const started = Date.now();
+      const recorded = await quick.recordAsk(
+        as(employee),
+        { text: asked(newTopic()), outcome: "not_answered" },
+        { embedder: stuck },
+      );
+      expect(recorded).toMatchObject({ meaning: "unavailable", groupId: expect.any(String) });
+
+      const possible = await quick.recordAsk(as(employee), {
+        text: asked(newTopic()),
+        outcome: "possible",
+        candidateIds: [String(org.newId())],
+      });
+      const sent = await quick.settleAsk(
+        as(employee),
+        possible.questionId,
+        "sent_to_hr",
+        undefined,
+        {
+          embedder: stuck,
+        },
+      );
+      expect(sent).toMatchObject({ meaning: "unavailable", groupId: expect.any(String) });
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(JSON.stringify(errors.mock.calls)).toContain("MeaningTimeLimit");
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("puts ten paraphrases asked at once into groups whose counts add up to ten", async () => {

@@ -9,6 +9,7 @@ import {
   defaultAskLimit,
   runAsk,
   runSettle,
+  settleModelWaitMs,
   type AskDependencies,
 } from "@/lib/data/internal/ask-runner";
 import { collections } from "@/lib/data/internal/collections";
@@ -246,6 +247,23 @@ describe("an ask", () => {
     const stored = await questionOf(result.questionId);
     expect(stored?.outcome).toBe("sent_to_hr");
     expect(stored?.groupId).toEqual(expect.any(String));
+  });
+
+  it("sends a question to HR by its words when the model does not load in time", async () => {
+    await embeddedFaq("platypus canteen opening hours");
+    const { deps } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "platypus canteen opening hours", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    const started = Date.now();
+    expect(
+      await runSettle(
+        viewers.employee,
+        { questionId: result.questionId, choice: "sent_to_hr" },
+        { questions: () => questions, embedder: () => new Promise(() => {}) },
+      ),
+    ).toEqual({ kind: "settled", choice: "sent_to_hr" });
+    expect(Date.now() - started).toBeLessThan(settleModelWaitMs + 3_000);
+    expect((await questionOf(result.questionId))?.groupId).toEqual(expect.any(String));
   });
 
   it("sends an unanswered question to HR, with no FAQ", async () => {

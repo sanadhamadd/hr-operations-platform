@@ -159,6 +159,9 @@ export async function runAsk(
   }
 }
 
+/** How long a settle waits for the model before grouping a question by its words. */
+export const settleModelWaitMs = 2_000;
+
 export async function runSettle(
   caps: Capabilities,
   input: { questionId: unknown; choice: unknown; faqId?: unknown },
@@ -175,8 +178,17 @@ export async function runSettle(
   }
   if (choice === "answered" && typeof faqId !== "string") return { kind: "refused" };
   try {
+    // The model is only for grouping: a load that takes too long leaves the question grouped by
+    // its words, as the question service does with a slow embed or search.
     const embedder =
-      choice === "sent_to_hr" && dependencies.embedder ? await dependencies.embedder() : null;
+      choice === "sent_to_hr" && dependencies.embedder
+        ? await Promise.race([
+            dependencies.embedder(),
+            new Promise<null>((resolve) => {
+              setTimeout(() => resolve(null), settleModelWaitMs).unref?.();
+            }),
+          ])
+        : null;
     await dependencies
       .questions()
       .settleAsk(

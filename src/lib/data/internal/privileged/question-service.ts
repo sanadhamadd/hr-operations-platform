@@ -183,7 +183,34 @@ type Dependencies = {
   now?: () => Date;
   /** The join threshold and its model; tests set one for the fake embedder. */
   grouping?: Grouping;
+  /** How long embedding and searching one question may take before it is grouped by words. */
+  meaningTimeLimitMs?: number;
 };
+
+/** The default time embedding and searching one question may take, together. */
+export const defaultMeaningTimeLimitMs = 2_000;
+
+class MeaningTimeLimit extends Error {
+  constructor() {
+    super("Embedding and searching the question took too long.");
+    this.name = "MeaningTimeLimit";
+  }
+}
+
+/** `work`, or a MeaningTimeLimit once `limitMs` has passed; the work itself is left to finish. */
+async function withinTime<T>(work: Promise<T>, limitMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new MeaningTimeLimit()), limitMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** A grouped question's vector and the kept questions nearest it, best first. */
 type Nearest = { vector: number[]; model: string; hits: { questionId: string; score: number }[] };
@@ -194,13 +221,15 @@ export function createQuestionService({
   transactionTimeLimitMs,
   now = () => new Date(),
   grouping: groupingSettings = grouping,
+  meaningTimeLimitMs = defaultMeaningTimeLimitMs,
 }: Dependencies): QuestionService {
   assertQuestionsClient(client, database);
   const settings = checkedGrouping(groupingSettings);
 
   /**
    * Embeds `text` and finds the kept questions nearest it, before the transaction: a vector
-   * search cannot run inside one. Null when there is no model or either step fails; the failure
+   * search cannot run inside one. Both together have meaningTimeLimitMs. Null when there is no
+   * model, the model is not the threshold's, either step fails or the time runs out; the failure
    * is logged by the error's name alone, never with the words or a vector.
    */
   async function nearest(
@@ -209,14 +238,18 @@ export function createQuestionService({
     at: Date,
   ): Promise<Nearest | null> {
     if (!embedder) return null;
-    assertGroupingModel(settings, embedder.model);
+    const deadline = Date.now() + meaningTimeLimitMs;
     try {
-      const [vector] = await embedder.embedPassages([text]);
+      assertGroupingModel(settings, embedder.model);
+      const [vector] = await withinTime(embedder.embedPassages([text]), meaningTimeLimitMs);
       if (!isVectorOf(embedder, vector)) throw new TypeError("The model made no usable vector.");
+      const left = deadline - Date.now();
+      if (left <= 0) throw new MeaningTimeLimit();
       const hits = await nearestQuestionVectors(client, database, {
         vector: vector as number[],
         model: embedder.model,
         now: at,
+        maxTimeMS: left,
       });
       return { vector: vector as number[], model: embedder.model, hits };
     } catch (error) {

@@ -185,13 +185,15 @@ describe("the transaction context", () => {
 
   it("returns a nearest search's ids and scores only, never a vector", async () => {
     let pipeline: Document[] = [];
+    let options: Document = {};
     const client = {
       db: () => ({
         collection: (name: string) => {
           expect(name).toBe("questionVectors");
           return {
-            aggregate: (stages: Document[]) => {
+            aggregate: (stages: Document[], given: Document) => {
               pipeline = stages;
+              options = given;
               return {
                 toArray: async () => [{ _id: "q1", score: 0.9, embedding: [1], text: "words" }],
               };
@@ -206,6 +208,7 @@ describe("the transaction context", () => {
       model: "m",
       now,
       limit: 500,
+      maxTimeMS: 1_500,
     });
     expect(hits).toEqual([{ questionId: "q1", score: 0.9 }]);
     const search = pipeline[0]!.$vectorSearch as Document;
@@ -214,6 +217,8 @@ describe("the transaction context", () => {
       $and: [{ embeddingModel: { $eq: "m" } }, { expiresAt: { $gt: now } }],
     });
     expect(pipeline[1]).toEqual({ $project: { _id: 1, score: { $meta: "vectorSearchScore" } } });
+    // The search has a time limit of its own, the part of the grouping's limit that is left.
+    expect(options).toEqual({ maxTimeMS: 1_500 });
   });
 
   it("lets only the content service open a content transaction", () => {

@@ -362,27 +362,30 @@ export const maxNearestQuestions = 50;
 export async function nearestQuestionVectors(
   client: MongoClient,
   database: string,
-  query: { vector: readonly number[]; model: string; now: Date; limit?: number },
+  query: { vector: readonly number[]; model: string; now: Date; limit?: number; maxTimeMS: number },
 ): Promise<{ questionId: string; score: number }[]> {
   const limit = Math.min(query.limit ?? maxNearestQuestions, maxNearestQuestions);
   const found = await client
     .db(database)
     .collection(collections.questionVectors)
-    .aggregate([
-      {
-        $vectorSearch: {
-          index: "question_vector",
-          path: "embedding",
-          queryVector: [...query.vector],
-          numCandidates: limit * 4,
-          limit,
-          filter: {
-            $and: [{ embeddingModel: { $eq: query.model } }, { expiresAt: { $gt: query.now } }],
+    .aggregate(
+      [
+        {
+          $vectorSearch: {
+            index: "question_vector",
+            path: "embedding",
+            queryVector: [...query.vector],
+            numCandidates: limit * 4,
+            limit,
+            filter: {
+              $and: [{ embeddingModel: { $eq: query.model } }, { expiresAt: { $gt: query.now } }],
+            },
           },
         },
-      },
-      { $project: { _id: 1, score: { $meta: "vectorSearchScore" } } },
-    ])
+        { $project: { _id: 1, score: { $meta: "vectorSearchScore" } } },
+      ],
+      { maxTimeMS: Math.max(1, Math.floor(query.maxTimeMS)) },
+    )
     .toArray();
   return found.map((hit) => ({ questionId: String(hit._id), score: Number(hit.score) }));
 }
