@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolve, sep } from "node:path";
 
 import { bandRules, type Bands } from "@/lib/matching/bands";
 import { guardLogicVersion, type GuardName, type Guards } from "@/lib/matching/guards";
@@ -147,9 +148,18 @@ export function highFor(outcomes: readonly MatchOutcome[], possible: number): nu
   return high ?? null;
 }
 
-/** The hash a holdout run must match: every band and guard setting, in a fixed order. */
-export function settingsHash(bands: Bands, guards: Guards, candidateLimit: number): string {
+/**
+ * The hash a holdout run must match: every band and guard setting in a fixed order, and the text
+ * of the files whose logic decides a match, so changing how a guard decides changes it too.
+ */
+export function settingsHash(
+  bands: Bands,
+  guards: Guards,
+  candidateLimit: number,
+  logic: readonly string[],
+): string {
   const settings = [
+    logic.map((text) => createHash("sha256").update(text).digest("hex")),
     guardLogicVersion,
     candidateLimit,
     bands.model,
@@ -164,7 +174,36 @@ export function settingsHash(bands: Bands, guards: Guards, candidateLimit: numbe
 }
 
 /**
- * Refuses a holdout run unless the checkout is clean and the settings hash committed at HEAD in
+ * Where a run writes its result. Only the dev set writes a report into the repository; a run on
+ * any other set, such as the holdout, must name a file outside it, so its one official result is
+ * on record and never replaces the dev report.
+ */
+export function resultPath({
+  dev,
+  requested,
+  devReport,
+  repository,
+}: {
+  dev: boolean;
+  /** EVAL_OUT, if set. */
+  requested: string | undefined;
+  devReport: string;
+  repository: string;
+}): string {
+  if (dev) return requested ? resolve(requested) : devReport;
+  if (!requested) {
+    throw new Error("A run on a set other than dev needs EVAL_OUT, a file outside the repository.");
+  }
+  const path = resolve(requested);
+  const root = resolve(repository);
+  if (path === root || path.startsWith(root + sep)) {
+    throw new Error("A run on a set other than dev must write its result outside the repository.");
+  }
+  return path;
+}
+
+/**
+ * Refuses a run on a set other than dev unless the checkout is clean and the settings hash committed at HEAD in
  * the dev report equals `hash`: the holdout measures exactly what was chosen and committed on dev.
  */
 export function assertFrozen({

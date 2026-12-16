@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import {
   matchingGates,
   matchingMetrics,
   possibleFor,
+  resultPath,
   settingsHash,
   type MatchOutcome,
 } from "./matching-rules";
@@ -38,22 +39,39 @@ vi.mock("server-only", () => ({}));
 
 const holdout = process.env.EVAL_HOLDOUT === "1";
 const setDirectory = process.env.EVAL_SET_DIR || undefined;
+// Any set but the committed dev set, with or without the holdout flag, gets the holdout's rules.
 const dev = !holdout && !setDirectory;
 const set = readEvalSet(setDirectory);
 const cacheFile =
   process.env.EVAL_EMBEDDINGS ||
   join(process.cwd(), "tests", "eval", "embeddings", `${localModel.id}.json`);
 const devReport = join(process.cwd(), "tests", "eval", "reports", "matching.json");
-const out = process.env.EVAL_OUT || (holdout ? undefined : devReport);
+const out = resultPath({
+  dev,
+  requested: process.env.EVAL_OUT || undefined,
+  devReport,
+  repository: process.cwd(),
+});
 const refresh = process.env.EVAL_REFRESH_EMBEDDINGS === "1";
-const hash = settingsHash(bands, guards, candidateLimit);
+const logicFiles = [
+  "src/lib/matching/bands.ts",
+  "src/lib/matching/guards.ts",
+  "src/lib/data/access/matching.ts",
+  "src/lib/data/access/retrieval.ts",
+];
+const hash = settingsHash(
+  bands,
+  guards,
+  candidateLimit,
+  logicFiles.map((file) => readFileSync(join(process.cwd(), file), "utf8")),
+);
 
 let store: EvalStore;
 let embedder: CachedEmbedder;
 let finishEmbedding: () => void;
 
 beforeAll(async () => {
-  if (holdout) {
+  if (!dev) {
     const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" });
     let committedReport: string | null = null;
     try {
@@ -139,6 +157,7 @@ it("matches within the gates' sight, leaks nothing, and writes the report", asyn
   );
 
   const report: Record<string, unknown> = {
+    ...(dev ? {} : { holdout: true }),
     set: set.name,
     setVersion: set.version,
     model: bands.model,
@@ -189,10 +208,8 @@ it("matches within the gates' sight, leaks nothing, and writes the report", asyn
   }
 
   finishEmbedding();
-  if (out) {
-    mkdirSync(dirname(out), { recursive: true });
-    writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
-  }
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
   console.log(JSON.stringify({ set: set.name, metrics: measured }));
   expect(metrics.audienceLeaks).toBe(0);
   expect(metrics.negationPairsAnswered).toBe(0);
