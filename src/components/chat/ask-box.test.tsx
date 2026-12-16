@@ -77,11 +77,25 @@ describe("the ask box", () => {
   });
 
   it.each([
+    [{ kind: "unavailable" }, "Asking isn&#x27;t available right now. Please try again later."],
+    [{ kind: "busy" }, "Your last question is still being answered. Please wait a moment."],
+  ])("keeps the choices after a settle that failed for a moment: %j", (settled, message) => {
+    state.result = settled;
+    const html = render({ kind: "possible", questionId: "q1", faqs: [faq("a")] });
+    expect(html).toContain(message);
+    expect(html).toContain("Yes, this answers it");
+    expect(html).toContain("No, send to HR");
+  });
+
+  it.each([
     [{ kind: "not_answered" }, "We couldn't find an answer, so your question has gone to HR."],
     [{ kind: "settled", choice: "answered" }, "Thanks, we've noted that this answered it."],
     [{ kind: "refused" }, "We couldn't record that."],
     [{ kind: "invalid", reason: "too_short" }, "Please write a few more words."],
-    [{ kind: "invalid", reason: "too_long" }, "Please keep your question under 300 characters."],
+    [
+      { kind: "invalid", reason: "too_long" },
+      "Please keep your question to 300 characters or fewer.",
+    ],
     [
       { kind: "limit", limit: 30 },
       "You've reached today's limit of 30 questions. Please try again tomorrow.",

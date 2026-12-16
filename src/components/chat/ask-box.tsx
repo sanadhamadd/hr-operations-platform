@@ -61,7 +61,7 @@ export function messageFor(result: ChatResult): string | null {
     case "invalid":
       return result.reason === "too_short"
         ? "Please write a few more words."
-        : `Please keep your question under ${questionMaxLength} characters.`;
+        : `Please keep your question to ${questionMaxLength} characters or fewer.`;
     case "limit":
       return `You've reached today's limit of ${result.limit} questions. Please try again tomorrow.`;
     case "settled":
@@ -83,9 +83,12 @@ function Choices({
   settle: ChatAction;
 }) {
   const [settled, submit, pending] = useActionState(settle, null);
-  if (settled) return <p role="status">{messageFor(settled)}</p>;
+  // A settle that failed for a moment keeps the choices, so the question can still reach HR.
+  const retry = settled?.kind === "unavailable" || settled?.kind === "busy";
+  if (settled && !retry) return <p role="status">{messageFor(settled)}</p>;
   return (
     <>
+      {retry ? <p role="status">{messageFor(settled)}</p> : null}
       <p>These might answer your question.</p>
       <ol className={styles.list}>
         {faqs.map((faq) => (
