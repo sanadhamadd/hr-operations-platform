@@ -137,6 +137,26 @@ export type ContentTx = {
   contentEvents: Pick<Handle, "insertOne">;
 };
 
+/**
+ * The question service's context. Questions and groups are writable; a question's words can only
+ * be inserted and read; open keys can be inserted, read and deleted (a resolved group's key);
+ * the daily counts can be read and updated, upserts included; audit events are append-only; the
+ * acting user's membership and person are read-only. There is no other removal, so words and
+ * askers leave only by the TTL.
+ */
+export type QuestionTx = {
+  memberships: ReadHandle;
+  people: ReadHandle;
+  questions: Handle;
+  questionTexts: AppendHandle;
+  questionGroups: Handle;
+  openKeys: Pick<Handle, "findOne" | "insertOne"> & {
+    deleteOne(filter: Filter<StoredDocument>): Promise<{ deletedCount: number }>;
+  };
+  dailyAsks: Pick<Handle, "findOne" | "updateOne">;
+  auditEvents: Pick<Handle, "insertOne">;
+};
+
 function bind(
   collection: Collection<StoredDocument>,
   session: ClientSession,
@@ -291,6 +311,43 @@ export function contentContext(
   });
 }
 
+/** The question service's context for one attempt. Exported for the shape tests only. */
+export function questionContext(
+  db: Db,
+  session: ClientSession,
+  assertOpen: () => void = () => {},
+): QuestionTx {
+  const collection = (name: string) => db.collection<StoredDocument>(name);
+  const handle = (name: string) => bind(collection(name), session, assertOpen);
+  const texts = handle(collections.questionTexts);
+  const keys = handle(collections.openKeys);
+  const daily = handle(collections.dailyAsks);
+  return Object.freeze({
+    memberships: readOnly(handle(collections.memberships)),
+    people: readOnly(handle(collections.people)),
+    questions: handle(collections.questions),
+    questionTexts: Object.freeze({
+      findOne: texts.findOne,
+      findMany: texts.findMany,
+      insertOne: texts.insertOne,
+    }),
+    questionGroups: handle(collections.questionGroups),
+    openKeys: Object.freeze({
+      findOne: keys.findOne,
+      insertOne: keys.insertOne,
+      async deleteOne(filter: Filter<StoredDocument>) {
+        assertOpen();
+        const { deletedCount } = await collection(collections.openKeys).deleteOne(filter, {
+          session,
+        });
+        return { deletedCount };
+      },
+    }),
+    dailyAsks: Object.freeze({ findOne: daily.findOne, updateOne: daily.updateOne }),
+    auditEvents: Object.freeze({ insertOne: handle(collections.auditEvents).insertOne }),
+  });
+}
+
 /** A transaction, with every retry, ran past its time limit and was abandoned. */
 export class TransactionTimeLimit extends Error {
   constructor(limitMs: number) {
@@ -382,6 +439,19 @@ export function inContentTransaction<T>(
   options: { timeLimitMs?: number } = {},
 ): Promise<T> {
   return run(client, database, contentContext, work, options);
+}
+
+/**
+ * The same transaction for the question service, over the question user's client. Nothing else
+ * may call it (scan in transaction.test.ts).
+ */
+export function inQuestionTransaction<T>(
+  client: MongoClient,
+  database: string,
+  work: (tx: QuestionTx) => Promise<T>,
+  options: { timeLimitMs?: number } = {},
+): Promise<T> {
+  return run(client, database, questionContext, work, options);
 }
 
 async function run<C, T>(

@@ -10,6 +10,7 @@ import {
   peopleAdminRole,
   provisionerRole,
   privilegesFor,
+  questionsRole,
   roleSpecs,
 } from "@/lib/data/internal/security/roles";
 import { userNames } from "@/lib/data/internal/setup";
@@ -66,6 +67,11 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("faqVersions", ["find"]),
       // Read only, through the keyword search; never written and never indexed by the app.
       on("knowledgeChunks", ["find"]),
+      // Read through the access module: an asker's own words, HR's groups. The open keys and the
+      // daily counts are not readable at all.
+      on("questions", ["find"]),
+      on("questionTexts", ["find"]),
+      on("questionGroups", ["find"]),
     ],
     hrPeopleAdmin: [
       on("auditEvents", ["insert"]),
@@ -127,6 +133,11 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("policyVersions", ["find"]),
       on("schemaMigrationLocks", ["find", "insert", "remove", "update"]),
       on("schemaMigrations", ["find", "insert"]),
+      on("questions", ["find"]),
+      on("questionTexts", ["find"]),
+      on("questionGroups", ["find"]),
+      on("openKeys", ["find"]),
+      on("dailyAsks", ["find"]),
     ],
     hrContentAdmin: [
       on("auditEvents", ["insert"]),
@@ -149,6 +160,18 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("knowledgeChunks", ["find", "insert", "remove", "update"]),
       on("policies", ["find"]),
       on("policyVersions", ["find"]),
+    ],
+    // Words are inserted and never changed; nothing is removed but a resolved group's open key,
+    // so words and askers leave only by the TTL.
+    hrQuestions: [
+      on("auditEvents", ["insert"]),
+      on("dailyAsks", ["find", "insert", "update"]),
+      on("memberships", ["find"]),
+      on("openKeys", ["find", "insert", "remove"]),
+      on("people", ["find"]),
+      on("questionGroups", ["find", "insert", "update"]),
+      on("questionTexts", ["find", "insert"]),
+      on("questions", ["find", "insert", "update"]),
     ],
   };
 }
@@ -215,6 +238,7 @@ describe("custom roles", () => {
         userNames.admin,
         userNames.contentAdmin,
         userNames.indexer,
+        userNames.questions,
       ],
     });
     const roles = Object.fromEntries(
@@ -228,6 +252,7 @@ describe("custom roles", () => {
       [userNames.admin]: [{ role: adminRole.name, db: db.name }],
       [userNames.contentAdmin]: [{ role: contentAdminRole.name, db: db.name }],
       [userNames.indexer]: [{ role: indexerRole.name, db: db.name }],
+      [userNames.questions]: [{ role: questionsRole.name, db: db.name }],
     });
   });
 
@@ -305,6 +330,70 @@ describe("the indexer user", () => {
     await expect(stream.tryNext()).rejects.toMatchObject(unauthorized);
     await stream.close();
   });
+});
+
+describe("the question user", () => {
+  let questions: Db;
+  beforeAll(async () => {
+    questions = await db.as("questions");
+  });
+
+  it.each([collections.questions, collections.questionTexts, collections.questionGroups])(
+    "cannot remove from %s",
+    async (name) => {
+      await expect(questions.collection(name).deleteOne({})).rejects.toMatchObject(unauthorized);
+    },
+  );
+
+  it("cannot change a question's words or asker", async () => {
+    await expect(
+      questions.collection(collections.questionTexts).updateOne({}, { $set: { text: "edited" } }),
+    ).rejects.toMatchObject(unauthorized);
+  });
+
+  it.each([
+    collections.faqs,
+    collections.policies,
+    collections.knowledgeChunks,
+    collections.permissions,
+  ])("cannot read %s", async (name) => {
+    await expect(questions.collection(name).findOne({})).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot write people or memberships, which it reads to check the asker", async () => {
+    for (const name of [collections.people, collections.memberships]) {
+      await expect(questions.collection(name).insertOne({})).rejects.toMatchObject(unauthorized);
+      await expect(
+        questions.collection(name).updateOne({}, { $set: { x: 1 } }),
+      ).rejects.toMatchObject(unauthorized);
+    }
+  });
+});
+
+describe("the question collections", () => {
+  it.each([
+    collections.questions,
+    collections.questionTexts,
+    collections.questionGroups,
+    collections.openKeys,
+    collections.dailyAsks,
+  ])("cannot be written by the application, the indexer or the content admin: %s", async (name) => {
+    for (const user of ["app", "indexer", "contentAdmin"] as const) {
+      const as = await db.as(user);
+      await expect(as.collection(name).insertOne({})).rejects.toMatchObject(unauthorized);
+      await expect(
+        as.collection(name).updateOne({}, { $set: { x: 1 } }, { upsert: true }),
+      ).rejects.toMatchObject(unauthorized);
+      await expect(as.collection(name).deleteOne({})).rejects.toMatchObject(unauthorized);
+    }
+  });
+
+  it.each([collections.openKeys, collections.dailyAsks])(
+    "cannot be read by the application: %s",
+    async (name) => {
+      await expect(app.collection(name).findOne({})).rejects.toMatchObject(unauthorized);
+    },
+  );
 });
 
 const readable = [

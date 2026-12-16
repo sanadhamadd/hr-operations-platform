@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // The data modules are server-only; outside Next.js the marker package would throw. vi.mock is
@@ -10,6 +12,7 @@ import * as orgModule from "@/lib/data/access/org";
 import * as peopleModule from "@/lib/data/access/people";
 import * as faqsModule from "@/lib/data/access/faqs";
 import * as policiesModule from "@/lib/data/access/policies";
+import * as questionsModule from "@/lib/data/access/questions";
 import * as matchingModule from "@/lib/data/access/matching";
 import * as retrievalModule from "@/lib/data/access/retrieval";
 import { createIndexer } from "@/lib/data/internal/indexer/indexer";
@@ -50,6 +53,7 @@ const modules: Record<string, Record<string, unknown>> = {
   faqs: faqsModule,
   retrieval: retrievalModule,
   matching: matchingModule,
+  questions: questionsModule,
 };
 
 let db: TestDatabase;
@@ -162,6 +166,33 @@ beforeAll(async () => {
     { timeout: 60_000, interval: 250 },
   );
 
+  // A question the employee asked that no FAQ answered, alone in its group. The other members ask
+  // nothing, so each must see none of it.
+  const employeeQuestionId = randomUUID();
+  const questionGroupId = randomUUID();
+  const askedOn = new Date(Date.UTC(2026, 11, 1));
+  await root.collection(collections.questions).insertOne({
+    _id: employeeQuestionId as never,
+    askedOn,
+    outcome: "not_answered",
+    groupId: questionGroupId,
+  });
+  await root.collection(collections.questionTexts).insertOne({
+    _id: employeeQuestionId as never,
+    askedBy: employee.authUserId,
+    text: "Question nobody has answered yet",
+    askedOn,
+    expiresAt: new Date(Date.now() + 86_400_000),
+  });
+  await root.collection(collections.questionGroups).insertOne({
+    _id: questionGroupId as never,
+    state: "open",
+    count: 1,
+    representativeId: employeeQuestionId,
+    createdOn: askedOn,
+    updatedOn: askedOn,
+  });
+
   world = {
     employeeId: String(employee.person._id),
     teamManagerId: String(teamManager.person._id),
@@ -174,6 +205,8 @@ beforeAll(async () => {
     faqForManagersId,
     faqForOwnDepartmentId,
     faqForOtherDepartmentId,
+    employeeQuestionId,
+    questionGroupId,
   };
   const members = { employee, colleague, teamManager, otherManager, lonelyManager, hr, peopleHr };
   for (const [kind, member] of Object.entries(members)) {

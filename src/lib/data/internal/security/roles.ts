@@ -57,6 +57,12 @@ export const appRole: RoleSpec = {
       // The searchable chunks, read only through the keyword search, which filters by audience
       // inside the search.
       collections.knowledgeChunks,
+      // Questions, their words and groups: an asker reads their own words, HR the groups, as the
+      // access module decides. The open keys and daily counts are not readable: a hash of the
+      // words is treated as the words.
+      collections.questions,
+      collections.questionTexts,
+      collections.questionGroups,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
@@ -79,6 +85,26 @@ export const contentAdminRole: RoleSpec = {
     // To check that a department audience names a department.
     { collection: collections.departments, actions: ["find"] },
     { collection: collections.contentEvents, actions: ["insert"] },
+    { collection: collections.auditEvents, actions: ["insert"] },
+    { collection: collections.memberships, actions: ["find"] },
+    { collection: collections.people, actions: ["find"] },
+  ],
+};
+
+/**
+ * The writer of questions, used only by the question service. It reads the acting user's
+ * membership and person to check them inside each transaction. A question's words are inserted
+ * and never changed; the role removes nothing but open keys, when a group is resolved, so words
+ * and askers leave only by the TTL. It appends audit events.
+ */
+export const questionsRole: RoleSpec = {
+  name: "hrQuestions",
+  grants: [
+    { collection: collections.questions, actions: ["find", "insert", "update"] },
+    { collection: collections.questionTexts, actions: ["find", "insert"] },
+    { collection: collections.questionGroups, actions: ["find", "insert", "update"] },
+    { collection: collections.openKeys, actions: ["find", "insert", "remove"] },
+    { collection: collections.dailyAsks, actions: ["find", "insert", "update"] },
     { collection: collections.auditEvents, actions: ["insert"] },
     { collection: collections.memberships, actions: ["find"] },
     { collection: collections.people, actions: ["find"] },
@@ -199,6 +225,7 @@ export const roleSpecs: readonly RoleSpec[] = [
   adminRole,
   contentAdminRole,
   indexerRole,
+  questionsRole,
 ];
 
 /** The privileges a role spec grants in `database`, in MongoDB's own format, sorted. */
