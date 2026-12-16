@@ -9,6 +9,7 @@ import {
   defaultAskLimit,
   runAsk,
   runSettle,
+  settleModelWaitMs,
   type AskDependencies,
 } from "@/lib/data/internal/ask-runner";
 import { collections } from "@/lib/data/internal/collections";
@@ -79,7 +80,12 @@ beforeAll(async () => {
   const contentAdmin = await db.as("contentAdmin");
   content = createContentService({ client: contentAdmin.client, database: db.name });
   const questionsDb = await db.as("questions");
-  questions = createQuestionService({ client: questionsDb.client, database: db.name });
+  // Grouping by meaning with the fake model: a join needs nearly the same words.
+  questions = createQuestionService({
+    client: questionsDb.client,
+    database: db.name,
+    grouping: { model: fake.model, joinThreshold: 0.9 },
+  });
   const indexerDb = await db.as("indexer");
   indexer = createIndexer({ client: indexerDb.client, database: db.name, embedder: fake });
   org = await addOrg(root);
@@ -190,7 +196,8 @@ describe("an ask", () => {
       outcome: "answered",
       faqId,
     });
-    expect(recordAsk.mock.calls[0]![2]).toEqual({ dailyLimit: 1_000 });
+    // The same model groups an unanswered question by meaning.
+    expect(recordAsk.mock.calls[0]![2]).toEqual({ dailyLimit: 1_000, embedder: fake });
   });
 
   it("offers the possible FAQs, records exactly the ids the match gave, and settles a choice", async () => {
@@ -240,6 +247,23 @@ describe("an ask", () => {
     const stored = await questionOf(result.questionId);
     expect(stored?.outcome).toBe("sent_to_hr");
     expect(stored?.groupId).toEqual(expect.any(String));
+  });
+
+  it("sends a question to HR by its words when the model does not load in time", async () => {
+    await embeddedFaq("platypus canteen opening hours");
+    const { deps } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "platypus canteen opening hours", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    const started = Date.now();
+    expect(
+      await runSettle(
+        viewers.employee,
+        { questionId: result.questionId, choice: "sent_to_hr" },
+        { questions: () => questions, embedder: () => new Promise(() => {}) },
+      ),
+    ).toEqual({ kind: "settled", choice: "sent_to_hr" });
+    expect(Date.now() - started).toBeLessThan(settleModelWaitMs + 3_000);
+    expect((await questionOf(result.questionId))?.groupId).toEqual(expect.any(String));
   });
 
   it("sends an unanswered question to HR, with no FAQ", async () => {

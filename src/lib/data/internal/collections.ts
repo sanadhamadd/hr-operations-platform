@@ -105,6 +105,12 @@ export const collections = {
    * concurrent asks write the same document and a daily limit holds. Deleted two days later.
    */
   dailyAsks: "dailyAsks",
+  /**
+   * The vector of a question grouped by meaning, keyed by the question's id, with its words'
+   * expiry and its own TTL index, so it is deleted with them. Readable by the question service
+   * only. Shard key: none.
+   */
+  questionVectors: "questionVectors",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -134,6 +140,7 @@ export const applicationCollections: readonly string[] = [
   collections.questionGroups,
   collections.openKeys,
   collections.dailyAsks,
+  collections.questionVectors,
 ];
 
 /**

@@ -19,6 +19,8 @@ import * as retrievalModule from "@/lib/data/access/retrieval";
 import { createIndexer } from "@/lib/data/internal/indexer/indexer";
 import { chunkSearchIndexName } from "@/lib/data/internal/migrations/0015-chunk-search-index";
 import { chunkVectorIndexName } from "@/lib/data/internal/migrations/0016-chunk-vector-index";
+import { questionVectorIndexName } from "@/lib/data/internal/migrations/0018-question-vectors";
+import { storedVector } from "@/lib/data/internal/privileged/question-service";
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
@@ -198,6 +200,36 @@ beforeAll(async () => {
     createdOn: askedOn,
     updatedOn: askedOn,
   });
+  // Its vector is the search's own query vector, of the search's model, so it would be the
+  // nearest of all to every search below if any of them read question vectors.
+  const queryVector = await matrixEmbedder.embedQuery("Question");
+  await root.collection(collections.questionVectors).insertOne({
+    _id: employeeQuestionId as never,
+    embedding: storedVector(queryVector),
+    embeddingModel: matrixEmbedder.model,
+    expiresAt: new Date(Date.now() + 86_400_000),
+  });
+  await vi.waitFor(
+    async () => {
+      const near = await root
+        .collection(collections.questionVectors)
+        .aggregate([
+          {
+            $vectorSearch: {
+              index: questionVectorIndexName,
+              path: "embedding",
+              queryVector,
+              numCandidates: 10,
+              limit: 10,
+              filter: { embeddingModel: { $eq: matrixEmbedder.model } },
+            },
+          },
+        ])
+        .toArray();
+      expect(near.map((hit) => String(hit._id))).toContain(employeeQuestionId);
+    },
+    { timeout: 60_000, interval: 250 },
+  );
 
   world = {
     employeeId: String(employee.person._id),

@@ -5,13 +5,16 @@ import type { Document } from "mongodb";
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
+import { smallCellMinimum } from "../internal/privileged/question-service";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
 
 /*
  * Questions people asked. An asker reads their own questions while the words are kept; HR reads
- * the groups of unanswered questions, each with a count and one member's words. Nothing here names
- * who asked a question in a group, and nothing carries an FAQ, its status or a search result.
+ * the groups of unanswered questions, each with a count and one member's words. A count under five
+ * is never shown, only that it is under five, so a small group cannot point at one person. Nothing
+ * here names who asked a question in a group, and nothing carries an FAQ, its status, a search
+ * result, a score or a vector.
  */
 
 export type MyQuestion = {
@@ -25,7 +28,10 @@ export type MyQuestion = {
 export type QuestionGroupListing = {
   id: string;
   state: "open" | "resolved";
-  count: number;
+  /** How many asked it, when five or more; null below that. */
+  count: number | null;
+  /** "5_or_more" with a count, "under_5" without one. */
+  countBand: "under_5" | "5_or_more";
   createdOn: Date;
   updatedOn: Date;
   /** The representative's words, another member's once those expire, or null when none are kept. */
@@ -108,7 +114,9 @@ export async function questionGroups(
     return groups.map((group) => ({
       id: String(group._id),
       state: group.state,
-      count: Number(group.count),
+      ...(Number(group.count) >= smallCellMinimum
+        ? { count: Number(group.count), countBand: "5_or_more" as const }
+        : { count: null, countBand: "under_5" as const }),
       createdOn: group.createdOn as Date,
       updatedOn: group.updatedOn as Date,
       representative: words.get(String(group._id)) ?? null,
