@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { keywordSearch, vectorSearch, type SearchResult } from "@/lib/data/access/retrieval";
+import {
+  hybridSearch,
+  keywordSearch,
+  vectorSearch,
+  type SearchResult,
+} from "@/lib/data/access/retrieval";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db } from "@/lib/data/internal/connection";
 import { createFakeEmbedder, vectorFilter } from "@/lib/data/internal/embeddings";
@@ -523,6 +528,80 @@ describe("vector search", () => {
   it("refuses a question vector of the wrong shape", async () => {
     const wrong = { ...fake, embedQuery: async () => [1, 0] };
     await expect(vectorSearch(viewers.hr, "zeppelin hangar", wrong)).rejects.toThrow(/wrong shape/);
+  });
+
+  describe("fused with keyword search", () => {
+    beforeAll(async () => {
+      await searchable("zeppelin hangar", Object.values(scoped));
+    });
+
+    it.each([
+      ["employee", ["all", "own"]],
+      ["manager", ["all", "own", "managers"]],
+      ["otherDepartment", ["all", "other"]],
+      ["hr", ["all", "own", "managers", "hr", "other"]],
+    ] as const)("by %s finds exactly the FAQs for its audiences", async (viewer, readable) => {
+      // Other tests' FAQs may match its common words too; of the scoped ones, exactly these.
+      const found = ids(
+        await hybridSearch(viewers[viewer], "Where is the hr zeppelin hangar?", fake),
+      ).filter((id) => Object.values(scoped).includes(id));
+      const expected = readable.map((name) => scoped[name]!);
+      expect([...found].sort()).toEqual([...expected].sort());
+    });
+
+    it("ranks a source both lists find above one only keyword search finds", async () => {
+      // Keyword search ranks the unembedded FAQ first; vector search cannot see it at all.
+      const both = await embeddedFaq({
+        question: "Where is the gondola for the cable car?",
+        answer: "Gondola station.",
+      });
+      const keywordOnly = await indexedFaq({
+        question: "Gondola gondola cable car gondola?",
+        answer: "Gondola cable car gondola.",
+      });
+      await searchable("gondola cable car", [both.faqId, keywordOnly.faqId]);
+      await vectorSearchable([both.faqId]);
+      const keyword = ids(await keywordSearch(viewers.hr, "gondola cable car"));
+      expect(keyword.indexOf(keywordOnly.faqId)).toBeLessThan(keyword.indexOf(both.faqId));
+
+      const found = await hybridSearch(viewers.hr, "gondola cable car", fake);
+      expect(ids(found).slice(0, 2)).toEqual([both.faqId, keywordOnly.faqId]);
+      const scores = found.map((result) => result.score);
+      expect(scores).toEqual([...scores].sort((a, b) => b - a));
+      expect(scores.every((score) => score > 0 && score <= 1)).toBe(true);
+    });
+
+    it("answers a phrasing match once, with the FAQ's own question and answer", async () => {
+      const { faqId } = await embeddedFaq({
+        question: "Where is the funicular railway?",
+        answer: "Funicular station.",
+        phrasings: ["funicular railway location", "funicular railway address"],
+      });
+      await searchable("funicular railway", [faqId]);
+      await vectorSearchable([faqId]);
+      const results = await hybridSearch(viewers.employee, "funicular railway location", fake);
+      expect(results.filter((result) => result.id === faqId)).toEqual([
+        {
+          kind: "faq",
+          id: faqId,
+          question: "Where is the funicular railway?",
+          answer: "Funicular station.",
+          score: expect.any(Number),
+        },
+      ]);
+    });
+
+    it("searches nothing for a question too short or too long, and refuses a bad vector", async () => {
+      const embedQuery = vi.fn(fake.embedQuery);
+      const counted = { ...fake, embedQuery };
+      expect(await hybridSearch(viewers.hr, "ab", counted)).toEqual([]);
+      expect(await hybridSearch(viewers.hr, "x".repeat(301), counted)).toEqual([]);
+      expect(embedQuery).not.toHaveBeenCalled();
+      const wrong = { ...fake, embedQuery: async () => [1, 0] };
+      await expect(hybridSearch(viewers.hr, "zeppelin hangar", wrong)).rejects.toThrow(
+        /wrong shape/,
+      );
+    });
   });
 });
 

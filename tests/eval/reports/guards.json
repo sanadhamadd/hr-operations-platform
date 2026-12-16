@@ -1,0 +1,34 @@
+{
+  "set": "dev",
+  "setVersion": "34576243f8d0",
+  "retriever": "vector",
+  "threshold": 0.8993,
+  "commit": "c84a3a3560",
+  "rows": [
+    {
+      "guard": "none",
+      "answered": 0.2654,
+      "precision": 0.9024
+    },
+    {
+      "guard": "leads the second by 0.02",
+      "answered": 0.2427,
+      "precision": 0.9467
+    },
+    {
+      "guard": "leads the second by 0.04",
+      "answered": 0.2039,
+      "precision": 0.9683
+    },
+    {
+      "guard": "leads the second by 0.06",
+      "answered": 0.1294,
+      "precision": 0.95
+    },
+    {
+      "guard": "keyword search agrees",
+      "answered": 0.1974,
+      "precision": 0.918
+    }
+  ]
+}

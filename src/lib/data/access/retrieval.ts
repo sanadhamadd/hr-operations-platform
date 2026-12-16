@@ -22,6 +22,10 @@ import { readTimeLimitMs } from "./read-limits";
  * Vector search finds chunks by meaning: the question is embedded by the same model as the stored
  * vectors, and the search's own filter keeps to searchable kinds, that model's vectors and the
  * viewer's audiences, so nothing else is ever scored. Its score is the cosine similarity, 0 to 1.
+ *
+ * Hybrid search runs both, each with its own filters, and fuses their rankings by reciprocal rank:
+ * a source scores 1 / (60 + rank) in each list that holds it. The fused best are then answered from
+ * their sources exactly as the other two answer theirs, so fusion adds no way to read anything.
  */
 
 export type FaqResult = {
@@ -55,6 +59,10 @@ const candidateLimit = 20;
 const vectorCandidates = 150;
 /** Nearest chunks kept by a vector search before they are grouped by source. */
 const vectorLimit = 25;
+/** Sources taken from each list into the fusion: more than are kept, so it sees past rank 5. */
+const fusionDepth = 20;
+/** The usual reciprocal rank constant, fixed rather than tuned. */
+const fusionK = 60;
 
 const readable = { status: { $in: ["active", "needs_review"] } };
 
@@ -74,14 +82,18 @@ function searchableQuestion(question: unknown): string | null {
 function bestPerSource(hits: readonly Hit[], limit: number = searchResultLimit): Hit[] {
   const best = new Map<string, Hit>();
   for (const hit of hits) {
-    const key =
-      hit.kind === "policy_section"
-        ? `policy:${String(hit.sourceId)}:${hit.key}`
-        : `faq:${String(hit.sourceId)}`;
+    const key = sourceOf(hit);
     const kept = best.get(key);
     if (!kept || hit.score > kept.score) best.set(key, hit);
   }
   return [...best.values()].sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+/** The source a hit points at: an FAQ, whichever of its chunks matched, or one policy section. */
+function sourceOf(hit: Hit): string {
+  return hit.kind === "policy_section"
+    ? `policy:${String(hit.sourceId)}:${hit.key}`
+    : `faq:${String(hit.sourceId)}`;
 }
 
 /** The FAQs and policy sections that best match `question` among those the viewer may read. */
@@ -94,34 +106,36 @@ export async function keywordSearch(
   const words = searchableQuestion(question);
   if (words === null) return [];
 
-  return readAccessData(async () => {
-    const db = getDatabase();
-    const filter: Document[] = [
-      { in: { path: "kind", value: ["policy_section", "faq_answer", "faq_phrasing"] } },
-    ];
-    if (audiences) filter.push({ in: { path: "audiences", value: audiences } });
-    const hits = (await db
-      .collection(collections.knowledgeChunks)
-      .aggregate(
-        [
-          {
-            $search: {
-              index: chunkSearchIndexName,
-              compound: { must: [{ text: { query: words, path: "text" } }], filter },
-            },
-          },
-          { $limit: candidateLimit },
-          // Only what points at the source leaves the database: never a chunk's text.
-          {
-            $project: { _id: 0, kind: 1, sourceId: 1, key: 1, score: { $meta: "searchScore" } },
-          },
-        ],
-        { maxTimeMS: readTimeLimitMs },
-      )
-      .toArray()) as Hit[];
+  return readAccessData(async () =>
+    resultsFor(bestPerSource(await keywordHits(words, audiences)), audiences),
+  );
+}
 
-    return resultsFor(bestPerSource(hits), audiences);
-  });
+/** The chunks the keyword index scores for `words`, within the audiences when any are given. */
+async function keywordHits(words: string, audiences: string[] | null): Promise<Hit[]> {
+  const filter: Document[] = [
+    { in: { path: "kind", value: ["policy_section", "faq_answer", "faq_phrasing"] } },
+  ];
+  if (audiences) filter.push({ in: { path: "audiences", value: audiences } });
+  return (await getDatabase()
+    .collection(collections.knowledgeChunks)
+    .aggregate(
+      [
+        {
+          $search: {
+            index: chunkSearchIndexName,
+            compound: { must: [{ text: { query: words, path: "text" } }], filter },
+          },
+        },
+        { $limit: candidateLimit },
+        // Only what points at the source leaves the database: never a chunk's text.
+        {
+          $project: { _id: 0, kind: 1, sourceId: 1, key: 1, score: { $meta: "searchScore" } },
+        },
+      ],
+      { maxTimeMS: readTimeLimitMs },
+    )
+    .toArray()) as Hit[];
 }
 
 /**
@@ -137,42 +151,110 @@ export async function vectorSearch(
   const audiences = readerAudiences(caps);
   const words = searchableQuestion(question);
   if (words === null) return [];
+  const queryVector = await questionVector(words, embedder);
+
+  return readAccessData(async () =>
+    resultsFor(bestPerSource(await vectorHits(queryVector, embedder, audiences)), audiences),
+  );
+}
+
+/**
+ * The sources both searches find best, ranked by reciprocal rank fusion of the keyword and vector
+ * rankings; each list keeps its own filters, so neither scores what the viewer may not read.
+ */
+export async function hybridSearch(
+  caps: Capabilities,
+  question: unknown,
+  embedder: Embedder,
+): Promise<SearchResult[]> {
+  // First, so an object that was not resolved is refused whatever the question.
+  const audiences = readerAudiences(caps);
+  const words = searchableQuestion(question);
+  if (words === null) return [];
+  const queryVector = await questionVector(words, embedder);
+
+  return readAccessData(async () => {
+    const [keyword, vector] = await Promise.all([
+      keywordHits(words, audiences),
+      vectorHits(queryVector, embedder, audiences),
+    ]);
+    return resultsFor(
+      fused(bestPerSource(keyword, fusionDepth), bestPerSource(vector, fusionDepth)),
+      audiences,
+    );
+  });
+}
+
+/**
+ * The best sources of the two rankings by reciprocal rank fusion, at most five. Ties go to the
+ * nearer vector, then to the source's key, so the order never depends on timing. The score is the
+ * fused score over its highest possible, 0 to 1: 1 is first in both lists.
+ */
+function fused(keyword: readonly Hit[], vector: readonly Hit[]): Hit[] {
+  const sources = new Map<string, { hit: Hit; score: number; similarity: number }>();
+  const add = (ranking: readonly Hit[], isVector: boolean) =>
+    ranking.forEach((hit, index) => {
+      const key = sourceOf(hit);
+      const entry = sources.get(key) ?? { hit, score: 0, similarity: -1 };
+      entry.score += 1 / (fusionK + index + 1);
+      if (isVector) entry.similarity = hit.score;
+      sources.set(key, entry);
+    });
+  add(keyword, false);
+  add(vector, true);
+  const best = 2 / (fusionK + 1);
+  return [...sources.entries()]
+    .sort(
+      ([keyA, a], [keyB, b]) =>
+        b.score - a.score || b.similarity - a.similarity || (keyA < keyB ? -1 : 1),
+    )
+    .slice(0, searchResultLimit)
+    .map(([, entry]) => ({ ...entry.hit, score: Math.min(1, entry.score / best) }));
+}
+
+/** The question's vector from `embedder`, refused unless it has the model's shape. */
+async function questionVector(words: string, embedder: Embedder): Promise<number[]> {
   const queryVector = await embedder.embedQuery(words);
   if (!isVectorOf(embedder, queryVector)) {
     throw new Error(`The ${embedder.model} embedder returned a vector of the wrong shape.`);
   }
+  return queryVector;
+}
 
-  return readAccessData(async () => {
-    const hits = (await getDatabase()
-      .collection(collections.knowledgeChunks)
-      .aggregate(
-        [
-          {
-            $vectorSearch: {
-              index: chunkVectorIndexName,
-              path: "embedding",
-              queryVector,
-              numCandidates: vectorCandidates,
-              limit: vectorLimit,
-              filter: vectorFilter(embedder.model, audiences),
-            },
+/** The chunks nearest `queryVector` among `embedder`'s vectors, within the audiences when given. */
+async function vectorHits(
+  queryVector: number[],
+  embedder: Embedder,
+  audiences: string[] | null,
+): Promise<Hit[]> {
+  return (await getDatabase()
+    .collection(collections.knowledgeChunks)
+    .aggregate(
+      [
+        {
+          $vectorSearch: {
+            index: chunkVectorIndexName,
+            path: "embedding",
+            queryVector,
+            numCandidates: vectorCandidates,
+            limit: vectorLimit,
+            filter: vectorFilter(embedder.model, audiences),
           },
-          // Only what points at the source leaves the database: never a chunk's text or vector.
-          {
-            $project: {
-              _id: 0,
-              kind: 1,
-              sourceId: 1,
-              key: 1,
-              score: { $meta: "vectorSearchScore" },
-            },
+        },
+        // Only what points at the source leaves the database: never a chunk's text or vector.
+        {
+          $project: {
+            _id: 0,
+            kind: 1,
+            sourceId: 1,
+            key: 1,
+            score: { $meta: "vectorSearchScore" },
           },
-        ],
-        { maxTimeMS: readTimeLimitMs },
-      )
-      .toArray()) as Hit[];
-    return resultsFor(bestPerSource(hits), audiences);
-  });
+        },
+      ],
+      { maxTimeMS: readTimeLimitMs },
+    )
+    .toArray()) as Hit[];
 }
 
 /** Each hit answered from its source as members may read it now; a hit with none is dropped. */
