@@ -1,0 +1,106 @@
+import "server-only";
+
+import { bands } from "@/lib/matching/bands";
+import { guards } from "@/lib/matching/guards";
+
+import { loadLocalEmbedder, type Embedder } from "../internal/embeddings";
+import { askLimitFrom, runAsk, runSettle } from "../internal/ask-runner";
+import { assertCapabilities, type Capabilities } from "../internal/policy";
+import { questionService } from "../internal/privileged/question-service";
+
+/*
+ * A member's question to HR's FAQs, for the ask box. It always matches with the frozen bands and
+ * guards and the local model: no caller can pass its own, and nothing here falls back to another
+ * embedder or to keyword search, since the bands were chosen for this model alone. Every ask that
+ * reaches the matcher is recorded once through the question service, with only the FAQ ids the
+ * matcher gave this asker in this request. Without the model, or with the limit set wrongly, asking
+ * is unavailable and nothing is recorded.
+ *
+ * A result carries an FAQ's id, question, answer and linked sections, read again through faqs.ts
+ * for this asker; never its status, a score, a band, a guard or a group.
+ */
+
+export type AskFaq = {
+  id: string;
+  question: string;
+  answer: string;
+  linkedSections: { policyId: string; sectionId: string }[];
+};
+
+export type AskResult =
+  | { kind: "answered"; faq: AskFaq }
+  | { kind: "possible"; questionId: string; faqs: AskFaq[] }
+  | { kind: "not_answered" }
+  | { kind: "invalid"; reason: "too_short" | "too_long" }
+  | { kind: "limit"; limit: number }
+  | { kind: "busy" }
+  | { kind: "unavailable" };
+
+export type SettleResult =
+  | { kind: "settled"; choice: "answered" | "sent_to_hr" }
+  | { kind: "refused" }
+  | { kind: "unavailable" };
+
+let embedder: Promise<Embedder | null> | undefined;
+
+/**
+ * The local model, loaded once per process from EMBEDDING_MODEL_DIR. A failed load is kept as
+ * "no model" until the server restarts, so a broken install is not retried on every ask.
+ */
+function askEmbedder(): Promise<Embedder | null> {
+  if (!embedder) {
+    const directory = process.env.EMBEDDING_MODEL_DIR;
+    embedder = directory
+      ? loadLocalEmbedder(directory).catch((error: unknown) => {
+          // The cause names a file or the runtime, never a question or a credential.
+          const cause = error instanceof Error ? `${error.name}: ${error.message}` : "unknown";
+          console.error(
+            `The ask box could not load the local model (${cause}); asking is unavailable.`,
+          );
+          return null;
+        })
+      : Promise.resolve(null);
+  }
+  return embedder;
+}
+
+let limitWarned = false;
+
+/** ASK_LIMIT_PER_DAY, or null when it is set to anything but a whole number from 1 to 1,000. */
+function dailyLimit(): number | null {
+  const limit = askLimitFrom(process.env.ASK_LIMIT_PER_DAY);
+  if (limit === null && !limitWarned) {
+    limitWarned = true;
+    console.error(
+      "ASK_LIMIT_PER_DAY is not a whole number from 1 to 1,000; asking is unavailable.",
+    );
+  }
+  return limit;
+}
+
+/** Matches the viewer's question, records it, and returns what the asker may see. */
+export async function askQuestion(caps: Capabilities, text: unknown): Promise<AskResult> {
+  assertCapabilities(caps);
+  return runAsk(caps, text, {
+    embedder: askEmbedder,
+    settings: { bands, guards },
+    questions: questionService,
+    dailyLimit: dailyLimit(),
+  });
+}
+
+/**
+ * The asker's answer to a possible match: one of the FAQs offered answered it, or it goes to HR.
+ * `faqId` is only the asker's choice; the question service accepts it only if it was offered.
+ */
+export async function settleQuestion(
+  caps: Capabilities,
+  questionId: unknown,
+  choice: unknown,
+  faqId?: unknown,
+): Promise<SettleResult> {
+  assertCapabilities(caps);
+  return runSettle(caps, { questionId, choice, faqId }, { questions: questionService });
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

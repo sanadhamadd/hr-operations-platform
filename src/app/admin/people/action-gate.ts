@@ -4,7 +4,6 @@ import { headers } from "next/headers";
 import type { NextResponse } from "next/server";
 
 import { requestPathHeader, safeReturnTo } from "@/lib/auth/redirect";
-import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { freshChallengePath } from "@/lib/auth/two-factor";
 
 import type { ActionResult } from "./action-results";
@@ -14,20 +13,8 @@ import type { ActionResult } from "./action-results";
  * application, and what to tell the form when the session refuses it.
  */
 
-/**
- * Whether the request posting the action came from this application's own pages, by the same
- * rule as the form routes (isSameOriginRequest): an Origin whose host is this host, and no
- * cross-site Sec-Fetch-Site. A post without an Origin is refused.
- */
-export async function sameOriginAction(): Promise<boolean> {
-  const sent = await headers();
-  const forwarded = new Headers();
-  for (const name of ["origin", "host", "sec-fetch-site"]) {
-    const value = sent.get(name);
-    if (value !== null) forwarded.set(name, value);
-  }
-  return isSameOriginRequest(new Request("http://action.invalid/", { headers: forwarded }));
-}
+// The origin check every action makes first, shared with the employee portal's actions.
+export { sameOriginAction } from "@/lib/auth/request-origin";
 
 const objectIdPattern = /^[0-9a-f]{24}$/;
 

@@ -79,7 +79,8 @@ export type Entry = {
     | "faqs"
     | "retrieval"
     | "matching"
-    | "questions";
+    | "questions"
+    | "ask";
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -531,6 +532,22 @@ export const matrix: Entry[] = [
         } as never,
       ),
     expect: matchExpectations,
+  },
+  {
+    module: "ask",
+    fn: "askQuestion",
+    case: "a question with no model installed: refused unresolved, unavailable to every member",
+    call: (fn, caps) => fn(caps as never, "How much annual leave do I get?" as never),
+    expect: everyone(
+      allow(["kind"], (result) => (result as { kind: string }).kind === "unavailable"),
+    ),
+  },
+  {
+    module: "ask",
+    fn: "settleQuestion",
+    case: "a settle with no valid choice: refused unresolved, refused to every member",
+    call: (fn, caps) => fn(caps as never, "a-question" as never, "maybe" as never),
+    expect: everyone(allow(["kind"], (result) => (result as { kind: string }).kind === "refused")),
   },
   {
     module: "retrieval",

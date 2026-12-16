@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   requireHrAccess: vi.fn(),
 }));
 
+// The chat page passes its actions, which reach the data layer, to the ask box.
+vi.mock("server-only", () => ({}));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect, usePathname: () => "/" }));
 vi.mock("@/lib/auth/session", () => ({
   requireEmployeeAccess: mocks.requireEmployeeAccess,
@@ -46,6 +48,8 @@ const pagesByHref = { ...employeePages, ...adminPages };
 const coveredElsewhere = ["/admin/people", "/admin/policies", "/admin/faq", "/policies", "/faq"];
 const allNavItems = [...employeePortal.navigation, ...adminPortal.navigation];
 const navItems = allNavItems.filter((item) => !coveredElsewhere.includes(item.href));
+// Pages that only announce what is planned; Chat has its ask box.
+const placeholders = navItems.filter((item) => item.href !== "/chat");
 const viewer = {
   userId: "00000000-0000-4000-8000-000000000001",
   email: "jordan.lee@example.com",
@@ -122,7 +126,14 @@ describe("portal pages", () => {
     },
   );
 
-  it.each(navItems)("$label is clearly marked as not yet available", async ({ href }) => {
+  it("shows the ask box on Chat, which is built", async () => {
+    const html = renderToStaticMarkup(await ChatPage());
+
+    expect(html).toMatch(/<textarea[^>]*name="question"/);
+    expect(html).not.toContain("Not available yet");
+  });
+
+  it.each(placeholders)("$label is clearly marked as not yet available", async ({ href }) => {
     const html = renderToStaticMarkup(await pagesByHref[href]());
 
     expect(html).toContain("Not available yet");

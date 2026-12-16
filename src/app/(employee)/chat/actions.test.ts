@@ -1,0 +1,167 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+// The request's headers, as the browser sent them; only origin, host and sec-fetch-site are read.
+let requestHeaders = new Headers();
+vi.mock("next/headers", () => ({ headers: async () => requestHeaders }));
+
+const calls: string[] = [];
+const capabilities = { authUserId: "member" };
+vi.mock("@/lib/auth/session", () => ({
+  requireEmployeeAccess: async () => {
+    calls.push("session");
+    return { capabilities };
+  },
+}));
+
+const askQuestion = vi.fn();
+const settleQuestion = vi.fn();
+vi.mock("@/lib/data/access/ask", () => ({
+  askQuestion: (...args: unknown[]) => askQuestion(...args),
+  settleQuestion: (...args: unknown[]) => settleQuestion(...args),
+}));
+
+const policyId = "64b7f0c2a1b2c3d4e5f60720";
+vi.mock("@/lib/data/access/policies", () => ({
+  listPublishedPolicies: async () => [{ id: policyId, slug: "leave" }],
+  getPublishedPolicy: async () => ({
+    id: policyId,
+    slug: "leave",
+    title: "Leave",
+    sections: [{ sectionId: "0123456789abcdef", heading: "Carry-over" }],
+  }),
+}));
+
+const { askAction, settleAction } = await import("./actions");
+
+/*
+ * The ask box's actions with the ask itself stubbed at the data layer's edge: the origin check
+ * comes first, then the session, then the form, and the browser gets exactly the keys of each
+ * result, whatever else the data layer returns.
+ */
+
+const sameSite = () =>
+  new Headers({
+    origin: "http://127.0.0.1:3000",
+    host: "127.0.0.1:3000",
+    "sec-fetch-site": "same-origin",
+  });
+
+/** A form whose reads are logged, so a test can see they come after the session check. */
+function form(fields: Record<string, string>): FormData {
+  const data = new FormData();
+  for (const [name, value] of Object.entries(fields)) data.set(name, value);
+  const get = data.get.bind(data);
+  data.get = (name: string) => {
+    calls.push(`form:${name}`);
+    return get(name);
+  };
+  return data;
+}
+
+// Each FAQ arrives with fields the browser must never see.
+const faq = (id: string) => ({
+  id,
+  question: `Question ${id}?`,
+  answer: "<b>Twenty-five</b> days.",
+  linkedSections: [{ policyId, sectionId: "0123456789abcdef" }],
+  status: "needs_review",
+  score: 0.91,
+});
+const shown = (id: string) => ({
+  id,
+  question: `Question ${id}?`,
+  answer: "<b>Twenty-five</b> days.",
+  links: [{ href: "/policies/leave#s-0123456789abcdef", label: "Leave: Carry-over" }],
+});
+
+beforeEach(() => {
+  calls.length = 0;
+  requestHeaders = sameSite();
+  askQuestion.mockReset();
+  settleQuestion.mockReset();
+});
+
+describe("asking", () => {
+  it("refuses a post from another site before the session or the form", async () => {
+    requestHeaders = new Headers({ origin: "https://evil.example", host: "127.0.0.1:3000" });
+    expect(await askAction(null, form({ question: "How much leave?" }))).toEqual({
+      kind: "forbidden",
+    });
+    expect(calls).toEqual([]);
+    expect(askQuestion).not.toHaveBeenCalled();
+  });
+
+  it("checks the session before it reads the question", async () => {
+    askQuestion.mockResolvedValue({ kind: "not_answered" });
+    await askAction(null, form({ question: "How much leave?" }));
+    expect(calls).toEqual(["session", "form:question"]);
+    expect(askQuestion).toHaveBeenCalledWith(capabilities, "How much leave?");
+  });
+
+  it.each([
+    [
+      "answered",
+      { kind: "answered", faq: faq("a"), band: "high" },
+      { kind: "answered", faq: shown("a") },
+    ],
+    [
+      "possible",
+      { kind: "possible", questionId: "q1", faqs: [faq("a"), faq("b")], loweredBy: ["margin"] },
+      { kind: "possible", questionId: "q1", faqs: [shown("a"), shown("b")] },
+    ],
+    ["not_answered", { kind: "not_answered", groupId: "g1" }, { kind: "not_answered" }],
+    ["invalid", { kind: "invalid", reason: "too_long" }, { kind: "invalid", reason: "too_long" }],
+    ["limit", { kind: "limit", limit: 30, count: 30 }, { kind: "limit", limit: 30 }],
+    ["busy", { kind: "busy" }, { kind: "busy" }],
+    ["unavailable", { kind: "unavailable" }, { kind: "unavailable" }],
+  ])("returns %s with exactly its own keys", async (_kind, from, expected) => {
+    askQuestion.mockResolvedValue(from);
+    const result = await askAction(null, form({ question: "How much leave?" }));
+    expect(result).toEqual(expected);
+    expect(JSON.stringify(result)).not.toMatch(/needs_review|score|band|loweredBy|group|count/);
+  });
+
+  it("shows an ask that failed as unavailable, logging no words of it", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    askQuestion.mockRejectedValue(new Error("Failed on 'secret words'"));
+    expect(await askAction(null, form({ question: "secret words" }))).toEqual({
+      kind: "unavailable",
+    });
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("secret");
+    logged.mockRestore();
+  });
+});
+
+describe("settling a possible match", () => {
+  it("passes the chosen FAQ only as the asker's choice, and only for a yes", async () => {
+    settleQuestion.mockResolvedValue({ kind: "settled", choice: "answered" });
+    expect(
+      await settleAction(null, form({ questionId: "q1", choice: "answered", faqId: "b" })),
+    ).toEqual({ kind: "settled", choice: "answered" });
+    expect(settleQuestion).toHaveBeenLastCalledWith(capabilities, "q1", "answered", "b");
+    expect(calls[0]).toBe("session");
+
+    settleQuestion.mockResolvedValue({ kind: "settled", choice: "sent_to_hr" });
+    await settleAction(null, form({ questionId: "q1", choice: "sent_to_hr", faqId: "b" }));
+    expect(settleQuestion).toHaveBeenLastCalledWith(capabilities, "q1", "sent_to_hr", undefined);
+  });
+
+  it("shows a refused settle plainly, without the reason", async () => {
+    settleQuestion.mockResolvedValue({ kind: "refused", why: "not offered" });
+    expect(
+      await settleAction(null, form({ questionId: "q1", choice: "answered", faqId: "zzz" })),
+    ).toEqual({ kind: "refused" });
+  });
+
+  it("refuses a post from another site", async () => {
+    requestHeaders = new Headers({ origin: "https://evil.example", host: "127.0.0.1:3000" });
+    expect(await settleAction(null, form({ questionId: "q1", choice: "sent_to_hr" }))).toEqual({
+      kind: "forbidden",
+    });
+    expect(settleQuestion).not.toHaveBeenCalled();
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

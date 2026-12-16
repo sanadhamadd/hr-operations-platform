@@ -21,7 +21,8 @@ import { describe, expect, it } from "vitest";
  * - an action that calls a sensitive change (people-changes.ts's freshChanges) must ask for a code
  *   no older than that change allows, whatever its name: the change checks it again at run time;
  * - an action under src/app checks the post's origin in its first statement and awaits
- *   requireHrAction in its second, before it reads anything else.
+ *   requireHrAction in its second, before it reads anything else; an action of the employee portal
+ *   (src/app/(employee)) awaits requireEmployeeAccess there instead.
  * The import boundary (src/lib/data/import-boundary.test.ts) still decides which data modules a
  * file may import at all.
  */
@@ -85,6 +86,9 @@ export const plainActionNames: readonly string[] = [
   "createPolicyAction",
   "savePolicyDraftAction",
   "discardPolicyDraftAction",
+  // A member's question and their answer to a possible match: their own words, nobody else's.
+  "askAction",
+  "settleAction",
 ];
 
 const dataAccess = /^(?:@\/lib\/data\/access|(?:\.\.\/)+(?:lib\/)?data\/access)(?:\/|$)/;
@@ -303,6 +307,10 @@ function askedWindow(node: ts.Node, windows: Map<string, number>): number | null
   return null;
 }
 
+/** The session check an action under src/app must await second: the employee portal's, or HR's. */
+const sessionGateFor = (file: string) =>
+  file.startsWith("src/app/(employee)/") ? "requireEmployeeAccess" : "requireHrAction";
+
 /** The statements of a function's body, when `node` is a function with a block body. */
 function bodyStatements(node: ts.Node | undefined): readonly ts.Statement[] | null {
   if (!node) return null;
@@ -400,7 +408,7 @@ export function actionViolations(
           !awaitsCall(first, "sameOriginAction") ||
           !second ||
           !ts.isVariableStatement(second) ||
-          !awaitsCall(second, "requireHrAction")
+          !awaitsCall(second, sessionGateFor(file))
         ) {
           found.push(`${file}: ${name} does not check the origin, then the session, first`);
         }
@@ -626,6 +634,27 @@ describe("the action scan (fixtures)", () => {
     expect(actionViolations(appFile, source, ["setLeaveAction"], windows)).toEqual([
       `${appFile}: setLeaveAction does not check the origin, then the session, first`,
     ]);
+  });
+
+  it("asks an employee-portal action for the member's session, and an HR action for HR's", () => {
+    const employeeFile = "src/app/(employee)/chat/actions.ts";
+    const gated = (gate: string) =>
+      actions(
+        "export async function askAction() {\n" +
+          "  if (!(await sameOriginAction())) return refused;\n" +
+          `  const viewer = await ${gate}();\n}\n`,
+      );
+    expect(actionViolations(employeeFile, gated("requireEmployeeAccess"), ["askAction"])).toEqual(
+      [],
+    );
+    for (const [file, gate] of [
+      [employeeFile, "requireHrAction"],
+      [appFile, "requireEmployeeAccess"],
+    ]) {
+      expect(actionViolations(file!, gated(gate!), ["askAction"])).toEqual([
+        `${file}: askAction does not check the origin, then the session, first`,
+      ]);
+    }
   });
 
   it.each([

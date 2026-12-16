@@ -13,6 +13,7 @@ import * as peopleModule from "@/lib/data/access/people";
 import * as faqsModule from "@/lib/data/access/faqs";
 import * as policiesModule from "@/lib/data/access/policies";
 import * as questionsModule from "@/lib/data/access/questions";
+import * as askModule from "@/lib/data/access/ask";
 import * as matchingModule from "@/lib/data/access/matching";
 import * as retrievalModule from "@/lib/data/access/retrieval";
 import { createIndexer } from "@/lib/data/internal/indexer/indexer";
@@ -54,6 +55,7 @@ const modules: Record<string, Record<string, unknown>> = {
   retrieval: retrievalModule,
   matching: matchingModule,
   questions: questionsModule,
+  ask: askModule,
 };
 
 let db: TestDatabase;
@@ -63,6 +65,10 @@ let world: World;
 const viewers = {} as Record<ViewerKind, unknown>;
 
 beforeAll(async () => {
+  // The ask box's model and limit come from the server's environment; the matrix runs without
+  // the model, so every member's ask is unavailable and nothing is matched or recorded.
+  vi.stubEnv("EMBEDDING_MODEL_DIR", "");
+  vi.stubEnv("ASK_LIMIT_PER_DAY", "");
   ({ db, root } = await useAppDatabase(import.meta.url));
   org = await addOrg(root);
 
