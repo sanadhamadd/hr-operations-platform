@@ -1,0 +1,328 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
+
+import { freshChallengePath } from "@/lib/auth/two-factor";
+
+import { passFreshChallenge } from "./factor-trust";
+import {
+  appUrl,
+  type Browser,
+  createTestUser,
+  deleteTestUsers,
+  enrolledFactorOf,
+  expectNoCredentialLeaks,
+  seedHrAccount,
+  signedInBrowser,
+  type TestUser,
+} from "./support";
+
+/*
+ * The ask box over HTTP, against the production build. Without the local model, which CI never
+ * has, every member's ask is unavailable and only the gates are checked. Where the model was
+ * fetched by hand, HR writes FAQs through its own actions, the indexer embeds them with the
+ * model, and members ask: answered, possible then yes or no, not answered, and the day's limit,
+ * which the suite's server sets to five.
+ */
+
+const modelDirectory = inject("askModelDirectory");
+const unique = () => randomUUID().slice(0, 8);
+const askPage = "/chat";
+
+/** The built application's id for each action used here, by its exported name. */
+const actionIds = (() => {
+  const manifest = JSON.parse(
+    readFileSync(join(process.cwd(), ".next/server/server-reference-manifest.json"), "utf8"),
+  ) as { node: Record<string, { filename?: string; exportedName?: string }> };
+  const files = [
+    "src/app/(employee)/chat/actions.ts",
+    "src/app/admin/faq/actions.ts",
+    "src/app/admin/policies/actions.ts",
+  ];
+  const ids = new Map<string, string>();
+  for (const [id, entry] of Object.entries(manifest.node)) {
+    if (entry.filename && files.includes(entry.filename) && entry.exportedName) {
+      ids.set(entry.exportedName, id);
+    }
+  }
+  return ids;
+})();
+
+/** The reply encoder Next.js ships for its own client, so a post is the body a form sends. */
+const { encodeReply } = createRequire(import.meta.url)(
+  "next/dist/compiled/react-server-dom-turbopack/client.node",
+) as { encodeReply: (value: unknown) => Promise<FormData | string> };
+
+/** The first JSON object in `body` that starts with a "kind", read whole, nested parts included. */
+function resultIn(body: string): Record<string, unknown> | null {
+  const start = body.indexOf('{"kind":"');
+  if (start < 0) return null;
+  let depth = 0;
+  let quoted = false;
+  for (let index = start; index < body.length; index++) {
+    const char = body[index];
+    if (quoted) {
+      if (char === "\\") index++;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) {
+      return JSON.parse(body.slice(start, index + 1)) as Record<string, unknown>;
+    }
+  }
+  return null;
+}
+
+type Posted = { status: number; body: string; result: Record<string, unknown> | null };
+
+/** Posts an action as useActionState does, from this site unless `origin` says otherwise. */
+async function post(
+  browser: Browser,
+  action: string,
+  page: string,
+  fields: Record<string, string>,
+  origin = new URL(appUrl).origin,
+): Promise<Posted> {
+  const id = actionIds.get(action);
+  if (!id) throw new Error(`The build has no ${action}.`);
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) form.set(name, value);
+  const body = await encodeReply([null, form]);
+  const response = await browser.request(page, {
+    method: "POST",
+    headers: {
+      "next-action": id,
+      accept: "text/x-component",
+      origin,
+      "sec-fetch-site": origin === new URL(appUrl).origin ? "same-origin" : "cross-site",
+    },
+    body,
+  });
+  return { status: response.status, body: response.body, result: resultIn(response.body) };
+}
+
+const ask = (browser: Browser, question: string) =>
+  post(browser, "askAction", askPage, { question });
+
+/** What the browser must never be sent about a match. */
+function expectNoInternals(body: string) {
+  expect(body).not.toMatch(/needs_review|"score"|"band"|loweredBy|candidateIds|groupId|"status"/);
+}
+
+let employeeBrowser: Browser;
+
+beforeAll(async () => {
+  employeeBrowser = await signedInBrowser(await createTestUser("employee", "ask-gates"));
+}, 120_000);
+
+afterAll(async () => {
+  expectNoCredentialLeaks();
+  await deleteTestUsers();
+});
+
+describe("the ask box's gates", { timeout: 60_000 }, () => {
+  it("shows a signed-in member the box", async () => {
+    const page = await employeeBrowser.get(askPage);
+    expect(page.status).toBe(200);
+    expect(page.body).toMatch(/<textarea[^>]*name="question"/);
+  });
+
+  it("refuses a post from another site", async () => {
+    const forged = await post(
+      employeeBrowser,
+      "askAction",
+      askPage,
+      { question: "How much annual leave do I get?" },
+      "https://evil.example",
+    );
+    expect(forged.result).toEqual({ kind: "forbidden" });
+  });
+
+  it("refuses words too short or too long before anything else", async () => {
+    expect((await ask(employeeBrowser, "hi")).result).toEqual({
+      kind: "invalid",
+      reason: "too_short",
+    });
+    expect((await ask(employeeBrowser, "a".repeat(301))).result).toEqual({
+      kind: "invalid",
+      reason: "too_long",
+    });
+  });
+
+  it.skipIf(modelDirectory !== "")("is unavailable without the model", async () => {
+    expect((await ask(employeeBrowser, "How much annual leave do I get?")).result).toEqual({
+      kind: "unavailable",
+    });
+  });
+});
+
+describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_000 }, () => {
+  const freshSeconds = 300;
+  let hr: TestUser;
+  let hrBrowser: Browser;
+  let codedAt = 0;
+  const topic = unique();
+  const answeredPhrase = `How do I book a bicycle locker at the ${topic} office`;
+  const possiblePhrase = `How do I claim the home broadband allowance for team ${topic}`;
+  let answered: { id: string };
+  let near: { id: string }[];
+  let forManagers: { id: string };
+  let policy: { slug: string; sectionId: string };
+
+  async function change(action: string, page: string, fields: Record<string, string>) {
+    if (Date.now() - codedAt > (freshSeconds - 100) * 1000) {
+      await passFreshChallenge(hrBrowser, enrolledFactorOf(hr), {
+        challenge: freshChallengePath(page),
+        returnTo: page,
+      });
+      codedAt = Date.now();
+    }
+    const posted = await post(hrBrowser, action, page, fields);
+    expect(posted.result?.kind, `${action}: ${JSON.stringify(posted.result)}`).toBe("ok");
+    return posted.result!;
+  }
+
+  const fieldOn = async (path: string, name: string) =>
+    (await hrBrowser.get(path)).body.match(new RegExp(`name="${name}" value="([^"]*)"`))![1]!;
+
+  async function faq(phrasing: string, extra: Record<string, unknown> = {}) {
+    const created = await change("createFaqAction", "/admin/faq/new", {
+      question: `${phrasing}?`,
+      answer: `The answer to: ${phrasing}.`,
+      audiences: JSON.stringify(["all"]),
+      phrasings: JSON.stringify([phrasing]),
+      linkedSections: JSON.stringify([]),
+      ...Object.fromEntries(
+        Object.entries(extra).map(([key, value]) => [key, JSON.stringify(value)]),
+      ),
+    });
+    return { id: String(created.faqId) };
+  }
+
+  beforeAll(async () => {
+    hr = await seedHrAccount("ask-writer", false);
+    hrBrowser = await signedInBrowser(hr);
+    codedAt = Date.now();
+
+    const slug = `ask-${topic}`;
+    const created = await change("createPolicyAction", "/admin/policies/new", {
+      slug,
+      title: `Lockers ${topic}`,
+    });
+    const page = `/admin/policies/${String(created.policyId)}`;
+    await change("savePolicyDraftAction", page, {
+      id: String(created.policyId),
+      version: await fieldOn(page, "version"),
+      title: `Lockers ${topic}`,
+      sections: JSON.stringify([{ heading: "Bicycles", body: "Lockers are free." }]),
+    });
+    await change("publishPolicyAction", page, {
+      id: String(created.policyId),
+      version: await fieldOn(page, "version"),
+      changeNote: "First issue",
+    });
+    const published = (await employeeBrowser.get(`/policies/${slug}`)).body;
+    policy = { slug, sectionId: published.match(/<h2 id="s-([0-9a-f]{16})"/)![1]! };
+
+    answered = await faq(answeredPhrase, {
+      linkedSections: [{ policyId: String(created.policyId), sectionId: policy.sectionId }],
+    });
+    near = [await faq(possiblePhrase), await faq(`${possiblePhrase} each month`)];
+    forManagers = await faq(`${possiblePhrase} as a manager`, { audiences: ["managers"] });
+
+    execFileSync("npm", ["run", "--silent", "index:reconcile"], {
+      env: {
+        ...process.env,
+        MONGODB_DATABASE: inject("mongoDatabase"),
+        MONGODB_INDEXER_URL: inject("indexerUrl"),
+        EMBEDDING_MODEL_DIR: modelDirectory,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }, 300_000);
+
+  it("answers a clear question with the FAQ and its policy link, and nothing internal", async () => {
+    const browser = await signedInBrowser(await createTestUser("employee", "ask-answered"));
+    // The vector index catches up with the indexer on its own time.
+    let posted!: Posted;
+    await vi.waitFor(
+      async () => {
+        posted = await ask(browser, answeredPhrase);
+        expect(posted.result?.kind).toBe("answered");
+      },
+      { timeout: 60_000, interval: 2_000 },
+    );
+    const shown = posted.result!.faq as Record<string, unknown>;
+    expect(Object.keys(shown).sort()).toEqual(["answer", "id", "links", "question"]);
+    expect(shown.id).toBe(answered.id);
+    expect(shown.links).toEqual([
+      {
+        href: `/policies/${policy.slug}#s-${policy.sectionId}`,
+        label: `Lockers ${topic}: Bicycles`,
+      },
+    ]);
+    expectNoInternals(posted.body);
+
+    expect((await ask(browser, `Zebra quartz ${unique()} vortex plum`)).result).toEqual({
+      kind: "not_answered",
+    });
+  });
+
+  it("offers near FAQs; a yes keeps only an offered one, and a no sends it to HR", async () => {
+    const browser = await signedInBrowser(await createTestUser("employee", "ask-possible"));
+    let posted!: Posted;
+    await vi.waitFor(
+      async () => {
+        posted = await ask(browser, possiblePhrase);
+        expect(posted.result?.kind).toBe("possible");
+      },
+      { timeout: 60_000, interval: 2_000 },
+    );
+    const offered = (posted.result!.faqs as { id: string }[]).map((faq) => faq.id);
+    expect(offered).toEqual(expect.arrayContaining(near.map((faq) => faq.id)));
+    expect(offered).not.toContain(forManagers.id);
+    expectNoInternals(posted.body);
+    const questionId = String(posted.result!.questionId);
+    const settle = (fields: Record<string, string>) =>
+      post(browser, "settleAction", askPage, { questionId, ...fields });
+
+    expect((await settle({ choice: "answered", faqId: forManagers.id })).result).toEqual({
+      kind: "refused",
+    });
+    expect((await settle({ choice: "answered", faqId: offered[1]! })).result).toEqual({
+      kind: "settled",
+      choice: "answered",
+    });
+    expect((await settle({ choice: "sent_to_hr" })).result).toEqual({ kind: "refused" });
+
+    const again = await ask(browser, possiblePhrase);
+    expect(again.result?.kind).toBe("possible");
+    expect(
+      (
+        await post(browser, "settleAction", askPage, {
+          questionId: String(again.result!.questionId),
+          choice: "sent_to_hr",
+        })
+      ).result,
+    ).toEqual({ kind: "settled", choice: "sent_to_hr" });
+  });
+
+  it("refuses the ask past the day's limit", async () => {
+    const browser = await signedInBrowser(await createTestUser("employee", "ask-limit"));
+    for (let count = 0; count < 5; count++) {
+      expect((await ask(browser, `Pelican ${unique()} quarry lantern`)).result?.kind).not.toBe(
+        "limit",
+      );
+    }
+    expect((await ask(browser, "Pelican quarry lantern once more")).result).toEqual({
+      kind: "limit",
+      limit: 5,
+    });
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

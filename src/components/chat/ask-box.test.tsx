@@ -1,0 +1,98 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ChatResult } from "./types";
+
+// The form state is set by each test, so a result can be rendered without posting anything.
+const state = vi.hoisted(() => ({ result: null as unknown, pending: false }));
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useActionState: () => [state.result, () => undefined, state.pending],
+}));
+
+const { AskBox, AskResult, messageFor } = await import("./ask-box");
+
+/*
+ * What the ask box shows for each result. Answers are text, so markup in an answer is shown as
+ * written, and a possible match posts the question's id with each choice.
+ */
+
+const action = vi.fn();
+const faq = (id: string) => ({
+  id,
+  question: `Question ${id}?`,
+  answer: "<b>Twenty-five</b> days.\n\n<script>alert(1)</script>",
+  links: [{ href: "/policies/leave#s-0123456789abcdef", label: "Leave: Carry-over" }],
+});
+const render = (result: ChatResult) =>
+  renderToStaticMarkup(<AskResult result={result} settle={action} />);
+const hidden = (html: string) =>
+  [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map(
+    ([, name, value]) => `${name}=${value}`,
+  );
+
+beforeEach(() => {
+  state.result = null;
+  state.pending = false;
+});
+
+describe("the ask box", () => {
+  it("posts one question of at most 300 characters", () => {
+    const html = renderToStaticMarkup(<AskBox ask={action} settle={action} />);
+    expect(html).toMatch(/<textarea[^>]*name="question"/);
+    expect(html).toContain('maxLength="300"');
+    expect(html).toContain(">Ask</button>");
+  });
+
+  it("shows an answer as text, with its policy links", () => {
+    const html = render({ kind: "answered", faq: faq("a") });
+    expect(html).toContain("&lt;b&gt;Twenty-five&lt;/b&gt; days.");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).not.toMatch(/<script|<b>/);
+    expect(html).toContain('href="/policies/leave#s-0123456789abcdef"');
+    expect(html).not.toContain("Yes, this answers it");
+  });
+
+  it("offers each possible FAQ with a yes, and one no that sends it to HR", () => {
+    const html = render({ kind: "possible", questionId: "q1", faqs: [faq("a"), faq("b")] });
+    expect(html.match(/Yes, this answers it/g)).toHaveLength(2);
+    expect(html.match(/No, send to HR/g)).toHaveLength(1);
+    expect(hidden(html)).toEqual([
+      "questionId=q1",
+      "choice=answered",
+      "faqId=a",
+      "questionId=q1",
+      "choice=answered",
+      "faqId=b",
+      "questionId=q1",
+      "choice=sent_to_hr",
+    ]);
+  });
+
+  it("shows the outcome once a possible match is settled", () => {
+    state.result = { kind: "settled", choice: "sent_to_hr" };
+    const html = render({ kind: "possible", questionId: "q1", faqs: [faq("a")] });
+    expect(html).toContain("Your question has gone to HR.");
+    expect(html).not.toContain("<form");
+  });
+
+  it.each([
+    [{ kind: "not_answered" }, "We couldn't find an answer, so your question has gone to HR."],
+    [{ kind: "settled", choice: "answered" }, "Thanks, we've noted that this answered it."],
+    [{ kind: "refused" }, "We couldn't record that."],
+    [{ kind: "invalid", reason: "too_short" }, "Please write a few more words."],
+    [{ kind: "invalid", reason: "too_long" }, "Please keep your question under 300 characters."],
+    [
+      { kind: "limit", limit: 30 },
+      "You've reached today's limit of 30 questions. Please try again tomorrow.",
+    ],
+    [{ kind: "busy" }, "Your last question is still being answered. Please wait a moment."],
+    [{ kind: "unavailable" }, "Asking isn't available right now. Please try again later."],
+    [{ kind: "forbidden" }, "This request was refused."],
+  ] as [ChatResult, string][])("says plainly what happened: %j", (result, message) => {
+    expect(messageFor(result)).toBe(message);
+    expect(render(result)).toContain(message.replace(/'/g, "&#x27;"));
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

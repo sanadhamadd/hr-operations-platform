@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 
+import { AskBox } from "@/components/chat/ask-box";
 import { PageHeader } from "@/components/ui/page-header";
-import { PlaceholderNotice } from "@/components/ui/placeholder-notice";
 import { requireEmployeeAccess } from "@/lib/auth/session";
+
+import { askAction, settleAction } from "./actions";
 
 export const metadata: Metadata = { title: "Chat" };
 
@@ -13,17 +15,9 @@ export default async function ChatPage() {
     <>
       <PageHeader
         title="Chat"
-        description="Ask questions about HR policies and receive answers grounded in published policy documents."
+        description="Ask a question about HR policies. Answers come from HR's published FAQs; a question they don't answer goes to HR."
       />
-      <PlaceholderNotice
-        plannedCapabilities={[
-          "Answers with citations to the relevant policy section",
-          "Clarifying questions when an answer depends on your circumstances",
-          "A clear response when no published policy covers the question",
-          "Flagging an answer for review by the HR team",
-          "History of your previous conversations",
-        ]}
-      />
+      <AskBox ask={askAction} settle={settleAction} />
     </>
   );
 }
