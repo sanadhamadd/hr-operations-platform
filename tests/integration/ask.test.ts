@@ -136,6 +136,7 @@ describe("the ask box's gates", { timeout: 60_000 }, () => {
       origin: "https://evil.example",
       site: "cross-site",
     });
+    expect(foreign.status).toBeGreaterThanOrEqual(400);
     expect(foreign.result).toBeNull();
     // A cross-site fetch that names this host reaches the action, whose own check refuses it.
     const crossSite = await post(employeeBrowser, "askAction", askPage, fields, {

@@ -19,6 +19,12 @@ describe("the WebAssembly runtime's files", () => {
     expect(paths).not.toMatch(/https?:/);
   });
 
+  it("are refused when the copy found is not installed in the project itself", () => {
+    // From a folder inside the project, resolution climbs to the project's node_modules, which
+    // is not that folder's own: the loader then stops, and asking is unavailable.
+    expect(() => localWasmPaths(join(process.cwd(), "src"))).toThrow(/not the one installed/);
+  });
+
   it("are found by a name a bundler cannot rewrite into a module number", () => {
     const source = readFileSync(
       join(process.cwd(), "src/lib/data/internal/embeddings/local.ts"),
