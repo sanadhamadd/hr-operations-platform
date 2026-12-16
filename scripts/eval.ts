@@ -1,10 +1,11 @@
 /*
- * `npm run eval -- [--retriever keyword|vector] [--set <dir>] [--holdout] [--out <file>]
+ * `npm run eval -- [--retriever keyword|vector|hybrid] [--set <dir>] [--holdout] [--out <file>]
  * [--refresh-embeddings]`: runs the retrieval evaluation against the local MongoDB container. With
  * no options it runs the keyword retriever over the dev set and writes
  * tests/eval/reports/keyword.json. --set reads a set kept elsewhere; --holdout prints and writes
  * only the metrics. The vector retriever reads the committed embeddings cache; with
- * --refresh-embeddings the fetched local model fills it instead.
+ * --refresh-embeddings the fetched local model fills it instead. `npm run eval -- --compare`
+ * writes tests/eval/reports/comparison.md from the committed dev reports, without a database.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -20,9 +21,30 @@ const option = (name: string) => {
 };
 
 try {
-  const known = new Set(["--retriever", "--set", "--holdout", "--out", "--refresh-embeddings"]);
+  const known = new Set([
+    "--retriever",
+    "--set",
+    "--holdout",
+    "--out",
+    "--refresh-embeddings",
+    "--compare",
+  ]);
   const unknown = args.filter((arg) => arg.startsWith("--") && !known.has(arg));
   if (unknown.length > 0) throw new Error(`Unknown option ${unknown[0]}.`);
+  if (args.includes("--compare")) {
+    if (args.length > 1) throw new Error("--compare takes no other option.");
+    const run = spawnSync(
+      process.execPath,
+      [
+        "--experimental-transform-types",
+        "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
+        "--disable-warning=ExperimentalWarning",
+        join("tests", "eval", "compare.ts"),
+      ],
+      { stdio: "inherit" },
+    );
+    process.exit(run.status ?? 1);
+  }
   const retriever = option("--retriever") ?? "keyword";
   const file = join("tests", "eval", `${retriever}.eval.ts`);
   if (!/^[a-z]+$/.test(retriever) || !existsSync(file)) {

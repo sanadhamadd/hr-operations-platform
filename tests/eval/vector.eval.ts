@@ -9,7 +9,7 @@ import { loadEvalStore, loadLocalEmbedder, localModel, type EvalStore } from "..
 import { createCachedEmbedder, type CachedEmbedder } from "./embedding-cache";
 import { askAll, reportFor, type Retriever } from "./harness";
 import { readEvalSet } from "./set";
-import { thresholds } from "./thresholds";
+import { thresholdFor, thresholds } from "./thresholds";
 
 // The access modules are server-only; outside Next.js the marker would throw.
 vi.mock("server-only", () => ({}));
@@ -25,6 +25,7 @@ const holdout = process.env.EVAL_HOLDOUT === "1";
 const refresh = process.env.EVAL_REFRESH_EMBEDDINGS === "1";
 const setDirectory = process.env.EVAL_SET_DIR || undefined;
 const set = readEvalSet(setDirectory);
+const dev = !holdout && !setDirectory;
 const cacheFile =
   process.env.EVAL_EMBEDDINGS ||
   join(process.cwd(), "tests", "eval", "embeddings", `${localModel.id}.json`);
@@ -64,12 +65,16 @@ afterAll(async () => {
 });
 
 it("gives the same numbers twice, leaks nothing, and writes the report", async () => {
-  const run = async () =>
-    reportFor(set, store, retriever, thresholds.vector!, await askAll(set, store, retriever), {
-      holdout,
-    });
-  const first = await run();
-  const second = await run();
+  const outcomes = await askAll(set, store, retriever);
+  const first = reportFor(set, store, retriever, thresholds.vector, outcomes, { holdout });
+  const second = reportFor(
+    set,
+    store,
+    retriever,
+    thresholds.vector,
+    await askAll(set, store, retriever),
+    { holdout },
+  );
 
   expect(second.metrics).toEqual(first.metrics);
   expect(second.byType).toEqual(first.byType);
@@ -80,9 +85,16 @@ it("gives the same numbers twice, leaks nothing, and writes the report", async (
     writeFileSync(out, `${JSON.stringify(first, null, 2)}\n`);
   }
   console.log(
-    JSON.stringify({ set: first.set, retriever: first.retriever, metrics: first.metrics }),
+    JSON.stringify({
+      set: first.set,
+      retriever: first.retriever,
+      metrics: first.metrics,
+      ...(dev ? { ruleThreshold: thresholdFor(outcomes) } : {}),
+    }),
   );
   expect(first.metrics.audienceLeaks).toBe(0);
+  // The recorded threshold still follows the rule on the dev set.
+  if (dev) expect(thresholds.vector.high).toBe(thresholdFor(outcomes));
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
