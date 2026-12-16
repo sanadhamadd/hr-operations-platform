@@ -14,6 +14,7 @@ import { policyLinkGuardMigration } from "./0013-policy-link-guard";
 import { knowledgeChunksMigration } from "./0014-knowledge-chunks";
 import { chunkSearchIndexMigration } from "./0015-chunk-search-index";
 import { chunkVectorIndexMigration } from "./0016-chunk-vector-index";
+import { questionsMigration } from "./0017-questions";
 import type { Migration } from "./types";
 
 export {
@@ -44,6 +45,7 @@ export const migrations: readonly Migration[] = [
   knowledgeChunksMigration,
   chunkSearchIndexMigration,
   chunkVectorIndexMigration,
+  questionsMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

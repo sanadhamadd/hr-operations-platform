@@ -4,7 +4,12 @@ import { join, relative, sep } from "node:path";
 import type { ClientSession, Db } from "mongodb";
 import { describe, expect, it } from "vitest";
 
-import { contentContext, provisionerContext, transactionContext } from "./transaction";
+import {
+  contentContext,
+  provisionerContext,
+  questionContext,
+  transactionContext,
+} from "./transaction";
 
 const root = process.cwd();
 const toPosix = (path: string) => path.split(sep).join("/");
@@ -122,6 +127,48 @@ describe("the transaction context", () => {
         options: expect.objectContaining({ session }),
       },
     ]);
+  });
+
+  it("gives the question service words to append, keys to delete, and nothing else to remove", async () => {
+    const { db, calls } = fakeDatabase();
+    const tx = questionContext(db, session);
+    expect(Object.keys(tx).sort()).toEqual(
+      [
+        "auditEvents",
+        "dailyAsks",
+        "memberships",
+        "openKeys",
+        "people",
+        "questionGroups",
+        "questionTexts",
+        "questions",
+      ].sort(),
+    );
+    expect(Object.keys(tx.questions).sort()).toEqual(methods);
+    expect(Object.keys(tx.questionGroups).sort()).toEqual(methods);
+    // A question's words and asker are never changed; the TTL alone removes them.
+    expect(Object.keys(tx.questionTexts).sort()).toEqual(["findMany", "findOne", "insertOne"]);
+    expect(Object.keys(tx.openKeys).sort()).toEqual(["deleteOne", "findOne", "insertOne"]);
+    expect(Object.keys(tx.dailyAsks).sort()).toEqual(["findOne", "updateOne"]);
+    expect(Object.keys(tx.auditEvents)).toEqual(["insertOne"]);
+    expect(Object.keys(tx.memberships).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
+    expect(Object.keys(tx.people).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
+    for (const handle of Object.values(tx)) expect(Object.isFrozen(handle)).toBe(true);
+    await tx.questionTexts.insertOne({ text: "words" }, { session: { id: "other" } } as never);
+    expect(calls).toEqual([
+      {
+        collection: "questionTexts",
+        method: "insertOne",
+        options: expect.objectContaining({ session }),
+      },
+    ]);
+  });
+
+  it("lets only the question service open a question transaction", () => {
+    const callers = applicationFiles
+      .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
+      .filter((file) => readFileSync(join(root, file), "utf8").includes("inQuestionTransaction"));
+    expect(callers).toEqual(["src/lib/data/internal/privileged/question-service.ts"]);
   });
 
   it("lets only the content service open a content transaction", () => {

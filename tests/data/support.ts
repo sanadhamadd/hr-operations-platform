@@ -37,7 +37,14 @@ export function testDatabaseName(
 }
 
 export type TestUser =
-  "root" | "admin" | "peopleAdmin" | "provisioner" | "app" | "contentAdmin" | "indexer";
+  | "root"
+  | "admin"
+  | "peopleAdmin"
+  | "provisioner"
+  | "app"
+  | "contentAdmin"
+  | "indexer"
+  | "questions";
 
 export type TestDatabase = {
   name: string;
@@ -92,6 +99,7 @@ export async function createTestDatabase(
   const adminPassword = randomBytes(18).toString("base64url");
   const contentAdminPassword = randomBytes(18).toString("base64url");
   const indexerPassword = randomBytes(18).toString("base64url");
+  const questionsPassword = randomBytes(18).toString("base64url");
 
   await setUpDatabase({
     rootUrl,
@@ -102,6 +110,7 @@ export async function createTestDatabase(
     adminPassword,
     contentAdminPassword,
     indexerPassword,
+    questionsPassword,
     migrations: options.migrations,
   });
 
@@ -130,6 +139,10 @@ export async function createTestDatabase(
     username: userNames.indexer,
     password: indexerPassword,
   });
+  const questionsClient = createUserClient(rootUrl, name, {
+    username: userNames.questions,
+    password: questionsPassword,
+  });
 
   provisionerClients.set(name, provisionerClient);
   const extraClients: MongoClient[] = [];
@@ -141,6 +154,7 @@ export async function createTestDatabase(
     app: appClient,
     contentAdmin: contentAdminClient,
     indexer: indexerClient,
+    questions: questionsClient,
   };
   const expected: Record<TestUser, AuthenticatedUser> = {
     root: rootUser(rootUrl),
@@ -150,6 +164,7 @@ export async function createTestDatabase(
     app: { user: userNames.app, db: name },
     contentAdmin: { user: userNames.contentAdmin, db: name },
     indexer: { user: userNames.indexer, db: name },
+    questions: { user: userNames.questions, db: name },
   };
 
   return {
@@ -164,6 +179,7 @@ export async function createTestDatabase(
         app: appPassword,
         contentAdmin: contentAdminPassword,
         indexer: indexerPassword,
+        questions: questionsPassword,
       };
       const client = createUserClient(rootUrl, name, {
         username: expected[user].user,
@@ -190,6 +206,7 @@ export async function createTestDatabase(
           adminClient,
           contentAdminClient,
           indexerClient,
+          questionsClient,
           ...extraClients,
         ].map((client) => client.close()),
       );

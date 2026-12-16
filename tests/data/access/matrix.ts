@@ -54,6 +54,9 @@ export type World = {
   faqForOwnDepartmentId: string;
   /** An FAQ for a department no member of the world is in. */
   faqForOtherDepartmentId: string;
+  /** A question the employee asked that no FAQ answered, in its own group. */
+  employeeQuestionId: string;
+  questionGroupId: string;
 };
 
 /**
@@ -68,7 +71,15 @@ export type Outcome =
 
 export type Entry = {
   module:
-    "org" | "people" | "audit" | "acting-user" | "policies" | "faqs" | "retrieval" | "matching";
+    | "org"
+    | "people"
+    | "audit"
+    | "acting-user"
+    | "policies"
+    | "faqs"
+    | "retrieval"
+    | "matching"
+    | "questions";
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -86,6 +97,8 @@ const history = ["action", "actor", "after", "at", "before", "id", "requestId", 
 const faqKeys = ["answer", "id", "linkedSections", "question"];
 const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
 const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "state"];
+const myQuestionKeys = ["askedOn", "id", "outcome", "text"];
+const questionGroupKeys = ["count", "createdOn", "id", "representative", "state", "updatedOn"];
 const faqListKeys = ["audiences", "id", "number", "question", "status", "updatedAt"];
 const faqEditKeys = [
   ...faqKeys,
@@ -576,6 +589,41 @@ export const matrix: Entry[] = [
       ...unresolved,
       hr: allow(faqVersionKeys),
       peopleHr: allow(faqVersionKeys),
+    },
+  },
+  {
+    module: "questions",
+    fn: "myQuestions",
+    case: "the viewer's own questions, only the employee having asked any",
+    call: (fn, caps) => fn(caps as never),
+    expect: {
+      ...everyone(hidden),
+      employee: allow(myQuestionKeys, (result, world) => {
+        const [question] = result as { id: string; outcome: string }[];
+        return (
+          (result as unknown[]).length === 1 &&
+          question?.id === world.employeeQuestionId &&
+          question.outcome === "not_answered"
+        );
+      }),
+    },
+  },
+  {
+    module: "questions",
+    fn: "questionGroups",
+    case: "every question group, with its words and never its askers",
+    call: (fn, caps) => fn(caps as never),
+    expect: {
+      ...everyone(refused),
+      ...unresolved,
+      ...(() => {
+        const listed = allow(questionGroupKeys, (result, world) =>
+          (result as { id: string; representative: string | null }[]).some(
+            (group) => group.id === world.questionGroupId && group.representative !== null,
+          ),
+        );
+        return { hr: listed, peopleHr: listed };
+      })(),
     },
   },
   {

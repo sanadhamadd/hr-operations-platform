@@ -55,6 +55,7 @@ describe("npm run data:setup", () => {
       "indexerUrl",
       "peopleAdminUrl",
       "provisionerUrl",
+      "questionsUrl",
     ]);
     expect(mode & 0o777).toBe(0o600);
     // No connection string, and so no password, reaches the output.

@@ -24,6 +24,7 @@ export const passwordKeys = {
   provisionerPassword: "MONGODB_PROVISIONER_PASSWORD",
   contentAdminPassword: "MONGODB_CONTENT_ADMIN_PASSWORD",
   indexerPassword: "MONGODB_INDEXER_PASSWORD",
+  questionsPassword: "MONGODB_QUESTIONS_PASSWORD",
 } as const;
 
 type Passwords = Record<keyof typeof passwordKeys, string>;
@@ -70,12 +71,13 @@ export function assertSetupTarget(
 const localUrl = (database: string, port: string, user: string, password: string) =>
   `mongodb://${user}:${encodeURIComponent(password)}@127.0.0.1:${port}/?directConnection=true&authSource=${database}`;
 
-/** The application's three connection strings for the given passwords. */
+/** The application's connection strings for the given passwords. */
 export function appConnection(database: string, passwords: Passwords, port: string) {
   return {
     appUrl: localUrl(database, port, "hr-app", passwords.appPassword),
     peopleAdminUrl: localUrl(database, port, "hr-people-admin", passwords.peopleAdminPassword),
     contentAdminUrl: localUrl(database, port, "hr-content-admin", passwords.contentAdminPassword),
+    questionsUrl: localUrl(database, port, "hr-questions", passwords.questionsPassword),
     database,
   };
 }
@@ -91,14 +93,15 @@ export function indexerConnection(database: string, passwords: Passwords, port: 
 }
 
 /**
- * Sets MONGODB_URL, MONGODB_PEOPLE_ADMIN_URL and MONGODB_CONTENT_ADMIN_URL in an env file, keeping
- * every other line.
+ * Sets MONGODB_URL, MONGODB_PEOPLE_ADMIN_URL, MONGODB_CONTENT_ADMIN_URL and MONGODB_QUESTIONS_URL in
+ * an env file, keeping every other line.
  */
 export function writeAppUrls(file: string, connection: ReturnType<typeof appConnection>): void {
   setLines(file, {
     MONGODB_URL: connection.appUrl,
     MONGODB_PEOPLE_ADMIN_URL: connection.peopleAdminUrl,
     MONGODB_CONTENT_ADMIN_URL: connection.contentAdminUrl,
+    MONGODB_QUESTIONS_URL: connection.questionsUrl,
     MONGODB_DATABASE: connection.database,
   });
 }
@@ -158,6 +161,7 @@ if (isEntryPoint) {
           provisionerPassword: secret(),
           contentAdminPassword: secret(),
           indexerPassword: secret(),
+          questionsPassword: secret(),
         }
       : passwordsIn(join(process.cwd(), ".env.data"));
 

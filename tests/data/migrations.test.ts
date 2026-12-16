@@ -193,7 +193,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -212,7 +212,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -229,7 +229,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
     ]);
   });
 });
@@ -274,7 +274,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15, 16],
+      applied: [12, 13, 14, 15, 16, 17],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -331,7 +331,7 @@ describe("migration 13", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [13, 14, 15, 16],
+      applied: [13, 14, 15, 16, 17],
     });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
@@ -596,6 +596,114 @@ describe("migration 16", () => {
     ).toBe(false);
     expect(vectorDefinitionCovers(null, chunkVectorIndexDefinition)).toBe(false);
     expect(vectorDefinitionCovers({ fields: "x" }, chunkVectorIndexDefinition)).toBe(false);
+  });
+});
+
+describe("migration 17", () => {
+  const day = new Date("2026-12-16T00:00:00Z");
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const hash = (n: number) => String(n).padStart(64, "0");
+
+  it("adds questions, their words, groups, open keys and daily counts, with strict validators", async () => {
+    const db = await freshDatabase("questions", migrations);
+    for (const name of [
+      collections.questions,
+      collections.questionTexts,
+      collections.questionGroups,
+      collections.openKeys,
+      collections.dailyAsks,
+    ]) {
+      const [info] = await db.admin.listCollections({ name }).toArray();
+      expect((info as { options?: Document }).options).toMatchObject({
+        validationLevel: "strict",
+        validationAction: "error",
+      });
+    }
+    const questions = db.root.collection<Document>(collections.questions);
+    await questions.insertOne({ _id: uuid(1) as never, askedOn: day, outcome: "not_answered" });
+    for (const bad of [
+      { _id: (await idFactory(db.root))(), askedOn: day, outcome: "answered" },
+      { _id: uuid(2), askedOn: day, outcome: "maybe" },
+      { _id: uuid(3), askedOn: day, outcome: "answered", askedBy: uuid(9) },
+      { _id: uuid(4), askedOn: day, outcome: "answered", text: "words" },
+    ]) {
+      await expect(questions.insertOne(bad as never)).rejects.toMatchObject({ code: 121 });
+    }
+    const texts = db.root.collection<Document>(collections.questionTexts);
+    const words = { askedBy: uuid(9), text: "How many days?", askedOn: day, expiresAt: day };
+    await texts.insertOne({ _id: uuid(1) as never, ...words });
+    for (const bad of [{ text: "hi" }, { text: "x".repeat(301) }, { askedBy: "someone" }]) {
+      await expect(
+        texts.insertOne({ _id: uuid(5) as never, ...words, ...bad }),
+      ).rejects.toMatchObject({ code: 121 });
+    }
+    const groups = db.root.collection<Document>(collections.questionGroups);
+    const group = {
+      state: "open",
+      count: 1,
+      representativeId: uuid(1),
+      createdOn: day,
+      updatedOn: day,
+    };
+    await groups.insertOne({ _id: uuid(6) as never, ...group });
+    for (const bad of [
+      { state: "resolved" },
+      { resolvedAt: day, resolvedBy: uuid(9) },
+      { count: 0 },
+      { text: "words" },
+    ]) {
+      await expect(
+        groups.insertOne({ _id: uuid(7) as never, ...group, ...bad }),
+      ).rejects.toMatchObject({ code: 121 });
+    }
+    await groups.insertOne({
+      _id: uuid(8) as never,
+      ...group,
+      state: "resolved",
+      resolvedAt: day,
+      resolvedBy: uuid(9),
+    });
+    const keys = db.root.collection<Document>(collections.openKeys);
+    await keys.insertOne({ _id: hash(1) as never, groupId: uuid(6), expiresAt: day });
+    await expect(
+      keys.insertOne({ _id: hash(1) as never, groupId: uuid(8), expiresAt: day }),
+    ).rejects.toMatchObject({ code: 11000 });
+    await expect(
+      keys.insertOne({ _id: "How many days?" as never, groupId: uuid(6), expiresAt: day }),
+    ).rejects.toMatchObject({ code: 121 });
+    const daily = db.root.collection<Document>(collections.dailyAsks);
+    await daily.insertOne({ _id: hash(2) as never, count: 1, expiresAt: day });
+    await expect(
+      daily.insertOne({ _id: uuid(9) as never, count: 1, expiresAt: day }),
+    ).rejects.toMatchObject({ code: 121 });
+    // An audit event may name a question group.
+    await expect(
+      db.root.collection(collections.auditEvents).insertOne({
+        at: day,
+        actor: { kind: "cli" },
+        action: "questions.group_resolved",
+        target: { type: "question_group", id: uuid(6) },
+        before: null,
+        after: null,
+        requestId: "r",
+      }),
+    ).resolves.toBeTruthy();
+  });
+
+  it("deletes words, open keys and daily counts by TTL at their expiresAt, and nothing else", async () => {
+    const db = await freshDatabase("questions_ttl", migrations);
+    const ttl = async (name: string) =>
+      (await db.root.collection(name).indexes())
+        .filter((index) => index.expireAfterSeconds !== undefined)
+        .map((index) => [index.key, index.expireAfterSeconds]);
+    expect(await ttl(collections.questionTexts)).toEqual([[{ expiresAt: 1 }, 0]]);
+    expect(await ttl(collections.openKeys)).toEqual([[{ expiresAt: 1 }, 0]]);
+    expect(await ttl(collections.dailyAsks)).toEqual([[{ expiresAt: 1 }, 0]]);
+    expect(await ttl(collections.questions)).toEqual([]);
+    expect(await ttl(collections.questionGroups)).toEqual([]);
+    expect(
+      (await db.root.collection(collections.questionTexts).indexes()).map((i) => i.name).sort(),
+    ).toEqual(["_id_", "askedBy_askedOn", "askedBy_expiresAt", "expiresAt_ttl"]);
   });
 });
 
