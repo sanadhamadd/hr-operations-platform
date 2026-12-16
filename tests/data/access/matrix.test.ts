@@ -13,6 +13,7 @@ import * as policiesModule from "@/lib/data/access/policies";
 import * as retrievalModule from "@/lib/data/access/retrieval";
 import { createIndexer } from "@/lib/data/internal/indexer/indexer";
 import { chunkSearchIndexName } from "@/lib/data/internal/migrations/0015-chunk-search-index";
+import { chunkVectorIndexName } from "@/lib/data/internal/migrations/0016-chunk-vector-index";
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
@@ -31,6 +32,7 @@ import {
 } from "./fixtures";
 import {
   matrix,
+  matrixEmbedder,
   pendingKinds,
   viewerKinds,
   type Outcome,
@@ -124,7 +126,11 @@ beforeAll(async () => {
 
   // Their searchable chunks, as the indexer builds them, once the search index has them all.
   const indexerDb = await db.as("indexer");
-  await createIndexer({ client: indexerDb.client, database: db.name }).reconcile();
+  await createIndexer({
+    client: indexerDb.client,
+    database: db.name,
+    embedder: matrixEmbedder,
+  }).reconcile();
   await vi.waitFor(
     async () => {
       const found = await root
@@ -134,6 +140,22 @@ beforeAll(async () => {
         ])
         .toArray();
       expect(found).toHaveLength(5);
+      const near = await root
+        .collection(collections.knowledgeChunks)
+        .aggregate([
+          {
+            $vectorSearch: {
+              index: chunkVectorIndexName,
+              path: "embedding",
+              queryVector: await matrixEmbedder.embedQuery("Question"),
+              numCandidates: 100,
+              limit: 100,
+              filter: { embeddingModel: { $eq: matrixEmbedder.model } },
+            },
+          },
+        ])
+        .toArray();
+      expect(near).toHaveLength(5);
     },
     { timeout: 60_000, interval: 250 },
   );

@@ -5,8 +5,10 @@ import { inject } from "vitest";
 import type { SearchResult } from "@/lib/data/access/retrieval";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db } from "@/lib/data/internal/connection";
+import type { Embedder } from "@/lib/data/internal/embeddings";
 import { createIndexer } from "@/lib/data/internal/indexer/indexer";
 import { chunkSearchIndexName } from "@/lib/data/internal/migrations/0015-chunk-search-index";
+import { chunkVectorIndexName } from "@/lib/data/internal/migrations/0016-chunk-vector-index";
 import type { Capabilities } from "@/lib/data/internal/policy";
 import { createContentService } from "@/lib/data/internal/privileged/content-service";
 import { actingUser } from "@/lib/data/internal/privileged/people-service";
@@ -26,10 +28,15 @@ import { createTestDatabase, type TestDatabase } from "./support";
 /*
  * Loads an evaluation set into a fresh per-run database, the way content reaches search in the
  * application: policies are created, drafted and published, and FAQs created, through the content
- * service, so each record passes the real checks; the indexer then builds the chunks, and loading
- * ends once the search index holds every one. The askers are real members whose capabilities come
+ * service, so each record passes the real checks; the indexer then builds the chunks, embedding
+ * them when given an embedder, and loading ends once the search index (and the vector index, for
+ * an embedder) holds every one. The askers are real members whose capabilities come
  * from the policy module, so a search runs exactly as theirs would.
  */
+
+// The evaluation's view of the embeddings: tests/eval reads them through here, since only the
+// data tests may import the data layer's internals.
+export { loadLocalEmbedder, localModel, type Embedder } from "@/lib/data/internal/embeddings";
 
 export type EvalStore = {
   name: string;
@@ -63,17 +70,21 @@ export async function assertFreshEvalDatabase(name: string, root: Db): Promise<v
  * A fresh database for `fileUrl` with `set` loaded and searchable. MONGODB_URL then points at the
  * application user of that database, so the access modules read it as the application would.
  */
-export async function loadEvalStore(fileUrl: string, set: EvalSet): Promise<EvalStore> {
+export async function loadEvalStore(
+  fileUrl: string,
+  set: EvalSet,
+  { embedder }: { embedder?: Embedder } = {},
+): Promise<EvalStore> {
   const db = await createTestDatabase(fileUrl, { tag: "eval" });
   try {
-    return await load(db, set);
+    return await load(db, set, embedder);
   } catch (error) {
     await db.drop();
     throw error;
   }
 }
 
-async function load(db: TestDatabase, set: EvalSet): Promise<EvalStore> {
+async function load(db: TestDatabase, set: EvalSet, embedder?: Embedder): Promise<EvalStore> {
   const root = await db.as("root");
   await assertFreshEvalDatabase(db.name, root);
   await pointApplicationAt(db.name, root);
@@ -136,12 +147,17 @@ async function load(db: TestDatabase, set: EvalSet): Promise<EvalStore> {
   }
 
   const indexerDb = await db.as("indexer");
-  const indexer = createIndexer({ client: indexerDb.client, database: db.name });
-  const built = await indexer.reconcile();
+  const indexer = createIndexer({ client: indexerDb.client, database: db.name, embedder });
+  const embedFailures: unknown[] = [];
+  const built = await indexer.reconcile({
+    onEmbedFailure: (_ids, error) => embedFailures.push(error),
+  });
   if (built.failed > 0 || built.unreadable > 0) {
     throw new Error(`The indexer could not build ${built.failed + built.unreadable} sources.`);
   }
+  if (embedFailures.length > 0) throw embedFailures[0];
   await waitUntilSearchable(root);
+  if (embedder) await waitUntilVectorSearchable(root, embedder);
 
   return {
     name: db.name,
@@ -189,6 +205,40 @@ async function waitUntilSearchable(root: Db): Promise<void> {
     if (indexed === wanted) return;
     if (Date.now() > deadline) {
       throw new Error(`The search index holds ${indexed} of ${wanted} chunks after waiting.`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+/** Waits until the vector index holds every chunk, each embedded by `embedder`'s model. */
+async function waitUntilVectorSearchable(root: Db, embedder: Embedder): Promise<void> {
+  const chunks = root.collection(collections.knowledgeChunks);
+  const wanted = await chunks.countDocuments();
+  const unembedded = await chunks.countDocuments({ embeddingModel: { $ne: embedder.model } });
+  if (unembedded > 0) throw new Error(`${unembedded} chunks were not embedded.`);
+  const probe = new Array<number>(embedder.dimensions).fill(0).map((_, i) => (i === 0 ? 1 : 0));
+  const deadline = Date.now() + indexWaitMs;
+  for (;;) {
+    const indexed = await chunks
+      .aggregate([
+        {
+          $vectorSearch: {
+            index: chunkVectorIndexName,
+            path: "embedding",
+            queryVector: probe,
+            numCandidates: Math.max(wanted, 1),
+            limit: Math.max(wanted, 1),
+            filter: { embeddingModel: { $eq: embedder.model } },
+          },
+        },
+        { $count: "n" },
+      ])
+      .toArray()
+      .then(([row]) => Number(row?.n ?? 0))
+      .catch(() => 0);
+    if (indexed === wanted) return;
+    if (Date.now() > deadline) {
+      throw new Error(`The vector index holds ${indexed} of ${wanted} chunks after waiting.`);
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }

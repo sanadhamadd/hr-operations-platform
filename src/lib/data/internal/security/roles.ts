@@ -17,6 +17,7 @@ export type PrivilegeAction =
   | "listIndexes"
   | "createSearchIndexes"
   | "updateSearchIndex"
+  | "dropSearchIndex"
   | "listSearchIndexes";
 
 /** Actions on one collection, or on the whole database when `collection` is null. */
@@ -166,8 +167,9 @@ export const adminRole: RoleSpec = {
         collection === collections.orgGuards
           ? ["find", "insert"]
           : collection === collections.knowledgeChunks
-            ? // The keyword search index is made and kept by a migration, on this collection only.
-              ["find", "createSearchIndexes", "updateSearchIndex"]
+            ? // The search indexes are made and kept by migrations, on this collection only; a
+              // vector index cannot be changed in place, so a changed one is dropped and made again.
+              ["find", "createSearchIndexes", "updateSearchIndex", "dropSearchIndex"]
             : ["find"],
     })),
   ],
