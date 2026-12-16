@@ -15,6 +15,13 @@ import type { ChatAction, ChatResult, ShownFaq } from "./types";
  * was offered.
  */
 
+/**
+ * What happens to a question, under the box. The question service keeps its words and asker for
+ * 90 days, and HR's view of questions lists groups with a count and words, never who asked.
+ */
+export const retentionNotice =
+  "Your question is kept for 90 days so HR can improve answers. HR sees questions grouped, without your name.";
+
 /** The longest question the box takes; the server checks it again. */
 export const questionMaxLength = 300;
 
@@ -156,6 +163,7 @@ export function AskBox({ ask, settle }: { ask: ChatAction; settle: ChatAction })
           {pending ? "Asking…" : "Ask"}
         </button>
       </form>
+      <p className={styles.muted}>{retentionNotice}</p>
       {result ? <AskResult result={result} settle={settle} /> : null}
     </>
   );

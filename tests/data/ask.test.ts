@@ -392,6 +392,28 @@ describe("refusing an ask before it costs anything", () => {
     expect((await first).kind).toBe("not_answered");
   });
 
+  it("gives up an ask that takes too long, records nothing, and frees the member", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const stuck = {
+      ...fake,
+      embedQuery: async (text: string) => {
+        await held;
+        return fake.embedQuery(text);
+      },
+    };
+    const slow = dependencies({ embedder: async () => stuck, timeLimitMs: 50 });
+    expect(await runAsk(viewers.colleague, "bilby lift maintenance days", slow.deps)).toEqual({
+      kind: "unavailable",
+    });
+    expect(slow.recordAsk).not.toHaveBeenCalled();
+    const next = dependencies();
+    expect(
+      (await runAsk(viewers.colleague, "bilby lift maintenance days", next.deps)).kind,
+    ).not.toBe("busy");
+    release();
+  });
+
   it("refuses the frozen bands with any embedder but their own model", async () => {
     const { deps } = dependencies({ settings: { bands, guards } });
     await expect(runAsk(viewers.employee, "emu reception badge", deps)).rejects.toThrow(

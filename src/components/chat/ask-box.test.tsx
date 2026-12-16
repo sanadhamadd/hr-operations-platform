@@ -10,7 +10,7 @@ vi.mock("react", async (original) => ({
   useActionState: () => [state.result, () => undefined, state.pending],
 }));
 
-const { AskBox, AskResult, messageFor } = await import("./ask-box");
+const { AskBox, AskResult, messageFor, retentionNotice } = await import("./ask-box");
 
 /*
  * What the ask box shows for each result. Answers are text, so markup in an answer is shown as
@@ -42,6 +42,15 @@ describe("the ask box", () => {
     expect(html).toMatch(/<textarea[^>]*name="question"/);
     expect(html).toContain('maxLength="300"');
     expect(html).toContain(">Ask</button>");
+  });
+
+  it("says how long a question is kept and that HR never sees who asked, as text", () => {
+    const html = renderToStaticMarkup(<AskBox ask={action} settle={action} />);
+    expect(retentionNotice).toBe(
+      "Your question is kept for 90 days so HR can improve answers. HR sees questions grouped, without your name.",
+    );
+    expect(html).toContain("Your question is kept for 90 days so HR can improve answers.");
+    expect(html).toContain("HR sees questions grouped, without your name.");
   });
 
   it("shows an answer as text, with its policy links", () => {

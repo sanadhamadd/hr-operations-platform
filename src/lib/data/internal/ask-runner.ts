@@ -38,7 +38,24 @@ export type AskDependencies = {
   questions: () => Pick<QuestionService, "recordAsk" | "asksToday">;
   /** The day's limit, or null when it is set wrongly and asking is unavailable. */
   dailyLimit: number | null;
+  /** How long embedding and matching may take; askTimeLimitMs unless a test sets it. */
+  timeLimitMs?: number;
 };
+
+/** How long a question's embedding and match may take before the ask is given up. */
+export const askTimeLimitMs = 10_000;
+
+/** `work`'s result, or null once `limitMs` has passed; a late failure is then ignored. */
+async function within<T>(work: Promise<T>, limitMs: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), limitMs)));
+  work.catch(() => {});
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** Members with an ask running in this process: a second at once is told to wait. */
 const running = new Set<string>();
@@ -93,7 +110,13 @@ export async function runAsk(
     // and only its check holds when asks arrive at once.
     if ((await questions.asksToday(acting)) >= limit) return { kind: "limit", limit };
 
-    const found = await match(caps, words, embedder, dependencies.settings);
+    // Past the time limit the ask is unavailable and nothing is recorded; the member may ask again
+    // at once, as the finally below frees them.
+    const found = await within(
+      match(caps, words, embedder, dependencies.settings),
+      dependencies.timeLimitMs ?? askTimeLimitMs,
+    );
+    if (!found) return { kind: "unavailable" };
     let result: AskResult = { kind: "not_answered" };
     let input:
       | { outcome: "answered"; faqId: string }
