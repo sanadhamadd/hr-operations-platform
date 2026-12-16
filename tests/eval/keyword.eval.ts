@@ -8,7 +8,7 @@ import { keywordSearch } from "@/lib/data/access/retrieval";
 import { loadEvalStore, type EvalStore } from "../data/eval-loader";
 import { askAll, reportFor, type Retriever } from "./harness";
 import { readEvalSet } from "./set";
-import { thresholds } from "./thresholds";
+import { thresholdFor, thresholds } from "./thresholds";
 
 // The access modules are server-only; outside Next.js the marker would throw.
 vi.mock("server-only", () => ({}));
@@ -20,7 +20,9 @@ vi.mock("server-only", () => ({}));
  */
 
 const holdout = process.env.EVAL_HOLDOUT === "1";
-const set = readEvalSet(process.env.EVAL_SET_DIR || undefined);
+const setDirectory = process.env.EVAL_SET_DIR || undefined;
+const set = readEvalSet(setDirectory);
+const dev = !holdout && !setDirectory;
 const retriever: Retriever = { name: "keyword", model: null, search: keywordSearch };
 const out =
   process.env.EVAL_OUT ||
@@ -37,25 +39,15 @@ afterAll(async () => {
 });
 
 it("gives the same numbers twice, leaks nothing, and writes the report", async () => {
-  const first = reportFor(
-    set,
-    store,
-    retriever,
-    thresholds.keyword,
-    await askAll(set, store, retriever),
-    {
-      holdout,
-    },
-  );
+  const outcomes = await askAll(set, store, retriever);
+  const first = reportFor(set, store, retriever, thresholds.keyword, outcomes, { holdout });
   const second = reportFor(
     set,
     store,
     retriever,
     thresholds.keyword,
     await askAll(set, store, retriever),
-    {
-      holdout,
-    },
+    { holdout },
   );
 
   expect(second.metrics).toEqual(first.metrics);
@@ -65,9 +57,16 @@ it("gives the same numbers twice, leaks nothing, and writes the report", async (
     writeFileSync(out, `${JSON.stringify(first, null, 2)}\n`);
   }
   console.log(
-    JSON.stringify({ set: first.set, retriever: first.retriever, metrics: first.metrics }),
+    JSON.stringify({
+      set: first.set,
+      retriever: first.retriever,
+      metrics: first.metrics,
+      ...(dev ? { ruleThreshold: thresholdFor(outcomes) } : {}),
+    }),
   );
   expect(first.metrics.audienceLeaks).toBe(0);
+  // The recorded threshold still follows the rule on the dev set.
+  if (dev) expect(thresholds.keyword.high).toBe(thresholdFor(outcomes));
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

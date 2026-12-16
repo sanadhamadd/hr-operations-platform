@@ -1,0 +1,174 @@
+{
+  "set": "dev",
+  "setVersion": "34576243f8d0",
+  "retriever": "hybrid",
+  "model": "bge-small-en-v1.5-q8@ea104dacec62",
+  "thresholds": {
+    "high": 1.0001
+  },
+  "commit": "c84a3a3560",
+  "counts": {
+    "questions": 309,
+    "byType": {
+      "paraphrase": 135,
+      "hard_negative": 60,
+      "audience": 49,
+      "policy": 45,
+      "off_topic": 20
+    }
+  },
+  "metrics": {
+    "questions": 309,
+    "recallAt5": 0.9292,
+    "highBandPrecision": null,
+    "highBand": 0,
+    "wrongFaqRate": 0,
+    "duplicateRate": 0,
+    "audienceLeaks": 0,
+    "noneHeld": 1
+  },
+  "gates": {
+    "recallAt5": {
+      "value": 0.9292,
+      "bar": ">= 0.9",
+      "met": true
+    },
+    "highBandPrecision": {
+      "value": null,
+      "bar": ">= 0.95",
+      "met": false
+    },
+    "wrongFaqRate": {
+      "value": 0,
+      "bar": "<= 0.02",
+      "met": true
+    },
+    "duplicateRate": {
+      "value": 0,
+      "bar": "<= 0.05",
+      "met": true
+    },
+    "audienceLeaks": {
+      "value": 0,
+      "bar": "<= 0",
+      "met": true
+    }
+  },
+  "byType": {
+    "paraphrase": {
+      "questions": 135,
+      "recallAt5": 0.9259,
+      "highBandPrecision": null,
+      "highBand": 0,
+      "wrongFaqRate": 0,
+      "duplicateRate": 0,
+      "audienceLeaks": 0,
+      "noneHeld": null
+    },
+    "hard_negative": {
+      "questions": 60,
+      "recallAt5": 0.8611,
+      "highBandPrecision": null,
+      "highBand": 0,
+      "wrongFaqRate": 0,
+      "duplicateRate": 0,
+      "audienceLeaks": 0,
+      "noneHeld": 1
+    },
+    "audience": {
+      "questions": 49,
+      "recallAt5": 1,
+      "highBandPrecision": null,
+      "highBand": 0,
+      "wrongFaqRate": 0,
+      "duplicateRate": 0,
+      "audienceLeaks": 0,
+      "noneHeld": 1
+    },
+    "policy": {
+      "questions": 45,
+      "recallAt5": 0.9556,
+      "highBandPrecision": null,
+      "highBand": 0,
+      "wrongFaqRate": 0,
+      "duplicateRate": 0,
+      "audienceLeaks": 0,
+      "noneHeld": null
+    },
+    "off_topic": {
+      "questions": 20,
+      "recallAt5": null,
+      "highBandPrecision": null,
+      "highBand": 0,
+      "wrongFaqRate": 0,
+      "duplicateRate": 0,
+      "audienceLeaks": 0,
+      "noneHeld": 1
+    }
+  },
+  "misses": [
+    "68fa6d9f8d payroll: \"what is my yearly holiday entitlement\" expects faq:annual-allowance; got faq:public-holidays 0.9621, faq:annual-cash-out 0.9405, faq:notice-period 0.9262",
+    "0ee17fd04e payroll: \"number of annual leave days per year\" expects faq:annual-allowance; got faq:annual-carry-over 0.9766, policy:annual-leave#Allowance 0.9761, faq:annual-allowance 0.9761",
+    "a7569b5710 engineering: \"carrying over unused vacation days\" expects faq:annual-carry-over; got policy:annual-leave#Carry over 1, faq:annual-carry-over 0.9839, faq:annual-cash-out 0.9262",
+    "ff3aee5ecf engineering: \"process for booking vacation\" expects faq:annual-booking; got policy:business-travel#Booking 1, faq:travel-booking 0.9839, faq:annual-booking 0.9534",
+    "af65643c28 payroll: \"can I take tomorrow off\" expects faq:annual-short-notice; got faq:unpaid-leave 1, faq:annual-short-notice 0.9839, faq:annual-cash-out 0.9327",
+    "488f55de96 payroll: \"reporting a sickness absence on the first day\" expects faq:sick-reporting; got policy:sickness-absence#Reporting sickness 1, faq:sick-reporting 0.9839, faq:sick-certificate 0.9607",
+    "adadfe9b3e engineering: \"when is a fit note from the doctor required\" expects faq:sick-certificate; got policy:sickness-absence#Fit notes 1, faq:sick-certificate 0.9839, faq:sick-during-leave 0.9683",
+    "e997e94058 payroll: \"do I still get my salary when I'm ill\" expects faq:sick-pay; got faq:sick-reporting 0.9841, faq:sick-during-leave 0.9685, faq:payday 0.9314",
+    "c4ee516146 engineering: \"fell ill on holiday\" expects faq:sick-during-leave; got faq:annual-booking 0.9761, faq:sick-reporting 0.9621, faq:sick-during-leave 0.9552",
+    "4b39dec402 payroll: \"time off when I have a baby as the mother\" expects faq:maternity-leave; got policy:overtime#Time off in lieu 0.9841, policy:sickness-absence#Medical appointments 0.9485, faq:study-leave 0.9049",
+    "c6fd9f7bee payroll: \"time off after a death in the family\" expects faq:bereavement-leave; got policy:family-leave#Returning part-time 0.9919, policy:overtime#Time off in lieu 0.9761, faq:bereavement-leave 0.9552",
+    "81e1af96ff engineering: \"taking leave without pay\" expects faq:unpaid-leave; got policy:annual-leave#Leave during notice 0.9841, faq:unpaid-leave 0.9839, faq:annual-cash-out 0.9621",
+    "3528b17441 engineering: \"how long do I have to submit expenses\" expects faq:expenses-deadline; got faq:expenses-claim 0.9919, faq:annual-booking 0.8663, faq:home-office-equipment 0.8656",
+    "ab29dbcadd engineering: \"claiming for driving my car to a client\" expects faq:mileage-rate; got policy:expenses#Client entertainment 0.9919, faq:mileage-rate 0.9841, faq:expenses-deadline 0.9685",
+    "c42f7b760d engineering: \"broadband allowance for remote workers\" expects faq:internet-allowance; got faq:work-from-home-days 0.9919, faq:internet-allowance 0.9841, policy:remote-work#Workspace safety 0.9685",
+    "6434b8f165 engineering: \"is my wifi at home reimbursed\" expects faq:internet-allowance; got faq:home-office-equipment 0.9919, faq:internet-allowance 0.9919, faq:travel-booking 0.9113",
+    "e2f4007405 payroll: \"booking travel for a client visit\" expects faq:travel-booking; got policy:business-travel#Booking 1, faq:travel-booking 0.9839, policy:expenses#Client entertainment 0.9607",
+    "0c3e48d079 payroll: \"can I upgrade from economy on long flights\" expects faq:business-class; got policy:business-travel#Booking 1, faq:business-class 0.9839, faq:travel-booking 0.9327",
+    "01df9e9feb engineering: \"hybrid working days allowed\" expects faq:work-from-home-days; got policy:remote-work#Hybrid pattern 0.9919, faq:internet-allowance 0.9552, policy:remote-work#Working abroad 0.9262",
+    "baf50445dd payroll: \"request to work part-time\" expects faq:flexible-working-request; got policy:family-leave#Returning part-time 1, faq:flexible-working-request 0.9612, faq:annual-booking 0.9462",
+    "6685ac9c76 engineering: \"what date do I get my wages\" expects faq:payday; got faq:payslips 0.9839, faq:tax-statement 0.9766, faq:resigning 0.9019",
+    "8e8526d5f1 engineering: \"pay date\" expects faq:payday; got policy:pay-and-benefits#Pay dates 0.9839, faq:payslips 0.9683, policy:leaving#Final pay 0.9621",
+    "968a57333b payroll: \"how do I see my salary statement\" expects faq:payslips; got faq:tax-statement 0.9919, faq:overpayment-correction 0.9387, faq:expenses-claim 0.9038",
+    "d3d57b9e3b engineering: \"do I get paid for extra hours\" expects faq:overtime-pay; got faq:payday 0.9919, policy:business-travel#Travel time 0.9841, faq:public-holidays 0.9385",
+    "ad42fe7819 engineering: \"am I compensated for working late\" expects faq:overtime-pay; got faq:jury-service 0.9077, policy:overtime#Night work 0.9041, faq:payday 0.9013",
+    "e8eadd4bb7 payroll: \"how much notice do I have to give\" expects faq:notice-period; got faq:resigning 1, faq:annual-allowance 0.9541, faq:bereavement-leave 0.9178",
+    "37697c7763 payroll: \"how long is the notice\" expects faq:notice-period; got faq:resigning 0.9839, faq:notice-period 0.9621, policy:annual-leave#Leave during notice 0.9534",
+    "7d6cd98c3c engineering: \"I want to quit, what do I do\" expects faq:resigning; got faq:equipment-return 0.9766, faq:sick-reporting 0.9761, faq:resigning 0.9621",
+    "47eade300d payroll: \"a vendor sent me a present, can I keep it\" expects faq:supplier-gifts; got faq:annual-cash-out 0.9839, faq:supplier-gifts 0.9357, faq:annual-carry-over 0.9113",
+    "4ee4e41317 engineering: \"I sent personal data to the wrong person\" expects faq:data-breach; got policy:data-protection#Subject access requests 0.9766, policy:data-protection#Personal devices 0.9766, policy:data-protection#Retention 0.9761",
+    "138311a938 payroll: \"secondary parent leave weeks\" expects faq:paternity-leave; got policy:family-leave#Secondary carer leave 0.9919, faq:shared-parental-leave 0.9919, faq:maternity-leave 0.9607",
+    "b56aeff0f1 engineering: \"leave for the birth mother, not paternity\" expects faq:maternity-leave; got faq:adoption-leave 1, faq:paternity-leave 0.9839, policy:family-leave#Primary carer leave 0.9683",
+    "01ee979aee payroll: \"sick leave days per year, not annual leave\" expects faq:sick-pay; got faq:sick-during-leave 1, policy:annual-leave#Allowance 0.9683, faq:annual-carry-over 0.9541",
+    "2598646ae7 payroll: \"how many sick days, not holidays\" expects faq:sick-pay; got faq:sick-during-leave 1, faq:annual-allowance 0.9685, faq:sick-certificate 0.9612",
+    "465ed9a939 engineering: \"holiday allowance, not sick leave\" expects faq:annual-allowance; got policy:annual-leave#Allowance 1, faq:public-holidays 0.9761, faq:sick-during-leave 0.9761",
+    "c238790da2 engineering: \"can I be paid for holidays rather than carry them over\" expects faq:annual-cash-out; got faq:annual-carry-over 0.9919, policy:annual-leave#Carry over 0.9692, faq:annual-cash-out 0.9683",
+    "193ab8b596 payroll: \"I don't want money for my holidays, I want to keep them for next year\" expects faq:annual-carry-over; got faq:annual-cash-out 0.9919, faq:annual-carry-over 0.9766, faq:annual-allowance 0.9612",
+    "27f76d4034 engineering: \"home broadband costs, not a desk or chair\" expects faq:internet-allowance; got faq:home-office-equipment 1, policy:remote-work#Workspace safety 0.9761, faq:internet-allowance 0.9215",
+    "ac3e57351b payroll: \"money for a course, not time off\" expects faq:training-budget; got faq:study-leave 0.9919, faq:training-budget 0.9692, policy:overtime#Time off in lieu 0.9541",
+    "af910f4a74 engineering: \"how long my notice lasts, not how to resign\" expects faq:notice-period; got faq:resigning 1, faq:notice-period 0.9685, policy:annual-leave#Leave during notice 0.9683",
+    "f9bc5ef56d payroll: \"extra hours paid, not on-call\" expects faq:overtime-pay; got policy:business-travel#Travel time 1, faq:jury-service 0.9541, policy:overtime#Time off in lieu 0.9327",
+    "8f2a1fa263 engineering: \"leave without pay, not holiday\" expects faq:unpaid-leave; got faq:public-holidays 1, faq:annual-cash-out 0.9612, policy:leaving#Final pay 0.9137",
+    "a8d286ede2 engineering: \"unpaid time off rather than annual leave\" expects faq:unpaid-leave; got policy:overtime#Time off in lieu 0.9841, faq:unpaid-leave 0.9621, policy:annual-leave#Allowance 0.9612",
+    "fef3dad8fb payroll: \"leave after a funeral, not sick leave\" expects faq:bereavement-leave; got faq:sick-during-leave 0.9685, policy:leaving#Final pay 0.9685, faq:bereavement-leave 0.9552",
+    "de60b3621c engineering: \"doctor's note for being ill, not for a dentist appointment\" expects faq:sick-certificate; got policy:sickness-absence#Fit notes 0.9919, faq:sick-during-leave 0.9766, faq:sick-certificate 0.9761",
+    "3e5b062460 engineering: \"my monthly payslip, not the annual tax statement\" expects faq:payslips; got faq:tax-statement 1, faq:payslips 0.9839, policy:expenses#Corporate cards 0.9462",
+    "6149e723e6 payroll: \"an employee was paid too much, how do we fix it\" expects faq:overpayment-correction; got faq:payday 0.9841, faq:overpayment-correction 0.9552, faq:sick-pay 0.9314",
+    "4c323eefdd payroll: \"pro rata leave for someone joining mid-year\" expects policy:annual-leave#Leave year; got faq:annual-allowance 1, policy:annual-leave#Leave year 0.9761, faq:annual-carry-over 0.9327",
+    "cbff00f868 engineering: \"can I be made to use my leave while serving notice\" expects policy:annual-leave#Leave during notice; got faq:resigning 0.9766, faq:annual-carry-over 0.9761, policy:annual-leave#Leave during notice 0.9552",
+    "11d6e0a22c payroll: \"can I work a few days while on leave with my baby\" expects policy:family-leave#Keeping in touch days; got faq:work-from-home-days 0.9472, faq:shared-parental-leave 0.942, faq:annual-carry-over 0.9314",
+    "296112a133 payroll: \"I lost the receipt for a work purchase\" expects policy:expenses#Lost receipts; got faq:expenses-claim 0.9919, policy:expenses#Lost receipts 0.9919, faq:travel-booking 0.9137",
+    "5380e92130 engineering: \"what standard of hotel can I book\" expects policy:business-travel#Hotels; got faq:travel-booking 1, policy:business-travel#Hotels 0.9761, policy:business-travel#Booking 0.9612",
+    "59734f174d engineering: \"do I have to be online at 9am\" expects policy:remote-work#Core hours; got faq:on-call-rest 0.9761, faq:equipment-return 0.9621, faq:sick-reporting 0.9534",
+    "873bf1c938 payroll: \"can I work from Spain for a few weeks\" expects policy:remote-work#Working abroad; got faq:work-from-home-days 0.9841, faq:unpaid-leave 0.9458, policy:remote-work#Working abroad 0.9296",
+    "d534b39186 payroll: \"can I have a second job\" expects policy:code-of-conduct#Conflicts of interest; got faq:unpaid-leave 0.9841, faq:annual-cash-out 0.9621, faq:annual-carry-over 0.8656",
+    "bc4e89e651 payroll: \"how do I report bullying\" expects policy:code-of-conduct#Dignity at work; got faq:sick-reporting 0.9839, faq:data-breach 0.9766, policy:code-of-conduct#Dignity at work 0.9692",
+    "cd72b2ac66 payroll: \"what is the hybrid working policy on home days\" expects faq:work-from-home-days; got policy:remote-work#Hybrid pattern 1, faq:internet-allowance 0.9839, faq:work-from-home-days 0.9394",
+    "df780c3c83 payroll: \"is working extra hours paid at a higher rate\" expects faq:overtime-pay; got policy:overtime#Night work 0.9919, policy:business-travel#Travel time 0.9841, faq:overtime-pay 0.9761",
+    "084e4be4a9 payroll: \"I lost a laptop with customer data on it\" expects faq:data-breach; got policy:data-protection#Personal devices 1, faq:equipment-return 0.9761, policy:expenses#Lost receipts 0.9685",
+    "d377904d26 engineering: \"how to book holiday, not how much I have\" expects faq:annual-booking; got faq:annual-allowance 0.9766, faq:annual-booking 0.9472, faq:travel-booking 0.9314",
+    "8f6ed35217 engineering: \"flight class on a long trip, not who books it\" expects faq:business-class; got faq:travel-booking 0.9919, faq:business-class 0.9841, policy:business-travel#Booking 0.9761",
+    "5684338350 engineering: \"the date salary arrives, not the payslip\" expects faq:payday; got faq:payslips 1, policy:pay-and-benefits#Pay dates 0.9761, faq:salary-review 0.9531",
+    "2a668976ab payroll: \"annual bonus, not the salary review\" expects faq:bonus; got faq:salary-review 0.9919, faq:bonus 0.9919, faq:tax-statement 0.9458"
+  ]
+}

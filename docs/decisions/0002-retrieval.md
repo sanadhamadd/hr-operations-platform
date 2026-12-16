@@ -1,0 +1,51 @@
+# 0002: Vector search as the retriever, with hybrid kept for comparison
+
+- **Status:** Proposed. Dev numbers only; the holdout run is still to come.
+- **Scope:** which retriever finds the FAQs and policy sections for a member's question.
+
+## Context
+
+Three retrievers sit behind one interface, each filtering by the reader's audiences inside the search itself and
+answering every hit from its source as the reader may read it now:
+
+- **keyword:** the `$search` index over the chunks' text;
+- **vector:** the `$vectorSearch` index over the chunks' embeddings from a local model, `bge-small-en-v1.5`,
+  quantised;
+- **hybrid:** both, fused by reciprocal rank (k = 60) in the application, since the local MongoDB has no
+  `$rankFusion`.
+
+Each is measured on the labelled dev set. One rule sets each retriever's confidence threshold, so none is compared
+at a hand-picked cut-off: the lowest top score at which confidently wrong FAQs stay within 1% of the questions.
+
+## Decision
+
+Vector search, by the rule set before the numbers were seen: hybrid is adopted only if its recall@5 beats both
+others without a lower high-band precision; otherwise the higher recall@5 wins, then the higher precision.
+
+| Retriever | Recall@5  | High-band precision | Wrong FAQ | Duplicates |
+| --------- | --------- | ------------------- | --------- | ---------- |
+| keyword   | 86.67%    | 86.36%              | 0.97%     | 0.00%      |
+| vector    | 96.25%    | 90.24%              | 0.97%     | 0.00%      |
+| hybrid    | about 93% | none answered       | 0.00%     | 0.00%      |
+
+The full table, with thresholds and commits, is
+[`tests/eval/reports/comparison.md`](../../tests/eval/reports/comparison.md), written from the committed reports.
+
+Hybrid finds fewer targets in its top 5 than vector alone. Its recall moves by one question between runs (92.92%
+to 93.33%), since the keyword ranking it draws on breaks ties below the top results by ids that each loaded corpus
+gets afresh; the committed report holds one such run. Its fused score, which only says where a source ranked,
+also gives no usable confidence: even a source ranked first by both searches is a wrong FAQ for 11% of the questions, so the rule leaves hybrid with no confident answers. Hybrid stays in the
+code and in the evaluation, so it can be measured again when the corpus or the model changes.
+
+## Not decided yet
+
+- **The holdout.** The chosen retriever is run once on the holdout set; its numbers are added here.
+- **The 0.95 precision gate.** Vector's high-band precision is 90.24% on dev, below the gate. Most confident
+  misses are an FAQ and the policy section on the same topic swapping places, by a small margin. The guards
+  that could close the gap belong where answers are shown: answering only when the top result leads the second
+  by a margin, answering only when keyword search agrees, and answering repeated questions from their question
+  group. Their dev numbers are in the comparison's appendix; a guard is set on dev data only and confirmed on
+  the holdout. If none reaches the gate while still answering enough questions, the results are shown as
+  suggestions instead of an answer.
+
+<!-- Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. -->
