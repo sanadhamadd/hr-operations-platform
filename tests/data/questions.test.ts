@@ -487,6 +487,27 @@ describe("grouping by meaning", () => {
     expect(again.groupId).toBe(byWords.groupId);
   });
 
+  it("never joins by meaning a question whose words are past their expiry", async () => {
+    const n = newTopic();
+    // Words kept until two minutes from now, then asked about from a clock three minutes on,
+    // before the TTL monitor need have removed them.
+    const start = Date.now();
+    const keptUntil = start + 2 * 60_000;
+    const asked90 = new Date(keptUntil - questionTextRetentionDays * dayMs);
+    const first = await meaningService(() => asked90).recordAsk(
+      as(employee),
+      { text: asked(n), outcome: "not_answered" },
+      { embedder: fake },
+    );
+    await searchable(first.questionId, asked(n));
+    const later = await meaningService(() => new Date(start + 3 * 60_000)).recordAsk(
+      as(colleague),
+      { text: asked(n, 9), outcome: "not_answered" },
+      { embedder: fake },
+    );
+    expect(later.groupId).not.toBe(first.groupId);
+  });
+
   it("never joins a resolved group by meaning", async () => {
     const n = newTopic();
     const first = await ask(employee, asked(n));

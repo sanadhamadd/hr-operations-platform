@@ -74,11 +74,26 @@ days. Searches never read them. Without the model, or when the vector search fai
 words alone.
 
 The threshold is set on the synthetic dev set only, with no holdout and no freeze: a wrong join costs HR a
-glance, not an employee an answer. The rule is the lowest score at which texts meant apart and grouped together
-stay within 1% of all pairs. Texts belong together when they expect the same FAQ or section, or come from one
-entry expecting none. On dev it lands at 0.7887: 410 of 47,586 pairs merged wrongly, in 160 groups for 107
-intended. Grouping still splits 54 of those 107 (50%), far above the 5% the owner set for duplicates: on this
-model, meaning alone does not bring most paraphrases together at a threshold that keeps wrong merges this low.
+glance, not an employee an answer. tests/eval/groups.eval.ts measures it by replaying the question service's
+rule (same words first, then the nearest kept question at or above the threshold, open groups only) over cached
+passage vectors of every dev text, in the set's order; it is not a run of the service, whose data tests hold it
+to the same rule. Texts belong together when they expect the same FAQ or section, or come from one entry
+expecting none: 309 texts in 107 intended groups.
+
+The rule is the lowest score at which texts meant apart and grouped together stay within 1% of all pairs. On dev
+it lands at 0.7887. Lower thresholds trade wrong merges for fewer split groups, but none comes near the 5% the
+owner set for duplicates:
+
+| Threshold | Groups | Pairs wrongly merged | Intended groups split |
+| --------- | ------ | -------------------- | --------------------- |
+| 0.7       | 50     | 8,555 (17.98%)       | 36 of 107 (33.6%)     |
+| 0.725     | 70     | 5,368 (11.28%)       | 38 of 107 (35.5%)     |
+| 0.75      | 102    | 2,228 (4.68%)        | 43 of 107 (40.2%)     |
+| 0.775     | 138    | 1,267 (2.66%)        | 51 of 107 (47.7%)     |
+| 0.7887    | 160    | 410 (0.86%)          | 54 of 107 (50.5%)     |
+
+On this model, meaning alone roughly halves the duplicates HR would see and no more; whether that is worth
+having, or the bar should change, is the owner's decision.
 
 Two questions asked at the same moment can each open a group, since neither sees the other's vector; the
 nearest search looks at the 50 nearest kept questions, so a join is missed when all 50 sit in resolved groups.

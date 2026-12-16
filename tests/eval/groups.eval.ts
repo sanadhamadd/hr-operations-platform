@@ -35,6 +35,8 @@ if (process.env.EVAL_HOLDOUT === "1" || process.env.EVAL_SET_DIR) {
 
 /** The owner's bar for intended groups split apart, reported, not enforced. */
 const duplicateGate = 0.05;
+/** Thresholds reported beside the rule's, to show what lowering it trades. */
+const tradeOffThresholds = [0.7, 0.725, 0.75, 0.775];
 const report = join(process.cwd(), "tests", "eval", "reports", "groups.json");
 
 let embedder: CachedEmbedder;
@@ -86,6 +88,15 @@ it("groups the dev texts by the committed threshold's rule, and writes the repor
 
   const counts = countsOf(items, replayGroups(items, grouping.joinThreshold));
   const rate = (n: number, of: number) => Math.round((n / of) * 10_000) / 10_000;
+  const tradeOff = [...tradeOffThresholds, grouping.joinThreshold].map((threshold) => {
+    const at = countsOf(items, replayGroups(items, threshold));
+    return {
+      threshold,
+      groups: at.groups,
+      wrongMerges: `${at.wrongMerges} of ${at.pairs} (${rate(at.wrongMerges, at.pairs)})`,
+      split: `${at.duplicated} of ${at.intendedGroups} (${rate(at.duplicated, at.intendedGroups)})`,
+    };
+  });
   mkdirSync(dirname(report), { recursive: true });
   writeFileSync(
     report,
@@ -95,6 +106,9 @@ it("groups the dev texts by the committed threshold's rule, and writes the repor
         model: grouping.model,
         commit: currentCommit(),
         data: "synthetic dev set only; no holdout, no freeze",
+        method:
+          "a replay of the question service's grouping rule over cached passage vectors, " +
+          "not a run of the service",
         rules: groupingRules,
         joinThreshold: grouping.joinThreshold,
         texts: items.length,
@@ -109,6 +123,7 @@ it("groups the dev texts by the committed threshold's rule, and writes the repor
           gate: `<= ${duplicateGate}`,
           met: counts.duplicated / counts.intendedGroups <= duplicateGate,
         },
+        tradeOff,
       },
       null,
       2,
