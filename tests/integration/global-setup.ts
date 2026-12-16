@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -163,117 +163,171 @@ async function attachFirstHr(status: SupabaseStatus, provisionerUrl: string) {
   }
 }
 
+/** Clean-up steps, added as each thing they undo is made, and run in the reverse order. */
+export type Undo = {
+  add: (name: string, run: () => unknown) => void;
+  /**
+   * Runs every step, even after one fails, so one failed removal never leaves the rest behind;
+   * the failures are thrown together, in an error that names the steps that failed.
+   */
+  run: () => Promise<void>;
+};
+
+export function createUndo(): Undo {
+  const steps: { name: string; run: () => unknown }[] = [];
+  return {
+    add: (name, run) => void steps.unshift({ name, run }),
+    run: async () => {
+      const failed: string[] = [];
+      const failures: unknown[] = [];
+      for (const step of steps.splice(0)) {
+        try {
+          await step.run();
+        } catch (error) {
+          failed.push(step.name);
+          failures.push(error);
+        }
+      }
+      if (failures.length > 0) {
+        throw new AggregateError(
+          failures,
+          `The integration teardown failed: ${failed.join(", ")}.`,
+        );
+      }
+    },
+  };
+}
+
+/**
+ * `setUp`'s result; when it throws, every step added so far is undone first, so a failed setup
+ * leaves no account or database behind. A failed clean-up is thrown together with the setup's
+ * own error.
+ */
+export async function undoingOnFailure<T>(undo: Undo, setUp: () => Promise<T>): Promise<T> {
+  try {
+    return await setUp();
+  } catch (error) {
+    try {
+      await undo.run();
+    } catch (undoError) {
+      const named = undoError instanceof Error ? ` ${undoError.message}` : "";
+      throw new AggregateError(
+        [error, undoError],
+        `The integration setup failed, and so did its clean-up.${named}`,
+      );
+    }
+    throw error;
+  }
+}
+
+/** Stops the application and waits, at most 10 seconds, for it to exit. */
+async function stopServer(server: ChildProcess): Promise<void> {
+  if (server.exitCode !== null || server.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => server.once("exit", () => resolve()));
+  server.kill();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, 10_000)))]);
+  clearTimeout(timer);
+}
+
 export default async function setup(project: TestProject) {
   if (!existsSync(join(process.cwd(), ".next", "BUILD_ID"))) {
     throw new Error("Create a production build first: npm run build");
   }
 
   const status = readSupabaseStatus();
-  const { provisionerUrl, indexerUrl, ...mongo } = setUpMongo();
-  // The ask box runs with the local model only where it was fetched by hand; CI never has it,
-  // and the ask box is then unavailable, which its tests check instead.
-  const modelRoot = process.env.EMBEDDING_MODEL_DIR || join(process.cwd(), ".models");
-  const askModelDirectory = existsSync(join(modelRoot, "Xenova", "bge-small-en-v1.5"))
-    ? modelRoot
-    : "";
-  const fixtureHr = await attachFirstHr(status, provisionerUrl);
-  // First, so they are as old as possible by the time a stale-proof check runs.
-  const agedStores = openStores({
-    SUPABASE_URL: status.API_URL,
-    SUPABASE_SECRET_KEY: status.SECRET_KEY,
-    MONGODB_DATABASE: mongoDatabase,
-    MONGODB_PROVISIONER_URL: provisionerUrl,
-  });
-  const aged = await makeAgedSessions(agedStores, {
-    supabaseUrl: status.API_URL,
-    publishableKey: status.PUBLISHABLE_KEY,
-    fixtureManager,
-  });
-  const port = process.env.INTEGRATION_APP_PORT ?? "3100";
-  const appUrl = `http://127.0.0.1:${port}`;
-
-  try {
-    await fetch(appUrl);
-    throw new Error(`Port ${port} is already in use. Set INTEGRATION_APP_PORT to a free port.`);
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("Port")) throw error;
-  }
-
-  const serverLogPath = join(mkdtempSync(join(tmpdir(), "hr-auth-integration-")), "server.log");
-  const log = openSync(serverLogPath, "a");
-
-  // The secret key is deliberately present in the server environment, as it may be in a developer's
-  // .env.local, so the tests can show that the application never exposes it.
-  const server = spawn(
-    process.execPath,
-    ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", port],
-    {
-      env: {
-        ...process.env,
-        NODE_ENV: "production",
-        NEXT_TELEMETRY_DISABLED: "1",
-        SUPABASE_URL: status.API_URL,
-        SUPABASE_PUBLISHABLE_KEY: status.PUBLISHABLE_KEY,
-        SUPABASE_SECRET_KEY: status.SECRET_KEY,
-        ...mongo,
-        EMBEDDING_MODEL_DIR: askModelDirectory,
-        // Low, so the ask box's limit is reached in a few asks.
-        ASK_LIMIT_PER_DAY: "5",
-      },
-      stdio: ["ignore", log, log],
-    },
-  );
-
-  try {
-    await waitForServer(`${appUrl}/login`, 60_000);
-  } catch (error) {
-    server.kill();
-    throw error;
-  }
-
-  project.provide("appUrl", appUrl);
-  project.provide("supabaseUrl", status.API_URL);
-  project.provide("publishableKey", status.PUBLISHABLE_KEY);
-  project.provide("secretKey", status.SECRET_KEY);
-  project.provide("mailpitUrl", status.MAILPIT_URL);
-  project.provide("serverLogPath", serverLogPath);
-  project.provide("mongoDatabase", mongoDatabase);
-  project.provide("provisionerUrl", provisionerUrl);
-  project.provide("appMongoUrl", mongo.MONGODB_URL);
-  project.provide("peopleAdminUrl", mongo.MONGODB_PEOPLE_ADMIN_URL);
-  project.provide("fixtureManager", fixtureManager);
-  project.provide("fixtureHrEmail", fixtureHr.email);
-  project.provide("fixtureHrPassword", fixtureHr.password);
-  project.provide("fixtureHrFactorId", fixtureHr.factorId);
-  project.provide("fixtureHrTotpSecret", fixtureHr.totpSecret);
-  project.provide("agedSessions", aged.sessions);
-  project.provide("indexerUrl", indexerUrl!);
-  project.provide("askModelDirectory", askModelDirectory);
-
-  return async () => {
-    server.kill();
-    // Every step runs even when one before it fails, so a failed removal never leaves the root HR
-    // account or the per-run database behind; the failures are reported together at the end.
-    const failures: unknown[] = [];
-    const step = async (run: () => unknown) => {
-      try {
-        await run();
-      } catch (error) {
-        failures.push(error);
-      }
-    };
-    await step(() => aged.remove());
-    await step(() => agedStores.close());
-    await step(() => fixtureHr.remove());
-    // The per-run database, its users and its data go with the run.
-    await step(() =>
+  const undo = createUndo();
+  return undoingOnFailure(undo, async () => {
+    // The per-run database, its users and its data go with the run. Added first, since a setup that
+    // fails halfway may already have made it; dropping one that was never made does no harm.
+    undo.add("per-run database", () =>
       execFileSync("npm", ["run", "--silent", "data:setup", "--", "--drop-test-database"], {
         env: { ...process.env, MONGODB_DATABASE: mongoDatabase },
         stdio: ["ignore", "pipe", "pipe"],
       }),
     );
-    if (failures.length > 0) throw new AggregateError(failures, "The integration teardown failed.");
-  };
+    const { provisionerUrl, indexerUrl, ...mongo } = setUpMongo();
+    // The ask box runs with the local model only where it was fetched by hand; CI never has it,
+    // and the ask box is then unavailable, which its tests check instead.
+    const modelRoot = process.env.EMBEDDING_MODEL_DIR || join(process.cwd(), ".models");
+    const askModelDirectory = existsSync(join(modelRoot, "Xenova", "bge-small-en-v1.5"))
+      ? modelRoot
+      : "";
+    const fixtureHr = await attachFirstHr(status, provisionerUrl);
+    undo.add("fixture HR account", () => fixtureHr.remove());
+    // First, so they are as old as possible by the time a stale-proof check runs.
+    const agedStores = openStores({
+      SUPABASE_URL: status.API_URL,
+      SUPABASE_SECRET_KEY: status.SECRET_KEY,
+      MONGODB_DATABASE: mongoDatabase,
+      MONGODB_PROVISIONER_URL: provisionerUrl,
+    });
+    undo.add("aged-session stores", () => agedStores.close());
+    const aged = await makeAgedSessions(agedStores, {
+      supabaseUrl: status.API_URL,
+      publishableKey: status.PUBLISHABLE_KEY,
+      fixtureManager,
+    });
+    undo.add("aged-session accounts", () => aged.remove());
+    const port = process.env.INTEGRATION_APP_PORT ?? "3100";
+    const appUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      await fetch(appUrl);
+      throw new Error(`Port ${port} is already in use. Set INTEGRATION_APP_PORT to a free port.`);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Port")) throw error;
+    }
+
+    const serverLogPath = join(mkdtempSync(join(tmpdir(), "hr-auth-integration-")), "server.log");
+    const log = openSync(serverLogPath, "a");
+
+    // The secret key is deliberately present in the server environment, as it may be in a developer's
+    // .env.local, so the tests can show that the application never exposes it.
+    const server = spawn(
+      process.execPath,
+      ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", port],
+      {
+        env: {
+          ...process.env,
+          NODE_ENV: "production",
+          NEXT_TELEMETRY_DISABLED: "1",
+          SUPABASE_URL: status.API_URL,
+          SUPABASE_PUBLISHABLE_KEY: status.PUBLISHABLE_KEY,
+          SUPABASE_SECRET_KEY: status.SECRET_KEY,
+          ...mongo,
+          EMBEDDING_MODEL_DIR: askModelDirectory,
+          // Low, so the ask box's limit is reached in a few asks.
+          ASK_LIMIT_PER_DAY: "5",
+        },
+        stdio: ["ignore", log, log],
+      },
+    );
+    undo.add("application server", () => stopServer(server));
+
+    await waitForServer(`${appUrl}/login`, 60_000);
+
+    project.provide("appUrl", appUrl);
+    project.provide("supabaseUrl", status.API_URL);
+    project.provide("publishableKey", status.PUBLISHABLE_KEY);
+    project.provide("secretKey", status.SECRET_KEY);
+    project.provide("mailpitUrl", status.MAILPIT_URL);
+    project.provide("serverLogPath", serverLogPath);
+    project.provide("mongoDatabase", mongoDatabase);
+    project.provide("provisionerUrl", provisionerUrl);
+    project.provide("appMongoUrl", mongo.MONGODB_URL);
+    project.provide("peopleAdminUrl", mongo.MONGODB_PEOPLE_ADMIN_URL);
+    project.provide("fixtureManager", fixtureManager);
+    project.provide("fixtureHrEmail", fixtureHr.email);
+    project.provide("fixtureHrPassword", fixtureHr.password);
+    project.provide("fixtureHrFactorId", fixtureHr.factorId);
+    project.provide("fixtureHrTotpSecret", fixtureHr.totpSecret);
+    project.provide("agedSessions", aged.sessions);
+    project.provide("indexerUrl", indexerUrl!);
+    project.provide("askModelDirectory", askModelDirectory);
+
+    return () => undo.run();
+  });
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

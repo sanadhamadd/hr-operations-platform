@@ -7,6 +7,7 @@ import { keywordSearch } from "@/lib/data/access/retrieval";
 
 import { loadEvalStore, type EvalStore } from "../data/eval-loader";
 import { askAll, reportFor, type Retriever } from "./harness";
+import { resultPath } from "./matching-rules";
 import { readEvalSet } from "./set";
 import { thresholdFor, thresholds } from "./thresholds";
 
@@ -15,8 +16,9 @@ vi.mock("server-only", () => ({}));
 
 /*
  * The keyword retriever over an evaluation set: the dev set unless EVAL_SET_DIR names another.
- * With EVAL_HOLDOUT=1 only the metrics are printed or written, never a question or a result.
- * The report goes to EVAL_OUT, or for the dev set to tests/eval/reports/keyword.json.
+ * A run on any set but dev, with or without EVAL_HOLDOUT=1, prints or writes only the metrics,
+ * never a question or a result. The report goes to EVAL_OUT, a file outside the repository, or
+ * for the dev set without it to tests/eval/reports/keyword.json.
  */
 
 const holdout = process.env.EVAL_HOLDOUT === "1";
@@ -24,11 +26,17 @@ const setDirectory = process.env.EVAL_SET_DIR || undefined;
 const set = readEvalSet(setDirectory);
 const dev = !holdout && !setDirectory;
 const retriever: Retriever = { name: "keyword", model: null, search: keywordSearch };
+const requested = process.env.EVAL_OUT || undefined;
+// Without EVAL_OUT a run on another set only prints its metrics.
 const out =
-  process.env.EVAL_OUT ||
-  (holdout || setDirectory
-    ? undefined
-    : join(process.cwd(), "tests", "eval", "reports", "keyword.json"));
+  dev || requested
+    ? resultPath({
+        dev,
+        requested,
+        devReport: join(process.cwd(), "tests", "eval", "reports", "keyword.json"),
+        repository: process.cwd(),
+      })
+    : undefined;
 
 let store: EvalStore;
 
@@ -42,14 +50,14 @@ afterAll(async () => {
 
 it("gives the same numbers twice, leaks nothing, and writes the report", async () => {
   const outcomes = await askAll(set, store, retriever);
-  const first = reportFor(set, store, retriever, thresholds.keyword, outcomes, { holdout });
+  const first = reportFor(set, store, retriever, thresholds.keyword, outcomes, { holdout: !dev });
   const second = reportFor(
     set,
     store,
     retriever,
     thresholds.keyword,
     await askAll(set, store, retriever),
-    { holdout },
+    { holdout: !dev },
   );
 
   expect(second.metrics).toEqual(first.metrics);

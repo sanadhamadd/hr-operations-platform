@@ -8,6 +8,7 @@ import { vectorSearch } from "@/lib/data/access/retrieval";
 import { loadEvalStore, loadLocalEmbedder, localModel, type EvalStore } from "../data/eval-loader";
 import { createCachedEmbedder, type CachedEmbedder } from "./embedding-cache";
 import { askAll, reportFor, type Retriever } from "./harness";
+import { resultPath } from "./matching-rules";
 import { readEvalSet } from "./set";
 import { thresholdFor, thresholds } from "./thresholds";
 
@@ -29,11 +30,17 @@ const dev = !holdout && !setDirectory;
 const cacheFile =
   process.env.EVAL_EMBEDDINGS ||
   join(process.cwd(), "tests", "eval", "embeddings", `${localModel.id}.json`);
+const requested = process.env.EVAL_OUT || undefined;
+// Without EVAL_OUT a run on another set only prints its metrics.
 const out =
-  process.env.EVAL_OUT ||
-  (holdout || setDirectory
-    ? undefined
-    : join(process.cwd(), "tests", "eval", "reports", "vector.json"));
+  dev || requested
+    ? resultPath({
+        dev,
+        requested,
+        devReport: join(process.cwd(), "tests", "eval", "reports", "vector.json"),
+        repository: process.cwd(),
+      })
+    : undefined;
 
 let store: EvalStore;
 let embedder: CachedEmbedder;
@@ -68,14 +75,14 @@ afterAll(async () => {
 
 it("gives the same numbers twice, leaks nothing, and writes the report", async () => {
   const outcomes = await askAll(set, store, retriever);
-  const first = reportFor(set, store, retriever, thresholds.vector, outcomes, { holdout });
+  const first = reportFor(set, store, retriever, thresholds.vector, outcomes, { holdout: !dev });
   const second = reportFor(
     set,
     store,
     retriever,
     thresholds.vector,
     await askAll(set, store, retriever),
-    { holdout },
+    { holdout: !dev },
   );
 
   expect(second.metrics).toEqual(first.metrics);

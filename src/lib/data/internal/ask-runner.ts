@@ -2,6 +2,8 @@ import type { AskFaq, AskResult, SettleResult } from "../access/ask";
 import { actingUserFor } from "../access/acting-user";
 import { getFaq } from "../access/faqs";
 import { match, type MatchSettings } from "../access/matching";
+import { grouping as groupingSetting, type Grouping } from "@/lib/matching/grouping";
+
 import type { Embedder } from "./embeddings";
 import { questionLimits } from "./migrations/0017-questions";
 import { assertCapabilities, DataUnavailable, type Capabilities } from "./policy";
@@ -14,8 +16,8 @@ import { QuestionServiceError, type QuestionService } from "./privileged/questio
  * page can match with other bands.
  *
  * An ask is refused before it costs anything, in this order: words too short or too long, asking
- * unavailable, another ask of the same member still running here, and the day's limit; only then
- * is the question embedded and matched. Each FAQ the match names is read again for this asker,
+ * unavailable, another ask of the same member still running here, the day's limit, and too many
+ * matches already running in this process; only then is the question embedded and matched. Each FAQ the match names is read again for this asker,
  * and only those that read are shown and recorded.
  */
 
@@ -40,10 +42,27 @@ export type AskDependencies = {
   dailyLimit: number | null;
   /** How long embedding and matching may take; askTimeLimitMs unless a test sets it. */
   timeLimitMs?: number;
+  /** How long a timed-out match may still hold its member and slot; askHoldCeilingMs unless set. */
+  holdCeilingMs?: number;
+  /** How many matches may run at once in this process; askMatchCap unless a test sets it. */
+  matchCap?: number;
 };
 
 /** How long a question's embedding and match may take before the ask is given up. */
 export const askTimeLimitMs = 10_000;
+
+/**
+ * How long a match that outlived its time limit keeps its member busy and its slot taken. The
+ * model call cannot be cancelled, so until it settles a new ask would only add to the load; past
+ * this ceiling the member and the slot are freed anyway, so a hung call never locks anyone out.
+ */
+export const askHoldCeilingMs = 60_000;
+
+/**
+ * Matches that may run at once in this process, timed-out ones still running included: each
+ * embeds on the server's CPU, so more at once only make every ask slower.
+ */
+export const askMatchCap = 4;
 
 /** `work`'s result, or null once `limitMs` has passed; a late failure is then ignored. */
 async function within<T>(work: Promise<T>, limitMs: number): Promise<T | null> {
@@ -59,6 +78,22 @@ async function within<T>(work: Promise<T>, limitMs: number): Promise<T | null> {
 
 /** Members with an ask running in this process: a second at once is told to wait. */
 const running = new Set<string>();
+/** Matches running in this process, timed-out ones included until they settle or the ceiling. */
+let matching = 0;
+
+/** Calls `free` once, when `work` settles or `ceilingMs` passes, whichever comes first. */
+function freeWhenSettled(work: Promise<unknown>, ceilingMs: number, free: () => void): void {
+  let freed = false;
+  const once = () => {
+    if (freed) return;
+    freed = true;
+    clearTimeout(timer);
+    free();
+  };
+  const timer = setTimeout(once, ceilingMs);
+  timer.unref?.();
+  work.then(once, once);
+}
 
 /** The words the asker typed, spaces collapsed, as the question service will keep them. */
 function wordsOf(text: unknown): string | { reason: "too_short" | "too_long" } {
@@ -103,6 +138,8 @@ export async function runAsk(
   const member = caps.authUserId;
   if (running.has(member)) return { kind: "busy" };
   running.add(member);
+  // Set when the match outlives its time limit: the member is then freed only once it settles.
+  let stillMatching: Promise<void> | null = null;
   try {
     const questions = dependencies.questions();
     const acting = actingUserFor(caps);
@@ -110,13 +147,25 @@ export async function runAsk(
     // and only its check holds when asks arrive at once.
     if ((await questions.asksToday(acting)) >= limit) return { kind: "limit", limit };
 
-    // Past the time limit the ask is unavailable and nothing is recorded; the member may ask again
-    // at once, as the finally below frees them.
-    const found = await within(
-      match(caps, words, embedder, dependencies.settings),
-      dependencies.timeLimitMs ?? askTimeLimitMs,
+    // The slot is checked and taken with no await between, so two asks cannot both take the last.
+    if (matching >= (dependencies.matchCap ?? askMatchCap)) return { kind: "busy" };
+    matching += 1;
+    const work = Promise.resolve().then(() => match(caps, words, embedder, dependencies.settings));
+    // The slot is freed only when the match itself ends, even past the time limit, or at the
+    // ceiling; `ended` then frees a member whose ask gave up on it.
+    const ended = new Promise<void>((resolve) =>
+      freeWhenSettled(work, dependencies.holdCeilingMs ?? askHoldCeilingMs, () => {
+        matching -= 1;
+        resolve();
+      }),
     );
-    if (!found) return { kind: "unavailable" };
+    // Past the time limit the ask is unavailable and nothing is recorded; the member stays busy
+    // until the match running on settles (see the finally below).
+    const found = await within(work, dependencies.timeLimitMs ?? askTimeLimitMs);
+    if (!found) {
+      stillMatching = ended;
+      return { kind: "unavailable" };
+    }
     let result: AskResult = { kind: "not_answered" };
     let input:
       | { outcome: "answered"; faqId: string }
@@ -155,7 +204,11 @@ export async function runAsk(
     if (error instanceof DataUnavailable) return { kind: "unavailable" };
     throw error;
   } finally {
-    running.delete(member);
+    if (stillMatching) {
+      void stillMatching.then(() => running.delete(member));
+    } else {
+      running.delete(member);
+    }
   }
 }
 
@@ -169,6 +222,8 @@ export async function runSettle(
     questions: () => Pick<QuestionService, "settleAsk">;
     /** The model, to group a question sent to HR by meaning; without it, by its words. */
     embedder?: () => Promise<Embedder | null>;
+    /** The question service's grouping setting; grouping.ts's unless a test sets its own. */
+    grouping?: Grouping;
   },
 ): Promise<SettleResult> {
   assertCapabilities(caps);
@@ -178,10 +233,12 @@ export async function runSettle(
   }
   if (choice === "answered" && typeof faqId !== "string") return { kind: "refused" };
   try {
-    // The model is only for grouping: a load that takes too long leaves the question grouped by
-    // its words, as the question service does with a slow embed or search.
+    // The model is only for grouping by meaning: with that off it is never waited for, and a load
+    // that takes too long leaves the question grouped by its words, as the question service does
+    // with a slow embed or search.
+    const byMeaning = (dependencies.grouping ?? groupingSetting).joinThreshold !== null;
     const embedder =
-      choice === "sent_to_hr" && dependencies.embedder
+      choice === "sent_to_hr" && byMeaning && dependencies.embedder
         ? await Promise.race([
             dependencies.embedder(),
             new Promise<null>((resolve) => {

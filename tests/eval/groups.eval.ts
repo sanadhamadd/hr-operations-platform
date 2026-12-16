@@ -16,6 +16,7 @@ import {
   replayGroups,
   type GroupedText,
 } from "./groups-rules";
+import { resultPath } from "./matching-rules";
 import { devSetDirectory } from "./set";
 
 // The evaluation loader reaches server-only modules; outside Next.js the marker would throw.
@@ -38,7 +39,13 @@ if (process.env.EVAL_HOLDOUT === "1" || process.env.EVAL_SET_DIR) {
 
 /** The owner's bar for intended groups split apart, reported, not enforced. */
 const duplicateGate = 0.05;
-const report = join(process.cwd(), "tests", "eval", "reports", "groups.json");
+// EVAL_OUT may move the report, but never to anywhere else in the repository.
+const report = resultPath({
+  dev: true,
+  requested: process.env.EVAL_OUT || undefined,
+  devReport: join(process.cwd(), "tests", "eval", "reports", "groups.json"),
+  repository: process.cwd(),
+});
 
 let embedder: CachedEmbedder;
 let finishEmbedding: () => void;
