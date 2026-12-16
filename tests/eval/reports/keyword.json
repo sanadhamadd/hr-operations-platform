@@ -6,7 +6,7 @@
   "thresholds": {
     "high": 6.0998
   },
-  "commit": "c84a3a3560",
+  "commit": "beb46f1546",
   "counts": {
     "questions": 309,
     "byType": {
@@ -120,7 +120,7 @@
     "adadfe9b3e engineering: \"when is a fit note from the doctor required\" expects faq:sick-certificate; got policy:sickness-absence#Fit notes 7.9888, faq:sick-certificate 5.1973, faq:sick-during-leave 2.9094",
     "e997e94058 payroll: \"do I still get my salary when I'm ill\" expects faq:sick-pay; got faq:sick-reporting 4.4606, faq:bonus 2.9296, faq:tax-statement 2.925",
     "dd813347d9 payroll: \"how many paid sick days do we have\" expects faq:sick-pay; got faq:payday 3.8532, faq:volunteering-days 3.5262, faq:sick-pay 3.068",
-    "c4ee516146 engineering: \"fell ill on holiday\" expects faq:sick-during-leave; got faq:sick-reporting 2.047, faq:annual-booking 1.5935, faq:annual-carry-over 1.5935",
+    "c4ee516146 engineering: \"fell ill on holiday\" expects faq:sick-during-leave; got faq:sick-reporting 2.047, faq:public-holidays 1.5935, faq:annual-carry-over 1.5935",
     "11f0d539e7 payroll: \"how long is maternity leave\" expects faq:maternity-leave; got faq:paternity-leave 4.1352, faq:maternity-leave 2.9141, policy:data-protection#Retention 1.5681",
     "4b39dec402 payroll: \"time off when I have a baby as the mother\" expects faq:maternity-leave; got policy:overtime#Time off in lieu 3.0186, faq:equipment-return 2.8701, faq:annual-cash-out 2.7398",
     "8bf1051ef4 engineering: \"time off for fathers after the birth\" expects faq:paternity-leave; got policy:overtime#Time off in lieu 3.0186, faq:adoption-leave 2.9281, faq:paternity-leave 2.8076",
@@ -148,7 +148,7 @@
     "5ae973beb5 engineering: \"do I give back my laptop when I leave\" expects faq:equipment-return; got faq:sick-during-leave 4.7105, faq:equipment-return 4.5988, faq:expenses-claim 4.0489",
     "e8eadd4bb7 payroll: \"how much notice do I have to give\" expects faq:notice-period; got faq:resigning 3.9743, faq:annual-allowance 3.6975, policy:leaving#References 2.924",
     "37697c7763 payroll: \"how long is the notice\" expects faq:notice-period; got faq:paternity-leave 3.2071, faq:resigning 2.6321, policy:data-protection#Retention 1.5681",
-    "7d6cd98c3c engineering: \"I want to quit, what do I do\" expects faq:resigning; got faq:equipment-return 3.2431, faq:sick-reporting 2.8189, faq:annual-booking 2.7856",
+    "7d6cd98c3c engineering: \"I want to quit, what do I do\" expects faq:resigning; got faq:equipment-return 3.2431, faq:sick-reporting 2.8189, faq:sick-certificate 2.7856",
     "cdd3f7c939 engineering: \"how to submit my resignation\" expects faq:resigning; got faq:expenses-claim 2.9545, faq:resigning 2.8688, faq:password-reset 1.6181",
     "47eade300d payroll: \"a vendor sent me a present, can I keep it\" expects faq:supplier-gifts; got faq:unpaid-leave 1.9375, faq:annual-cash-out 1.867, policy:family-leave#Keeping in touch days 1.7056",
     "4ee4e41317 engineering: \"I sent personal data to the wrong person\" expects faq:data-breach; got policy:data-protection#Personal devices 5.1192, policy:data-protection#Clean desk 3.9588, policy:data-protection#Retention 3.8559",
@@ -192,7 +192,7 @@
     "d534b39186 payroll: \"can I have a second job\" expects policy:code-of-conduct#Conflicts of interest; got faq:annual-cash-out 2.8634, faq:equipment-return 2.1204, faq:unpaid-leave 1.9375",
     "bc4e89e651 payroll: \"how do I report bullying\" expects policy:code-of-conduct#Dignity at work; got faq:data-breach 3.134, faq:sick-reporting 2.9964, faq:resigning 2.2365",
     "04fbeb61c5 engineering: \"how much annual leave am I entitled to\" expects faq:annual-allowance; got faq:jury-service 3.0637, faq:annual-allowance 2.9846, faq:annual-booking 2.9725",
-    "998d744c7e engineering: \"what do I do if I can't come in because I'm unwell\" expects faq:sick-reporting; got faq:equipment-return 3.2431, faq:sick-reporting 2.8189, faq:annual-booking 2.7856",
+    "998d744c7e engineering: \"what do I do if I can't come in because I'm unwell\" expects faq:sick-reporting; got faq:equipment-return 3.2431, faq:sick-reporting 2.8189, faq:sick-certificate 2.7856",
     "0e01f6e63d engineering: \"where do I upload receipts for reimbursement\" expects faq:expenses-claim; got faq:annual-booking 3.2855, faq:expenses-claim 2.7799, policy:expenses#Lost receipts 2.6122",
     "e86ab48d15 payroll: \"which day of the month is salary paid\" expects faq:payday; got policy:pay-and-benefits#Pay dates 3.9853, faq:payday 2.8997, policy:pay-and-benefits#Bank details 2.8092",
     "cd72b2ac66 payroll: \"what is the hybrid working policy on home days\" expects faq:work-from-home-days; got policy:remote-work#Hybrid pattern 4.1743, faq:internet-allowance 3.0149, faq:work-from-home-days 2.7292",
