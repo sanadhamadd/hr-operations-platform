@@ -105,6 +105,8 @@ export const questionsRole: RoleSpec = {
     { collection: collections.questionGroups, actions: ["find", "insert", "update"] },
     { collection: collections.openKeys, actions: ["find", "insert", "remove"] },
     { collection: collections.dailyAsks, actions: ["find", "insert", "update"] },
+    // Vectors are inserted once and searched; never changed or removed, so they leave by the TTL.
+    { collection: collections.questionVectors, actions: ["find", "insert"] },
     { collection: collections.auditEvents, actions: ["insert"] },
     { collection: collections.memberships, actions: ["find"] },
     { collection: collections.people, actions: ["find"] },
@@ -163,8 +165,8 @@ export const provisionerRole: RoleSpec = {
  * application collections, people included, only so that a tightened validator can be checked
  * against existing documents before it is kept; without that read a migration could leave invalid
  * documents behind unnoticed. Its only write to application data is inserting the organisation
- * guards when they are seeded, and it creates and updates the search index on the chunks. It
- * cannot manage users or roles.
+ * guards when they are seeded, and it creates and updates the search indexes on the chunks and
+ * the question vectors. It cannot manage users or roles.
  */
 export const adminRole: RoleSpec = {
   name: "hrAdmin",
@@ -192,8 +194,8 @@ export const adminRole: RoleSpec = {
       actions:
         collection === collections.orgGuards
           ? ["find", "insert"]
-          : collection === collections.knowledgeChunks
-            ? // The search indexes are made and kept by migrations, on this collection only; a
+          : collection === collections.knowledgeChunks || collection === collections.questionVectors
+            ? // The search indexes are made and kept by migrations, on these collections only; a
               // vector index cannot be changed in place, so a changed one is dropped and made again.
               ["find", "createSearchIndexes", "updateSearchIndex", "dropSearchIndex"]
             : ["find"],

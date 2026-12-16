@@ -99,7 +99,15 @@ const faqKeys = ["answer", "id", "linkedSections", "question"];
 const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
 const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "state"];
 const myQuestionKeys = ["askedOn", "id", "outcome", "text"];
-const questionGroupKeys = ["count", "createdOn", "id", "representative", "state", "updatedOn"];
+const questionGroupKeys = [
+  "count",
+  "countBand",
+  "createdOn",
+  "id",
+  "representative",
+  "state",
+  "updatedOn",
+];
 const faqListKeys = ["audiences", "id", "number", "question", "status", "updatedAt"];
 const faqEditKeys = [
   ...faqKeys,
@@ -158,7 +166,12 @@ const searchExpectations: Entry["expect"] = (() => {
         hits.includes(world.faqForManagersId) === (managing || seesHr) &&
         hits.includes(world.faqForHrId) === seesHr &&
         hits.includes(world.faqForOtherDepartmentId) === seesHr &&
-        (result as { question: string }[]).every((hit) => hit.question.startsWith("Question for"))
+        (result as { question: string }[]).every((hit) =>
+          hit.question.startsWith("Question for"),
+        ) &&
+        // A question's vector is the nearest of all, yet no search returns a question or group.
+        !hits.includes(world.employeeQuestionId) &&
+        !hits.includes(world.questionGroupId)
       );
     });
   const manager = found(false, true);
@@ -189,7 +202,9 @@ const matchExpectations: Entry["expect"] = (() => {
       return (
         state === "possible" &&
         candidates.length > 0 &&
-        candidates.every((candidate) => readable.includes(candidate.faqId))
+        candidates.every((candidate) => readable.includes(candidate.faqId)) &&
+        !JSON.stringify(result).includes(world.employeeQuestionId) &&
+        !JSON.stringify(result).includes(world.questionGroupId)
       );
     });
   const manager = offered(false, true);

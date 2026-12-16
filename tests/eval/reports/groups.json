@@ -1,0 +1,90 @@
+{
+  "set": "dev",
+  "model": "bge-small-en-v1.5-q8@ea104dacec62",
+  "commit": "bded428b0c",
+  "data": "synthetic dev set only; no holdout, no freeze",
+  "method": "a replay of the question service's grouping rule over cached passage vectors, not a run of the service",
+  "joinThreshold": null,
+  "texts": 309,
+  "identicalCopies": {
+    "collapsed": 30,
+    "belongingApart": 30,
+    "note": "same words, different intended group: no threshold can part them"
+  },
+  "measured": 279,
+  "duplicateGate": "split <= 0.05",
+  "curve": [
+    {
+      "threshold": "exact words only",
+      "groups": 279,
+      "wrongOfTogether": "0 of 0 (0)",
+      "split": "65 of 89 (0.7303)"
+    },
+    {
+      "threshold": 0.7,
+      "groups": 50,
+      "wrongOfTogether": "6821 of 7030 (0.9703)",
+      "split": "35 of 89 (0.3933)"
+    },
+    {
+      "threshold": 0.72,
+      "groups": 66,
+      "wrongOfTogether": "4708 of 4901 (0.9606)",
+      "split": "36 of 89 (0.4045)"
+    },
+    {
+      "threshold": 0.74,
+      "groups": 91,
+      "wrongOfTogether": "2661 of 2827 (0.9413)",
+      "split": "39 of 89 (0.4382)"
+    },
+    {
+      "threshold": 0.76,
+      "groups": 117,
+      "wrongOfTogether": "1344 of 1481 (0.9075)",
+      "split": "47 of 89 (0.5281)"
+    },
+    {
+      "threshold": 0.78,
+      "groups": 145,
+      "wrongOfTogether": "658 of 767 (0.8579)",
+      "split": "51 of 89 (0.573)"
+    },
+    {
+      "threshold": 0.8,
+      "groups": 180,
+      "wrongOfTogether": "136 of 209 (0.6507)",
+      "split": "56 of 89 (0.6292)"
+    },
+    {
+      "threshold": 0.82,
+      "groups": 211,
+      "wrongOfTogether": "49 of 103 (0.4757)",
+      "split": "58 of 89 (0.6517)"
+    },
+    {
+      "threshold": 0.84,
+      "groups": 237,
+      "wrongOfTogether": "17 of 52 (0.3269)",
+      "split": "61 of 89 (0.6854)"
+    },
+    {
+      "threshold": 0.86,
+      "groups": 258,
+      "wrongOfTogether": "6 of 23 (0.2609)",
+      "split": "65 of 89 (0.7303)"
+    },
+    {
+      "threshold": 0.88,
+      "groups": 267,
+      "wrongOfTogether": "1 of 13 (0.0769)",
+      "split": "65 of 89 (0.7303)"
+    },
+    {
+      "threshold": 0.9,
+      "groups": 272,
+      "wrongOfTogether": "1 of 7 (0.1429)",
+      "split": "65 of 89 (0.7303)"
+    }
+  ]
+}

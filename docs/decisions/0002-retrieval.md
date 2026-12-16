@@ -64,4 +64,44 @@ On dev they land at 0.8371 and 0.8385, almost together, so scores alone place fe
 question contrasting two things, or an FAQ needing review). Answered precision is 96.43% on dev, with wrong FAQs
 at 0.97%; the holdout decides whether the high band stays.
 
+## Question groups (dev)
+
+Questions no FAQ answers, and those an asker sends to HR, are grouped for HR by their exact words (case, spacing,
+quotes and closing punctuation aside). Grouping by meaning as well is built and **off by default**
+(`joinThreshold: null` in `src/lib/matching/grouping.ts`); the owner decides whether to turn it on, and at which
+score, from the curve below. Turned on, a question with no open group in its words joins the open group of the kept
+question nearest it by meaning when that scores at least the threshold. Its vector is made from its words as a
+passage, kept in its own collection that only the question service can read, and deleted with the words at 90 days;
+searches never read it. Embedding and searching together have two seconds, and a slow or failed model or search
+leaves the question grouped by its words. Off, no vector is made or stored.
+
+`tests/eval/groups.eval.ts` measures it on the synthetic dev set only, with no holdout and no freeze, by replaying
+the service's rule (same words first, then the nearest kept question at or above the threshold, open groups only)
+over cached passage vectors of every dev text in the set's order; it is not a run of the service, whose data tests
+hold it to the same rule. Texts belong together when they expect the same FAQ or section, or come from one entry
+expecting none. The 30 dev texts that repeat another's words for a different asker are collapsed first: grouping
+ignores the asker, and all 30 belong in another group than their twin, which no threshold can change. That leaves
+279 texts in 89 intended groups. "Wrong" counts the pairs placed in one group that belong apart, among all pairs
+placed together, which is what HR would see:
+
+| Threshold        | Groups | Wrong of pairs grouped together | Intended groups split |
+| ---------------- | ------ | ------------------------------- | --------------------- |
+| exact words only | 279    | 0 of 0                          | 65 of 89 (73.0%)      |
+| 0.70             | 50     | 6,821 of 7,030 (97.0%)          | 35 of 89 (39.3%)      |
+| 0.74             | 91     | 2,661 of 2,827 (94.1%)          | 39 of 89 (43.8%)      |
+| 0.78             | 145    | 658 of 767 (85.8%)              | 51 of 89 (57.3%)      |
+| 0.80             | 180    | 136 of 209 (65.1%)              | 56 of 89 (62.9%)      |
+| 0.82             | 211    | 49 of 103 (47.6%)               | 58 of 89 (65.2%)      |
+| 0.84             | 237    | 17 of 52 (32.7%)                | 61 of 89 (68.5%)      |
+| 0.86             | 258    | 6 of 23 (26.1%)                 | 65 of 89 (73.0%)      |
+| 0.88             | 267    | 1 of 13 (7.7%)                  | 65 of 89 (73.0%)      |
+
+On this model, every threshold that brings paraphrases together groups more questions wrongly than rightly, and from
+0.86 up it splits as many intended groups as exact words do. None comes near the 5% the owner set for duplicates.
+The full curve, every 0.02 from 0.70 to 0.90, is in `tests/eval/reports/groups.json`.
+
+Turned on, two questions asked at the same moment can each open a group, since neither sees the other's vector; the
+nearest search looks at the 50 nearest kept questions, so a join is missed when all 50 sit in resolved groups. Group
+counts under five are shown, and audited, only as "under 5".
+
 <!-- Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. -->
