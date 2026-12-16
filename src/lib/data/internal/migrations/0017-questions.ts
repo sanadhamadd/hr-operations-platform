@@ -16,7 +16,7 @@ import type { Migration } from "./types";
 /** How long a question's words and asker are kept. */
 export const questionTextRetentionDays = 90;
 
-export const questionLimits = { textMin: 3, text: 300 } as const;
+export const questionLimits = { textMin: 3, text: 300, candidates: 3 } as const;
 
 export const questionOutcomes = ["answered", "possible", "not_answered", "sent_to_hr"] as const;
 export const questionGroupStates = ["open", "resolved"] as const;
@@ -36,7 +36,16 @@ export const questionSchema: Document = {
     _id: uuid,
     askedOn: date,
     outcome: { enum: [...questionOutcomes] },
+    /** The FAQ that answered it: the matcher's, or the candidate the asker chose. */
     faqId: { bsonType: "objectId" },
+    /** The FAQs a possible match offered, best first. */
+    candidateIds: {
+      bsonType: "array",
+      minItems: 1,
+      maxItems: questionLimits.candidates,
+      uniqueItems: true,
+      items: { bsonType: "objectId" },
+    },
     groupId: uuid,
   },
 };

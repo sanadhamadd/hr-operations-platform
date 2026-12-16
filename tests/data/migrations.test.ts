@@ -626,6 +626,8 @@ describe("migration 17", () => {
       { _id: uuid(2), askedOn: day, outcome: "maybe" },
       { _id: uuid(3), askedOn: day, outcome: "answered", askedBy: uuid(9) },
       { _id: uuid(4), askedOn: day, outcome: "answered", text: "words" },
+      { _id: uuid(10), askedOn: day, outcome: "possible", candidateIds: [] },
+      { _id: uuid(11), askedOn: day, outcome: "possible", candidateIds: ["0123"] },
     ]) {
       await expect(questions.insertOne(bad as never)).rejects.toMatchObject({ code: 121 });
     }

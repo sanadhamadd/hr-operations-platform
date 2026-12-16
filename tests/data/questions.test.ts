@@ -128,6 +128,27 @@ describe("recording a question", () => {
         faqId: "0123456789abcdef01234567",
       }),
     ).rejects.toMatchObject({ code: "invalid_input" });
+    for (const candidateIds of [
+      [],
+      ["0123456789abcdef01234567", "0123456789abcdef01234567"],
+      [
+        "0123456789abcdef01234561",
+        "0123456789abcdef01234562",
+        "0123456789abcdef01234563",
+        "0123456789abcdef01234564",
+      ],
+    ]) {
+      await expect(
+        service.recordAsk(as(employee), { text: fresh(), outcome: "possible", candidateIds }),
+      ).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    await expect(
+      service.recordAsk(as(employee), {
+        text: fresh(),
+        outcome: "possible",
+        faqId: "0123456789abcdef01234567",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
   it("refuses someone who is not an active member", async () => {
@@ -189,20 +210,51 @@ describe("grouping by the exact words", () => {
 });
 
 describe("settling a possible match", () => {
-  const faqId = "0123456789abcdef01234567";
+  const candidateIds = [
+    "0123456789abcdef01234561",
+    "0123456789abcdef01234562",
+    "0123456789abcdef01234563",
+  ];
+  const possible = (member: { authUserId: string }, text = fresh()) =>
+    service.recordAsk(as(member), { text, outcome: "possible", candidateIds });
+  const faqOf = async (id: string) => String((await questionOf(id))?.faqId);
+
+  it("keeps the FAQs offered, best first, and no answer yet", async () => {
+    const { questionId } = await possible(employee);
+    const question = await questionOf(questionId);
+    expect(question?.candidateIds.map(String)).toEqual(candidateIds);
+    expect(question).not.toHaveProperty("faqId");
+  });
+
+  it.each([0, 1, 2])("records the offered FAQ the asker chose: candidate %i", async (index) => {
+    const { questionId } = await possible(employee);
+    await service.settleAsk(as(employee), questionId, "answered", candidateIds[index]);
+    expect(await questionOf(questionId)).toMatchObject({ outcome: "answered" });
+    expect(await faqOf(questionId)).toBe(candidateIds[index]);
+  });
+
+  it("refuses an FAQ that was not offered, and an answer without one", async () => {
+    const { questionId } = await possible(employee);
+    await expect(
+      service.settleAsk(as(employee), questionId, "answered", "0123456789abcdef01234569"),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(service.settleAsk(as(employee), questionId, "answered")).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+    await expect(
+      service.settleAsk(as(employee), questionId, "sent_to_hr", candidateIds[0]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    expect(await questionOf(questionId)).toMatchObject({ outcome: "possible" });
+  });
 
   it("is the asker's alone, from possible only, and once", async () => {
-    const { questionId } = await service.recordAsk(as(employee), {
-      text: fresh(),
-      outcome: "possible",
-      faqId,
-    });
-    await expect(service.settleAsk(as(colleague), questionId, "answered")).rejects.toMatchObject({
-      code: "not_found",
-    });
+    const { questionId } = await possible(employee);
+    await expect(
+      service.settleAsk(as(colleague), questionId, "answered", candidateIds[0]),
+    ).rejects.toMatchObject({ code: "not_found" });
     const results = await settled([
-      service.settleAsk(as(employee), questionId, "answered"),
-      service.settleAsk(as(employee), questionId, "answered"),
+      service.settleAsk(as(employee), questionId, "answered", candidateIds[1]),
+      service.settleAsk(as(employee), questionId, "answered", candidateIds[2]),
     ]);
     expect(results.map(codeOf).sort()).toEqual(["conflict", "ok"]);
     expect((await questionOf(questionId))?.outcome).toBe("answered");
@@ -219,11 +271,7 @@ describe("settling a possible match", () => {
   it("groups a question sent to HR", async () => {
     const text = fresh("Can I carry over leave");
     const unanswered = await service.recordAsk(as(colleague), { text, outcome: "not_answered" });
-    const { questionId } = await service.recordAsk(as(employee), {
-      text,
-      outcome: "possible",
-      faqId,
-    });
+    const { questionId } = await possible(employee, text);
     const { groupId } = await service.settleAsk(as(employee), questionId, "sent_to_hr");
     expect(groupId).toBe(unanswered.groupId);
     expect(await questionOf(questionId)).toMatchObject({ outcome: "sent_to_hr", groupId });
@@ -411,9 +459,11 @@ describe("after 90 days", () => {
       // The same words now open a new group, and the expired question can no longer be settled.
       const again = await service.recordAsk(as(colleague), { text, outcome: "not_answered" });
       expect(again.groupId).not.toBe(groupId);
-      await expect(service.settleAsk(as(employee), questionId, "answered")).rejects.toMatchObject({
-        code: "not_found",
-      });
+      await expect(service.settleAsk(as(employee), questionId, "sent_to_hr")).rejects.toMatchObject(
+        {
+          code: "not_found",
+        },
+      );
     } finally {
       await ttlSleep(previous);
     }

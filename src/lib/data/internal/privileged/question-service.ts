@@ -39,23 +39,25 @@ export type AskOutcome = "answered" | "possible" | "not_answered";
 
 export type QuestionService = {
   /**
-   * Records a question and how the matcher answered it: the FAQ for answered and possible, none
-   * for not_answered, which is grouped. With `dailyLimit`, an ask past the asker's limit for the
+   * Records a question and how the matcher answered it: the FAQ for answered, the FAQs offered
+   * (at most three, best first) for possible, neither for not_answered, which is grouped. With `dailyLimit`, an ask past the asker's limit for the
    * UTC day is refused with rate_limited, and concurrent asks cannot pass it together.
    */
   recordAsk(
     user: ActingUser,
-    input: { text: string; outcome: AskOutcome; faqId?: string },
+    input: { text: string; outcome: AskOutcome; faqId?: string; candidateIds?: readonly string[] },
     options?: { dailyLimit?: number },
   ): Promise<{ questionId: string; groupId: string | null }>;
   /**
-   * The asker's answer to a possible match: it answered the question, or the asker sends it to
-   * HR, which groups it. Once only, by the asker only, while the words are kept.
+   * The asker's answer to a possible match: the offered FAQ `faqId` answered the question, or
+   * the asker sends it to HR, which groups it. Once only, by the asker only, while the words are
+   * kept; an FAQ that was not offered is refused.
    */
   settleAsk(
     user: ActingUser,
     questionId: string,
     outcome: "answered" | "sent_to_hr",
+    faqId?: string,
   ): Promise<{ groupId: string | null }>;
   /** HR marks a group resolved; the same words then open a new group. Audited. */
   resolveGroup(user: ActingUser, groupId: string, options: { requestId: string }): Promise<void>;
@@ -255,10 +257,24 @@ export function createQuestionService({
       if (outcome !== "answered" && outcome !== "possible" && outcome !== "not_answered") {
         return fail("invalid_input", "An ask is answered, possible or not_answered.");
       }
-      if ((outcome === "not_answered") !== (input.faqId === undefined)) {
-        return fail("invalid_input", "An answered or possible ask names its FAQ; no other does.");
+      if ((outcome === "answered") !== (input.faqId !== undefined)) {
+        return fail("invalid_input", "An answered ask names its FAQ; no other does.");
+      }
+      const offered = input.candidateIds;
+      if ((outcome === "possible") !== (offered !== undefined)) {
+        return fail("invalid_input", "A possible ask names the FAQs offered; no other does.");
+      }
+      if (
+        offered !== undefined &&
+        (!Array.isArray(offered) ||
+          offered.length < 1 ||
+          offered.length > questionLimits.candidates ||
+          new Set(offered).size !== offered.length)
+      ) {
+        return fail("invalid_input", "A possible ask offers one to three different FAQs.");
       }
       const faqId = input.faqId === undefined ? null : toObjectId(input.faqId, "The FAQ id");
+      const candidateIds = offered?.map((id) => toObjectId(id, "An offered FAQ id")) ?? null;
       const limit = options.dailyLimit;
       if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
         return fail("invalid_input", "A daily limit is a positive whole number.");
@@ -297,6 +313,7 @@ export function createQuestionService({
               askedOn: day,
               outcome,
               ...(faqId ? { faqId } : {}),
+              ...(candidateIds ? { candidateIds } : {}),
               ...(groupId ? { groupId } : {}),
             });
             await tx.questionTexts.insertOne({
@@ -322,13 +339,20 @@ export function createQuestionService({
       );
     },
 
-    async settleAsk(user, questionId, outcome) {
+    async settleAsk(user, questionId, outcome, faqId) {
       if (typeof questionId !== "string" || !uuidPattern.test(questionId)) {
         return fail("invalid_input", "The question id is not a valid id.");
       }
       if (outcome !== "answered" && outcome !== "sent_to_hr") {
         return fail("invalid_input", "A possible match is settled as answered or sent_to_hr.");
       }
+      if ((outcome === "answered") !== (faqId !== undefined)) {
+        return fail(
+          "invalid_input",
+          "An answered match names the FAQ chosen; sent_to_hr does not.",
+        );
+      }
+      const chosen = faqId === undefined ? null : toObjectId(faqId, "The FAQ id");
       return retried(() =>
         transact(async (tx) => {
           const { authUserId } = await loadMember(tx, user);
@@ -338,13 +362,34 @@ export function createQuestionService({
             { projection: { text: 1, expiresAt: 1 } },
           );
           if (!words) return fail("not_found", "No such question of yours.");
+          const question = await tx.questions.findOne(
+            { _id: questionId },
+            { projection: { outcome: 1, candidateIds: 1 } },
+          );
+          if (question?.outcome !== "possible") {
+            return fail("conflict", "This question is already settled.");
+          }
+          if (
+            chosen &&
+            !((question.candidateIds ?? []) as { equals(other: unknown): boolean }[]).some((id) =>
+              id.equals(chosen),
+            )
+          ) {
+            return fail("invalid_input", "Only an FAQ that was offered can be chosen.");
+          }
           const groupId =
             outcome === "sent_to_hr"
               ? await grouped(tx, questionId, String(words.text), utcDay(at), words.expiresAt)
               : null;
           const { matchedCount } = await tx.questions.updateOne(
             { _id: questionId, outcome: "possible" },
-            { $set: { outcome, ...(groupId ? { groupId } : {}) } },
+            {
+              $set: {
+                outcome,
+                ...(chosen ? { faqId: chosen } : {}),
+                ...(groupId ? { groupId } : {}),
+              },
+            },
           );
           if (matchedCount === 0) return fail("conflict", "This question is already settled.");
           return { groupId };
