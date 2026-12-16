@@ -138,6 +138,12 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("questionGroups", ["find"]),
       on("openKeys", ["find"]),
       on("dailyAsks", ["find"]),
+      on("questionVectors", [
+        "createSearchIndexes",
+        "dropSearchIndex",
+        "find",
+        "updateSearchIndex",
+      ]),
     ],
     hrContentAdmin: [
       on("auditEvents", ["insert"]),
@@ -161,8 +167,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("policies", ["find"]),
       on("policyVersions", ["find"]),
     ],
-    // Words are inserted and never changed; nothing is removed but a resolved group's open key,
-    // so words and askers leave only by the TTL.
+    // Words and vectors are inserted and never changed; nothing is removed but a resolved group's
+    // open key, so words, askers and vectors leave only by the TTL.
     hrQuestions: [
       on("auditEvents", ["insert"]),
       on("dailyAsks", ["find", "insert", "update"]),
@@ -171,6 +177,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("people", ["find"]),
       on("questionGroups", ["find", "insert", "update"]),
       on("questionTexts", ["find", "insert"]),
+      on("questionVectors", ["find", "insert"]),
       on("questions", ["find", "insert", "update"]),
     ],
   };
@@ -211,7 +218,7 @@ describe("custom roles", () => {
     expect(writers).toEqual([["hrPeopleAdmin", ["insert"]]]);
   });
 
-  it("lets only the migration role list search indexes, and change them only on the chunks", async () => {
+  it("lets only the migration role list search indexes, and change them only on the chunks and question vectors", async () => {
     const holders = [];
     for (const spec of roleSpecs) {
       for (const grant of spec.grants) {
@@ -224,6 +231,11 @@ describe("custom roles", () => {
       [
         "hrAdmin",
         collections.knowledgeChunks,
+        ["createSearchIndexes", "dropSearchIndex", "updateSearchIndex"],
+      ],
+      [
+        "hrAdmin",
+        collections.questionVectors,
         ["createSearchIndexes", "dropSearchIndex", "updateSearchIndex"],
       ],
     ]);
@@ -338,16 +350,26 @@ describe("the question user", () => {
     questions = await db.as("questions");
   });
 
-  it.each([collections.questions, collections.questionTexts, collections.questionGroups])(
-    "cannot remove from %s",
-    async (name) => {
-      await expect(questions.collection(name).deleteOne({})).rejects.toMatchObject(unauthorized);
-    },
-  );
+  it.each([
+    collections.questions,
+    collections.questionTexts,
+    collections.questionGroups,
+    collections.questionVectors,
+  ])("cannot remove from %s", async (name) => {
+    await expect(questions.collection(name).deleteOne({})).rejects.toMatchObject(unauthorized);
+  });
 
   it("cannot change a question's words or asker", async () => {
     await expect(
       questions.collection(collections.questionTexts).updateOne({}, { $set: { text: "edited" } }),
+    ).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot change a question's vector, nor its expiry", async () => {
+    await expect(
+      questions
+        .collection(collections.questionVectors)
+        .updateOne({}, { $set: { expiresAt: new Date(8.64e15) } }),
     ).rejects.toMatchObject(unauthorized);
   });
 
@@ -377,6 +399,7 @@ describe("the question collections", () => {
     collections.questionGroups,
     collections.openKeys,
     collections.dailyAsks,
+    collections.questionVectors,
   ])("cannot be written by the application, the indexer or the content admin: %s", async (name) => {
     for (const user of ["app", "indexer", "contentAdmin"] as const) {
       const as = await db.as(user);
@@ -388,12 +411,34 @@ describe("the question collections", () => {
     }
   });
 
-  it.each([collections.openKeys, collections.dailyAsks])(
+  it.each([collections.openKeys, collections.dailyAsks, collections.questionVectors])(
     "cannot be read by the application: %s",
     async (name) => {
       await expect(app.collection(name).findOne({})).rejects.toMatchObject(unauthorized);
     },
   );
+
+  it("cannot be searched by meaning by the application or any user but the question user", async () => {
+    // A vector search needs only read access, so the vectors are readable by no other user.
+    const search = (as: Db) =>
+      as
+        .collection(collections.questionVectors)
+        .aggregate([
+          {
+            $vectorSearch: {
+              index: "question_vector",
+              path: "embedding",
+              queryVector: Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0)),
+              numCandidates: 10,
+              limit: 10,
+            },
+          },
+        ])
+        .toArray();
+    for (const user of ["app", "indexer", "contentAdmin", "peopleAdmin", "provisioner"] as const) {
+      await expect(search(await db.as(user))).rejects.toMatchObject(unauthorized);
+    }
+  });
 });
 
 const readable = [

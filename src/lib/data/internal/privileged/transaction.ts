@@ -140,9 +140,9 @@ export type ContentTx = {
 /**
  * The question service's context. Questions and groups are writable; a question's words can only
  * be inserted and read; open keys can be inserted, read and deleted (a resolved group's key);
- * the daily counts can be read and updated, upserts included; audit events are append-only; the
- * acting user's membership and person are read-only. There is no other removal, so words and
- * askers leave only by the TTL.
+ * the daily counts can be read and updated, upserts included; a question's vector can only be
+ * inserted; audit events are append-only; the acting user's membership and person are read-only.
+ * There is no other removal, so words, askers and vectors leave only by the TTL.
  */
 export type QuestionTx = {
   memberships: ReadHandle;
@@ -154,6 +154,7 @@ export type QuestionTx = {
     deleteOne(filter: Filter<StoredDocument>): Promise<{ deletedCount: number }>;
   };
   dailyAsks: Pick<Handle, "findOne" | "updateOne">;
+  questionVectors: Pick<Handle, "insertOne">;
   auditEvents: Pick<Handle, "insertOne">;
 };
 
@@ -344,8 +345,46 @@ export function questionContext(
       },
     }),
     dailyAsks: Object.freeze({ findOne: daily.findOne, updateOne: daily.updateOne }),
+    questionVectors: Object.freeze({ insertOne: handle(collections.questionVectors).insertOne }),
     auditEvents: Object.freeze({ insertOne: handle(collections.auditEvents).insertOne }),
   });
+}
+
+/** The most question vectors one nearest search returns. */
+export const maxNearestQuestions = 50;
+
+/**
+ * The questions whose kept vectors are nearest `vector`, best first: only vectors of `model`
+ * whose words are still kept at `now`. A vector search cannot run inside a transaction, so this
+ * is the question service's one read outside one; it returns ids and scores only, never a vector
+ * or words. Nothing else may call it (scan in transaction.test.ts).
+ */
+export async function nearestQuestionVectors(
+  client: MongoClient,
+  database: string,
+  query: { vector: readonly number[]; model: string; now: Date; limit?: number },
+): Promise<{ questionId: string; score: number }[]> {
+  const limit = Math.min(query.limit ?? maxNearestQuestions, maxNearestQuestions);
+  const found = await client
+    .db(database)
+    .collection(collections.questionVectors)
+    .aggregate([
+      {
+        $vectorSearch: {
+          index: "question_vector",
+          path: "embedding",
+          queryVector: [...query.vector],
+          numCandidates: limit * 4,
+          limit,
+          filter: {
+            $and: [{ embeddingModel: { $eq: query.model } }, { expiresAt: { $gt: query.now } }],
+          },
+        },
+      },
+      { $project: { _id: 1, score: { $meta: "vectorSearchScore" } } },
+    ])
+    .toArray();
+  return found.map((hit) => ({ questionId: String(hit._id), score: Number(hit.score) }));
 }
 
 /** A transaction, with every retry, ran past its time limit and was abandoned. */

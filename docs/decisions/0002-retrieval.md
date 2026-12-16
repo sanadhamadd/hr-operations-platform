@@ -64,4 +64,24 @@ On dev they land at 0.8371 and 0.8385, almost together, so scores alone place fe
 question contrasting two things, or an FAQ needing review). Answered precision is 96.43% on dev, with wrong FAQs
 at 0.97%; the holdout decides whether the high band stays.
 
+## Question groups (dev)
+
+Questions no FAQ answers, and those an asker sends to HR, are grouped for HR. The same words join their open
+group; otherwise a question joins the open group of the kept question nearest it by meaning when that scores at
+least the join threshold, and opens a group when none does. The vectors are made from the question's words as
+passages, kept in their own collection that only the question service can read, and deleted with the words at 90
+days. Searches never read them. Without the model, or when the vector search fails, a question is grouped by its
+words alone.
+
+The threshold is set on the synthetic dev set only, with no holdout and no freeze: a wrong join costs HR a
+glance, not an employee an answer. The rule is the lowest score at which texts meant apart and grouped together
+stay within 1% of all pairs. Texts belong together when they expect the same FAQ or section, or come from one
+entry expecting none. On dev it lands at 0.7887: 410 of 47,586 pairs merged wrongly, in 160 groups for 107
+intended. Grouping still splits 54 of those 107 (50%), far above the 5% the owner set for duplicates: on this
+model, meaning alone does not bring most paraphrases together at a threshold that keeps wrong merges this low.
+
+Two questions asked at the same moment can each open a group, since neither sees the other's vector; the
+nearest search looks at the 50 nearest kept questions, so a join is missed when all 50 sit in resolved groups.
+Group counts under five are shown, and audited, only as "under 5".
+
 <!-- Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. -->

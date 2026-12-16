@@ -79,7 +79,12 @@ beforeAll(async () => {
   const contentAdmin = await db.as("contentAdmin");
   content = createContentService({ client: contentAdmin.client, database: db.name });
   const questionsDb = await db.as("questions");
-  questions = createQuestionService({ client: questionsDb.client, database: db.name });
+  // Grouping by meaning with the fake model: a join needs nearly the same words.
+  questions = createQuestionService({
+    client: questionsDb.client,
+    database: db.name,
+    grouping: { model: fake.model, joinThreshold: 0.9 },
+  });
   const indexerDb = await db.as("indexer");
   indexer = createIndexer({ client: indexerDb.client, database: db.name, embedder: fake });
   org = await addOrg(root);
@@ -190,7 +195,8 @@ describe("an ask", () => {
       outcome: "answered",
       faqId,
     });
-    expect(recordAsk.mock.calls[0]![2]).toEqual({ dailyLimit: 1_000 });
+    // The same model groups an unanswered question by meaning.
+    expect(recordAsk.mock.calls[0]![2]).toEqual({ dailyLimit: 1_000, embedder: fake });
   });
 
   it("offers the possible FAQs, records exactly the ids the match gave, and settles a choice", async () => {

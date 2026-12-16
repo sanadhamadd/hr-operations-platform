@@ -100,7 +100,11 @@ export async function settleQuestion(
   faqId?: unknown,
 ): Promise<SettleResult> {
   assertCapabilities(caps);
-  return runSettle(caps, { questionId, choice, faqId }, { questions: questionService });
+  return runSettle(
+    caps,
+    { questionId, choice, faqId },
+    { questions: questionService, embedder: askEmbedder },
+  );
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

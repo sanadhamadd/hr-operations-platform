@@ -22,6 +22,12 @@ import {
   vectorDefinitionCovers,
 } from "@/lib/data/internal/migrations/0016-chunk-vector-index";
 
+import {
+  questionVectorIndexDefinition,
+  questionVectorIndexName,
+} from "@/lib/data/internal/migrations/0018-question-vectors";
+import { storedVector } from "@/lib/data/internal/privileged/question-service";
+
 import { idFactory } from "./access/fixtures";
 import { createTestDatabase, testDatabaseName, type TestDatabase } from "./support";
 
@@ -193,7 +199,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -212,7 +218,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -229,7 +235,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
     ]);
   });
 });
@@ -274,7 +280,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15, 16, 17],
+      applied: [12, 13, 14, 15, 16, 17, 18],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -331,7 +337,7 @@ describe("migration 13", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [13, 14, 15, 16, 17],
+      applied: [13, 14, 15, 16, 17, 18],
     });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
@@ -706,6 +712,83 @@ describe("migration 17", () => {
     expect(
       (await db.root.collection(collections.questionTexts).indexes()).map((i) => i.name).sort(),
     ).toEqual(["_id_", "askedBy_askedOn", "askedBy_expiresAt", "expiresAt_ttl"]);
+  });
+});
+
+describe("migration 18", () => {
+  const uuid = "00000000-0000-4000-8000-000000000018";
+  const vector = (length = 384) => storedVector(Array.from({ length }, (_, i) => (i + 1) / 1000));
+
+  it("keeps question vectors apart, each needing its vector, model and expiry, deleted by TTL", async () => {
+    const db = await freshDatabase("question_vectors", migrations);
+    const vectors = db.root.collection(collections.questionVectors);
+    const good = {
+      _id: uuid,
+      embedding: vector(),
+      embeddingModel: "m",
+      expiresAt: new Date(Date.now() + 86_400_000),
+    };
+    for (const bad of [
+      { ...good, embedding: undefined },
+      { ...good, embeddingModel: undefined },
+      { ...good, expiresAt: undefined },
+      { ...good, embedding: vector(383) },
+      { ...good, embedding: Array.from({ length: 384 }, () => 0) },
+      { ...good, _id: "not-a-question-id" },
+      { ...good, text: "words" },
+      { ...good, score: 0.9 },
+    ]) {
+      const document = Object.fromEntries(
+        Object.entries(bad).filter(([, value]) => value !== undefined),
+      );
+      await expect(vectors.insertOne(document as never)).rejects.toMatchObject({ code: 121 });
+    }
+    await expect(vectors.insertOne(good as never)).resolves.toBeTruthy();
+    expect(
+      (await vectors.indexes())
+        .filter((index) => index.expireAfterSeconds !== undefined)
+        .map((index) => [index.key, index.expireAfterSeconds]),
+    ).toEqual([[{ expiresAt: 1 }, 0]]);
+    // The words keep their own shape: no vector beside them.
+    await expect(
+      db.root.collection(collections.questionTexts).insertOne({
+        _id: uuid,
+        askedBy: uuid,
+        text: "words",
+        askedOn: new Date(),
+        expiresAt: new Date(),
+        embedding: vector(),
+      } as never),
+    ).rejects.toMatchObject({ code: 121 });
+  });
+
+  it("adds the vector index: 384 cosine dimensions, filtered by model and expiry", async () => {
+    const db = await freshDatabase("question_vector_index", migrations);
+    const [index] = (await db.admin
+      .collection(collections.questionVectors)
+      .listSearchIndexes(questionVectorIndexName)
+      .toArray()) as Document[];
+    expect(index).toMatchObject({ name: questionVectorIndexName, type: "vectorSearch" });
+    expect(vectorDefinitionCovers(index!.latestDefinition, questionVectorIndexDefinition)).toBe(
+      true,
+    );
+    expect(index!.latestDefinition.fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "vector",
+          path: "embedding",
+          numDimensions: 384,
+          similarity: "cosine",
+        }),
+        expect.objectContaining({ type: "filter", path: "embeddingModel" }),
+        expect.objectContaining({ type: "filter", path: "expiresAt" }),
+      ]),
+    );
+    expect(
+      (await db.admin.collection(collections.knowledgeChunks).listSearchIndexes().toArray()).map(
+        (found) => found.name,
+      ),
+    ).not.toContain(questionVectorIndexName);
   });
 });
 

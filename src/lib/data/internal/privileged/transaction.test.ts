@@ -1,11 +1,13 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
-import type { ClientSession, Db } from "mongodb";
+import type { ClientSession, Db, Document, MongoClient } from "mongodb";
 import { describe, expect, it } from "vitest";
 
 import {
   contentContext,
+  maxNearestQuestions,
+  nearestQuestionVectors,
   provisionerContext,
   questionContext,
   transactionContext,
@@ -141,6 +143,7 @@ describe("the transaction context", () => {
         "people",
         "questionGroups",
         "questionTexts",
+        "questionVectors",
         "questions",
       ].sort(),
     );
@@ -150,6 +153,8 @@ describe("the transaction context", () => {
     expect(Object.keys(tx.questionTexts).sort()).toEqual(["findMany", "findOne", "insertOne"]);
     expect(Object.keys(tx.openKeys).sort()).toEqual(["deleteOne", "findOne", "insertOne"]);
     expect(Object.keys(tx.dailyAsks).sort()).toEqual(["findOne", "updateOne"]);
+    // A vector is inserted once, never read back in a transaction, changed or removed.
+    expect(Object.keys(tx.questionVectors)).toEqual(["insertOne"]);
     expect(Object.keys(tx.auditEvents)).toEqual(["insertOne"]);
     expect(Object.keys(tx.memberships).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
     expect(Object.keys(tx.people).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
@@ -169,6 +174,46 @@ describe("the transaction context", () => {
       .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
       .filter((file) => readFileSync(join(root, file), "utf8").includes("inQuestionTransaction"));
     expect(callers).toEqual(["src/lib/data/internal/privileged/question-service.ts"]);
+  });
+
+  it("lets only the question service search question vectors", () => {
+    const callers = applicationFiles
+      .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
+      .filter((file) => readFileSync(join(root, file), "utf8").includes("nearestQuestionVectors"));
+    expect(callers).toEqual(["src/lib/data/internal/privileged/question-service.ts"]);
+  });
+
+  it("returns a nearest search's ids and scores only, never a vector", async () => {
+    let pipeline: Document[] = [];
+    const client = {
+      db: () => ({
+        collection: (name: string) => {
+          expect(name).toBe("questionVectors");
+          return {
+            aggregate: (stages: Document[]) => {
+              pipeline = stages;
+              return {
+                toArray: async () => [{ _id: "q1", score: 0.9, embedding: [1], text: "words" }],
+              };
+            },
+          };
+        },
+      }),
+    } as unknown as MongoClient;
+    const now = new Date("2026-12-16T00:00:00Z");
+    const hits = await nearestQuestionVectors(client, "hr", {
+      vector: [0.1],
+      model: "m",
+      now,
+      limit: 500,
+    });
+    expect(hits).toEqual([{ questionId: "q1", score: 0.9 }]);
+    const search = pipeline[0]!.$vectorSearch as Document;
+    expect(search.limit).toBe(maxNearestQuestions);
+    expect(search.filter).toEqual({
+      $and: [{ embeddingModel: { $eq: "m" } }, { expiresAt: { $gt: now } }],
+    });
+    expect(pipeline[1]).toEqual({ $project: { _id: 1, score: { $meta: "vectorSearchScore" } } });
   });
 
   it("lets only the content service open a content transaction", () => {

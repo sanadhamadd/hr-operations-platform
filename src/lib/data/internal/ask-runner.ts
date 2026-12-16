@@ -142,7 +142,8 @@ export async function runAsk(
     const { questionId } = await questions.recordAsk(
       acting,
       { text: words, ...input },
-      { dailyLimit: limit },
+      // The same model groups an unanswered question by meaning.
+      { dailyLimit: limit, embedder },
     );
     return result.kind === "possible" ? { ...result, questionId } : result;
   } catch (error) {
@@ -161,7 +162,11 @@ export async function runAsk(
 export async function runSettle(
   caps: Capabilities,
   input: { questionId: unknown; choice: unknown; faqId?: unknown },
-  dependencies: { questions: () => Pick<QuestionService, "settleAsk"> },
+  dependencies: {
+    questions: () => Pick<QuestionService, "settleAsk">;
+    /** The model, to group a question sent to HR by meaning; without it, by its words. */
+    embedder?: () => Promise<Embedder | null>;
+  },
 ): Promise<SettleResult> {
   assertCapabilities(caps);
   const { questionId, choice, faqId } = input;
@@ -170,6 +175,8 @@ export async function runSettle(
   }
   if (choice === "answered" && typeof faqId !== "string") return { kind: "refused" };
   try {
+    const embedder =
+      choice === "sent_to_hr" && dependencies.embedder ? await dependencies.embedder() : null;
     await dependencies
       .questions()
       .settleAsk(
@@ -177,6 +184,7 @@ export async function runSettle(
         questionId,
         choice,
         choice === "answered" ? (faqId as string) : undefined,
+        { embedder },
       );
     return { kind: "settled", choice };
   } catch (error) {

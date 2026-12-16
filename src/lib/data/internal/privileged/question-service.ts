@@ -1,19 +1,36 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type { MongoClient } from "mongodb";
+import { Double, type MongoClient } from "mongodb";
+
+import {
+  assertGroupingModel,
+  checkedGrouping,
+  grouping,
+  normalisedQuestion,
+  type Grouping,
+} from "@/lib/matching/grouping";
 
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
+import { isVectorOf, type Embedder } from "../embeddings";
 import { questionLimits, questionTextRetentionDays } from "../migrations/0017-questions";
 import type { ActingUser } from "./people-service";
 import { auditActor, currentPeople, toObjectId, userIdPattern, type Actor } from "./rules";
-import { inQuestionTransaction, TransactionTimeLimit, type QuestionTx } from "./transaction";
+import {
+  inQuestionTransaction,
+  nearestQuestionVectors,
+  TransactionTimeLimit,
+  type QuestionTx,
+} from "./transaction";
 
 /*
  * The writer of questions, and the only module that reads MONGODB_QUESTIONS_URL. Every ask is one
  * transaction that re-checks the asker, counts the ask against the day, stores the question and,
- * apart from it, its words and asker, and groups an unanswered question with others in the same
- * words. Ids are random and every time kept past 90 days is a UTC day, so once the TTL deletes the
+ * apart from it, its words and asker, and groups an unanswered question: with an open group in the
+ * same words, else with the open group of the nearest kept question by meaning when it scores at
+ * least the join threshold, else in a new group. A grouped question's vector is stored apart, with
+ * its words' expiry, and only this service reads it. Without the model, or when the vector search
+ * fails, the question is grouped by its words alone; the ask never fails for it. Ids are random and every time kept past 90 days is a UTC day, so once the TTL deletes the
  * words and asker nothing left can date an ask or name who made it.
  */
 
@@ -37,6 +54,19 @@ const fail = (code: QuestionServiceError["code"], message: string): never => {
 
 export type AskOutcome = "answered" | "possible" | "not_answered";
 
+/** A vector as stored: every value a double, as the validator requires, never an int. */
+export const storedVector = (vector: readonly number[]) => vector.map((value) => new Double(value));
+
+/** The smallest group whose count is shown or audited; below it, only "under 5". */
+export const smallCellMinimum = 5;
+
+/**
+ * How a grouped question was grouped: "meaning" when its vector was made and searched, so it
+ * joined or opened a group with meaning considered and can attract later joins; "unavailable"
+ * when there was no model or the search failed, so only its words counted. null when not grouped.
+ */
+export type Meaning = "meaning" | "unavailable" | null;
+
 export type QuestionService = {
   /**
    * Records a question and how the matcher answered it: the FAQ for answered, the FAQs offered
@@ -46,8 +76,8 @@ export type QuestionService = {
   recordAsk(
     user: ActingUser,
     input: { text: string; outcome: AskOutcome; faqId?: string; candidateIds?: readonly string[] },
-    options?: { dailyLimit?: number },
-  ): Promise<{ questionId: string; groupId: string | null }>;
+    options?: { dailyLimit?: number; embedder?: Embedder | null },
+  ): Promise<{ questionId: string; groupId: string | null; meaning: Meaning }>;
   /**
    * The asker's answer to a possible match: the offered FAQ `faqId` answered the question, or
    * the asker sends it to HR, which groups it. Once only, by the asker only, while the words are
@@ -58,7 +88,8 @@ export type QuestionService = {
     questionId: string,
     outcome: "answered" | "sent_to_hr",
     faqId?: string,
-  ): Promise<{ groupId: string | null }>;
+    options?: { embedder?: Embedder | null },
+  ): Promise<{ groupId: string | null; meaning: Meaning }>;
   /** HR marks a group resolved; the same words then open a new group. Audited. */
   resolveGroup(user: ActingUser, groupId: string, options: { requestId: string }): Promise<void>;
   /** How many questions the acting user has asked on the current UTC day. A number, nothing else. */
@@ -79,20 +110,7 @@ export function utcDay(at: Date): Date {
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/**
- * The words two questions must share to be grouped: NFKC, lower case, straight quotes, single
- * spaces and no closing punctuation, so "Leave?" and "leave" are one question.
- */
-export function normalisedQuestion(text: string): string {
-  return text
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[‘’‛′]/g, "'")
-    .replace(/[“”‟″]/g, '"')
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[?.!\s]+$/, "");
-}
+export { normalisedQuestion };
 
 /** An open group's key: a hash of the normalised words, never the words themselves. */
 export const openKeyOf = (text: string) => sha256(normalisedQuestion(text));
@@ -163,15 +181,50 @@ type Dependencies = {
   transactionTimeLimitMs?: number;
   /** The clock; tests set it to ask on another day. */
   now?: () => Date;
+  /** The join threshold and its model; tests set one for the fake embedder. */
+  grouping?: Grouping;
 };
+
+/** A grouped question's vector and the kept questions nearest it, best first. */
+type Nearest = { vector: number[]; model: string; hits: { questionId: string; score: number }[] };
 
 export function createQuestionService({
   client,
   database,
   transactionTimeLimitMs,
   now = () => new Date(),
+  grouping: groupingSettings = grouping,
 }: Dependencies): QuestionService {
   assertQuestionsClient(client, database);
+  const settings = checkedGrouping(groupingSettings);
+
+  /**
+   * Embeds `text` and finds the kept questions nearest it, before the transaction: a vector
+   * search cannot run inside one. Null when there is no model or either step fails; the failure
+   * is logged by the error's name alone, never with the words or a vector.
+   */
+  async function nearest(
+    text: string,
+    embedder: Embedder | null | undefined,
+    at: Date,
+  ): Promise<Nearest | null> {
+    if (!embedder) return null;
+    assertGroupingModel(settings, embedder.model);
+    try {
+      const [vector] = await embedder.embedPassages([text]);
+      if (!isVectorOf(embedder, vector)) throw new TypeError("The model made no usable vector.");
+      const hits = await nearestQuestionVectors(client, database, {
+        vector: vector as number[],
+        model: embedder.model,
+        now: at,
+      });
+      return { vector: vector as number[], model: embedder.model, hits };
+    } catch (error) {
+      const name = error instanceof Error ? error.name : "unknown error";
+      console.error(`Grouping by meaning is unavailable (${name}); grouping by words alone.`);
+      return null;
+    }
+  }
 
   /** One transaction. A duplicate key is passed on as it is, for `retried` to judge. */
   async function transact<T>(work: (tx: QuestionTx) => Promise<T>): Promise<T> {
@@ -217,8 +270,11 @@ export function createQuestionService({
   }
 
   /**
-   * Adds the question to the open group for its words, or opens one with it as representative.
-   * A key whose group was resolved or is gone is replaced. The key expires with the words.
+   * Adds the question to the open group for its words; else, with `near`, to the open group of
+   * the nearest kept question scoring at least the join threshold; else opens a group with it as
+   * representative. A key whose group was resolved or is gone is replaced. The key expires with
+   * the words, and so does the question's vector, stored here when `near` holds one. The scores
+   * decide the join and are kept nowhere.
    */
   async function grouped(
     tx: QuestionTx,
@@ -226,17 +282,66 @@ export function createQuestionService({
     text: string,
     day: Date,
     expiresAt: Date,
+    near: Nearest | null,
   ): Promise<string> {
+    const groupId = await joinedOrOpened(tx, questionId, text, day, expiresAt, near);
+    if (near) {
+      await tx.questionVectors.insertOne({
+        _id: questionId,
+        embedding: storedVector(near.vector),
+        embeddingModel: near.model,
+        expiresAt,
+      });
+    }
+    return groupId;
+  }
+
+  async function joinedOrOpened(
+    tx: QuestionTx,
+    questionId: string,
+    text: string,
+    day: Date,
+    expiresAt: Date,
+    near: Nearest | null,
+  ): Promise<string> {
+    const join = async (groupId: unknown) => {
+      const { matchedCount } = await tx.questionGroups.updateOne(
+        { _id: groupId, state: "open" },
+        { $inc: { count: 1 }, $set: { updatedOn: day } },
+      );
+      return matchedCount === 1;
+    };
     const key = openKeyOf(text);
     const existing = await tx.openKeys.findOne({ _id: key });
     if (existing) {
-      const { matchedCount } = await tx.questionGroups.updateOne(
-        { _id: existing.groupId, state: "open" },
-        { $inc: { count: 1 }, $set: { updatedOn: day } },
-      );
-      if (matchedCount === 1) return String(existing.groupId);
+      if (await join(existing.groupId)) return String(existing.groupId);
       await tx.openKeys.deleteOne({ _id: key, groupId: existing.groupId });
     }
+
+    const close = (near?.hits ?? []).filter(
+      (hit) => hit.score >= settings.joinThreshold && hit.questionId !== questionId,
+    );
+    if (close.length > 0) {
+      const members = await tx.questions.findMany(
+        { _id: { $in: close.map((hit) => hit.questionId) }, groupId: { $exists: true } },
+        { limit: close.length, projection: { groupId: 1 } },
+      );
+      const groupOf = new Map(
+        members.map((member) => [String(member._id), String(member.groupId)]),
+      );
+      const open = new Set(
+        (
+          await tx.questionGroups.findMany(
+            { _id: { $in: [...new Set(groupOf.values())] as never[] }, state: "open" },
+            { limit: close.length, projection: { _id: 1 } },
+          )
+        ).map((group) => String(group._id)),
+      );
+      // The best-scoring hit whose group is still open; hits come best first.
+      const best = close.map((hit) => groupOf.get(hit.questionId)).find((id) => id && open.has(id));
+      if (best && (await join(best))) return best;
+    }
+
     const groupId = randomUUID();
     await tx.questionGroups.insertOne({
       _id: groupId,
@@ -285,6 +390,8 @@ export function createQuestionService({
       const expiresAt = new Date(at.getTime() + retentionMs);
       const questionId = randomUUID();
       let asker: string | null = null;
+      const near = outcome === "not_answered" ? await nearest(text, options.embedder, at) : null;
+      const meaning: Meaning = outcome !== "not_answered" ? null : near ? "meaning" : "unavailable";
 
       return retried(
         () =>
@@ -306,7 +413,7 @@ export function createQuestionService({
             );
             const groupId =
               outcome === "not_answered"
-                ? await grouped(tx, questionId, text, day, expiresAt)
+                ? await grouped(tx, questionId, text, day, expiresAt, near)
                 : null;
             await tx.questions.insertOne({
               _id: questionId,
@@ -323,7 +430,7 @@ export function createQuestionService({
               askedOn: day,
               expiresAt,
             });
-            return { questionId, groupId };
+            return { questionId, groupId, meaning };
           }),
         limit === undefined
           ? undefined
@@ -339,7 +446,7 @@ export function createQuestionService({
       );
     },
 
-    async settleAsk(user, questionId, outcome, faqId) {
+    async settleAsk(user, questionId, outcome, faqId, options = {}) {
       if (typeof questionId !== "string" || !uuidPattern.test(questionId)) {
         return fail("invalid_input", "The question id is not a valid id.");
       }
@@ -353,6 +460,22 @@ export function createQuestionService({
         );
       }
       const chosen = faqId === undefined ? null : toObjectId(faqId, "The FAQ id");
+      // The words are read first, outside the transaction, only to embed them: the transaction
+      // reads them again and refuses unless they are the asker's and still kept.
+      let near: Nearest | null = null;
+      let meaning: Meaning = null;
+      if (outcome === "sent_to_hr") {
+        const words = await transact(async (tx) => {
+          const { authUserId } = await loadMember(tx, user);
+          return tx.questionTexts.findOne(
+            { _id: questionId, askedBy: authUserId, expiresAt: { $gt: now() } },
+            { projection: { text: 1 } },
+          );
+        });
+        if (!words) return fail("not_found", "No such question of yours.");
+        near = await nearest(String(words.text), options.embedder, now());
+        meaning = near ? "meaning" : "unavailable";
+      }
       return retried(() =>
         transact(async (tx) => {
           const { authUserId } = await loadMember(tx, user);
@@ -379,7 +502,7 @@ export function createQuestionService({
           }
           const groupId =
             outcome === "sent_to_hr"
-              ? await grouped(tx, questionId, String(words.text), utcDay(at), words.expiresAt)
+              ? await grouped(tx, questionId, String(words.text), utcDay(at), words.expiresAt, near)
               : null;
           const { matchedCount } = await tx.questions.updateOne(
             { _id: questionId, outcome: "possible" },
@@ -392,7 +515,7 @@ export function createQuestionService({
             },
           );
           if (matchedCount === 0) return fail("conflict", "This question is already settled.");
-          return { groupId };
+          return { groupId, meaning };
         }),
       );
     },
@@ -424,7 +547,11 @@ export function createQuestionService({
           actor: auditActor(actor as Actor),
           action: "questions.group_resolved",
           target: { type: "question_group", id: groupId },
-          before: { state: "open", count: group.count },
+          // A count under five is not recorded, as it is not shown.
+          before:
+            Number(group.count) >= smallCellMinimum
+              ? { state: "open", count: group.count }
+              : { state: "open", countBand: "under_5" },
           after: { state: "resolved" },
           requestId,
         });

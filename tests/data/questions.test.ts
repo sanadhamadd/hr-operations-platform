@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { myQuestions, questionGroups } from "@/lib/data/access/questions";
 import { collections } from "@/lib/data/internal/collections";
+import { createFakeEmbedder, type Embedder } from "@/lib/data/internal/embeddings";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { questionTextRetentionDays } from "@/lib/data/internal/migrations/0017-questions";
 import { actingUser } from "@/lib/data/internal/privileged/people-service";
@@ -12,9 +13,11 @@ import {
   normalisedQuestion,
   openKeyOf,
   questionsUser,
+  smallCellMinimum,
   utcDay,
   type QuestionService,
 } from "@/lib/data/internal/privileged/question-service";
+import { nearestQuestionVectors } from "@/lib/data/internal/privileged/transaction";
 import { userNames } from "@/lib/data/internal/setup";
 
 import {
@@ -42,6 +45,17 @@ let employee: { authUserId: string };
 let colleague: { authUserId: string };
 let hr: { authUserId: string };
 
+/** The model grouping by meaning runs with here: texts sharing nine of ten words score 0.9. */
+const fake = createFakeEmbedder({ model: "fake-groups" });
+const joinThreshold = 0.85;
+/** A service grouping by meaning with the fake model; its clock reads `at` when given. */
+const meaningService = (at?: () => Date) =>
+  createQuestionService({
+    client: questionsDb.client,
+    database: db.name,
+    grouping: { model: fake.model, joinThreshold },
+    ...(at ? { now: at } : {}),
+  });
 /** A service whose clock reads `at`, for asks on another day. */
 const serviceAt = (at: () => Date) =>
   createQuestionService({ client: questionsDb.client, database: db.name, now: at });
@@ -199,7 +213,8 @@ describe("grouping by the exact words", () => {
       action: "questions.group_resolved",
       requestId: "req-q-1",
       actor: { kind: "person", authUserId: hr.authUserId },
-      before: { state: "open", count: 1 },
+      // A count under five is not recorded, as it is not shown.
+      before: { state: "open", countBand: "under_5" },
       after: { state: "resolved" },
     });
 
@@ -378,11 +393,222 @@ describe("reading questions", () => {
       state: "open",
     });
     const listed = groups.find((group) => group.id === groupId);
-    expect(listed).toMatchObject({ state: "open", count: 1, representative: text });
+    expect(listed).toMatchObject({
+      state: "open",
+      count: null,
+      countBand: "under_5",
+      representative: text,
+    });
     expect(Object.keys(listed ?? {}).sort()).toEqual(
-      ["count", "createdOn", "id", "representative", "state", "updatedOn"].sort(),
+      ["count", "countBand", "createdOn", "id", "representative", "state", "updatedOn"].sort(),
     );
     expect(JSON.stringify(groups)).not.toContain(member.authUserId);
+  });
+});
+
+describe("grouping by meaning", () => {
+  let topic = 0;
+  /** Ten words of their own, and a paraphrase sharing `shared` of them (0.1 per word changed). */
+  const wordsOf = (n: number) =>
+    [
+      "alpha",
+      "bravo",
+      "charlie",
+      "delta",
+      "echo",
+      "foxtrot",
+      "golf",
+      "hotel",
+      "india",
+      "juliet",
+    ].map((word) => `${word}${n}`);
+  const asked = (n: number, shared = 10) =>
+    [...wordsOf(n).slice(0, shared), ...wordsOf(n + 500).slice(shared)].join(" ");
+  const newTopic = () => (topic += 1) + 9_000;
+
+  /** Waits until the question's vector is in the vector index, so a later ask can find it. */
+  async function searchable(questionId: string, text: string) {
+    const client = (await db.as("root")).client;
+    const [vector] = await fake.embedPassages([text]);
+    await vi.waitFor(
+      async () => {
+        const hits = await nearestQuestionVectors(client, db.name, {
+          vector: vector!,
+          model: fake.model,
+          now: new Date(),
+        });
+        expect(hits.map((hit) => hit.questionId)).toContain(questionId);
+      },
+      { timeout: 60_000, interval: 250 },
+    );
+  }
+
+  const ask = (member: { authUserId: string }, text: string, embedder: Embedder | null = fake) =>
+    meaningService().recordAsk(as(member), { text, outcome: "not_answered" }, { embedder });
+
+  it("joins an open group whose question scores at least the threshold, and opens one below it", async () => {
+    const n = newTopic();
+    const first = await ask(employee, asked(n));
+    expect(first.meaning).toBe("meaning");
+    await searchable(first.questionId, asked(n));
+
+    const near = await ask(colleague, asked(n, 9));
+    expect(near.groupId).toBe(first.groupId);
+    const far = await ask(colleague, asked(n, 7));
+    expect(far.groupId).not.toBe(first.groupId);
+    expect(await groupOf(String(first.groupId))).toMatchObject({ count: 2, state: "open" });
+
+    // The vector is kept apart, with the words' expiry; the score that decided is kept nowhere.
+    const vector = await root
+      .collection(collections.questionVectors)
+      .findOne({ _id: near.questionId as never });
+    expect(Object.keys(vector ?? {}).sort()).toEqual(
+      ["_id", "embedding", "embeddingModel", "expiresAt"].sort(),
+    );
+    expect(vector?.expiresAt).toEqual((await textOf(near.questionId))?.expiresAt);
+    expect(Object.keys((await groupOf(String(first.groupId))) ?? {}).sort()).toEqual(
+      ["_id", "count", "createdOn", "representativeId", "state", "updatedOn"].sort(),
+    );
+    expect(Object.keys((await questionOf(near.questionId)) ?? {}).sort()).toEqual(
+      ["_id", "askedOn", "groupId", "outcome"].sort(),
+    );
+  });
+
+  it("lets the same words win over a nearer group by meaning", async () => {
+    const n = newTopic();
+    // A group for these words, made without the model, so it has no vector to be found by.
+    const byWords = await ask(employee, asked(n), null);
+    expect(byWords.meaning).toBe("unavailable");
+    const other = await ask(colleague, asked(n, 9));
+    expect(other.groupId).not.toBe(byWords.groupId);
+    await searchable(other.questionId, asked(n, 9));
+
+    const again = await ask(colleague, asked(n));
+    expect(again.groupId).toBe(byWords.groupId);
+  });
+
+  it("never joins a resolved group by meaning", async () => {
+    const n = newTopic();
+    const first = await ask(employee, asked(n));
+    await searchable(first.questionId, asked(n));
+    await service.resolveGroup(as(hr), String(first.groupId), { requestId: "req-q-meaning" });
+    const later = await ask(colleague, asked(n, 9));
+    expect(later.groupId).not.toBe(first.groupId);
+    expect(await groupOf(String(first.groupId))).toMatchObject({ count: 1, state: "resolved" });
+  });
+
+  it("groups a question sent to HR by meaning, both joining and joined", async () => {
+    const n = newTopic();
+    const first = await ask(employee, asked(n));
+    await searchable(first.questionId, asked(n));
+    const offered = { outcome: "possible" as const, candidateIds: [String(org.newId())] };
+    const possible = await meaningService().recordAsk(as(colleague), {
+      text: asked(n, 9),
+      ...offered,
+    });
+    const sent = await meaningService().settleAsk(
+      as(colleague),
+      possible.questionId,
+      "sent_to_hr",
+      undefined,
+      { embedder: fake },
+    );
+    expect(sent).toEqual({ groupId: first.groupId, meaning: "meaning" });
+
+    // A question sent to HR opens a group a later paraphrase then joins.
+    const m = newTopic();
+    const lone = await meaningService().recordAsk(as(employee), { text: asked(m), ...offered });
+    const opened = await meaningService().settleAsk(
+      as(employee),
+      lone.questionId,
+      "sent_to_hr",
+      undefined,
+      { embedder: fake },
+    );
+    expect(opened.groupId).not.toBeNull();
+    await searchable(lone.questionId, asked(m));
+    expect((await ask(colleague, asked(m, 9))).groupId).toBe(opened.groupId);
+  });
+
+  it("records a question by its words when the model fails, logging no words or vector", async () => {
+    const n = newTopic();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failing: Embedder = {
+        ...fake,
+        embedPassages: async () => {
+          throw new RangeError(`no vector for ${asked(n)}`);
+        },
+      };
+      const broken: Embedder = { ...fake, embedPassages: async () => [[0.5]] };
+      for (const embedder of [failing, broken]) {
+        const recorded = await ask(employee, asked(n), embedder);
+        expect(recorded.meaning).toBe("unavailable");
+        expect(recorded.groupId).not.toBeNull();
+        expect(
+          await root
+            .collection(collections.questionVectors)
+            .findOne({ _id: recorded.questionId as never }),
+        ).toBeNull();
+      }
+      const logged = JSON.stringify(errors.mock.calls);
+      expect(errors).toHaveBeenCalledTimes(2);
+      expect(logged).toContain("RangeError");
+      expect(logged).toContain("TypeError");
+      expect(logged).not.toContain(`alpha${n}`);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("refuses vectors of another model than the threshold's", async () => {
+    await expect(
+      ask(employee, asked(newTopic()), createFakeEmbedder({ model: "another" })),
+    ).rejects.toThrow(/not for vectors of another/);
+  });
+
+  it("puts ten paraphrases asked at once into groups whose counts add up to ten", async () => {
+    const n = newTopic();
+    const members = await Promise.all(Array.from({ length: 10 }, () => addMember(root, org)));
+    const results = await settled(members.map((member, i) => ask(member, asked(n, 9 + (i % 2)))));
+    expect(results.map(codeOf).filter((code) => code !== "ok")).toEqual([]);
+    const groupIds = new Set(
+      results.map(
+        (result) => (result as PromiseFulfilledResult<{ groupId: string }>).value.groupId,
+      ),
+    );
+    let total = 0;
+    for (const id of groupIds) total += Number((await groupOf(id))?.count);
+    expect(total).toBe(10);
+  });
+});
+
+describe("small groups", () => {
+  it("shows a count of five or more, and only 'under 5' below it", async () => {
+    const day = utcDay(new Date());
+    const sized = new Map<string, number>();
+    for (const count of [1, 4, 5, 6]) {
+      const id = randomUUID();
+      sized.set(id, count);
+      await root.collection<Document>(collections.questionGroups).insertOne({
+        _id: id as never,
+        state: "open",
+        count,
+        representativeId: randomUUID(),
+        createdOn: day,
+        updatedOn: new Date(Date.now() + 60_000),
+      });
+    }
+    expect(smallCellMinimum).toBe(5);
+    const groups = await questionGroups(await capsFor(sessionFor(hr.authUserId)), {
+      state: "open",
+    });
+    for (const [id, count] of sized) {
+      const listed = groups.find((group) => group.id === id);
+      expect(listed).toMatchObject(
+        count >= 5 ? { count, countBand: "5_or_more" } : { count: null, countBand: "under_5" },
+      );
+    }
   });
 });
 
@@ -398,9 +624,16 @@ describe("after 90 days", () => {
     try {
       const old = new Date(Date.now() - (questionTextRetentionDays + 1) * dayMs);
       const text = fresh("Who approves overtime");
-      const { questionId, groupId } = await serviceAt(() => old).recordAsk(as(employee), {
-        text,
-        outcome: "not_answered",
+      const { questionId, groupId, meaning } = await meaningService(() => old).recordAsk(
+        as(employee),
+        { text, outcome: "not_answered" },
+        { embedder: fake },
+      );
+      expect(meaning).toBe("meaning");
+      const vectorOf = (id: string) =>
+        root.collection(collections.questionVectors).findOne({ _id: id as never });
+      expect(await vectorOf(questionId)).toMatchObject({
+        expiresAt: (await textOf(questionId))?.expiresAt,
       });
       // A group whose representative's words have expired, while a newer member's are kept.
       const keptGroup = randomUUID();
@@ -436,6 +669,8 @@ describe("after 90 days", () => {
         async () => {
           expect(await textOf(questionId)).toBeNull();
           expect(await textOf(representative)).toBeNull();
+          // The vector goes with the words: none outlives the words it was made from.
+          expect(await vectorOf(questionId)).toBeNull();
           expect(
             await root.collection(collections.openKeys).findOne({ _id: openKeyOf(text) as never }),
           ).toBeNull();
