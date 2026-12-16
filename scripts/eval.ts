@@ -1,8 +1,10 @@
 /*
- * `npm run eval -- [--retriever keyword] [--set <dir>] [--holdout] [--out <file>]`: runs the
- * retrieval evaluation against the local MongoDB container. With no options it runs the keyword
- * retriever over the dev set and writes tests/eval/reports/keyword.json. --set reads a set kept
- * elsewhere; --holdout prints and writes only the metrics.
+ * `npm run eval -- [--retriever keyword|vector] [--set <dir>] [--holdout] [--out <file>]
+ * [--refresh-embeddings]`: runs the retrieval evaluation against the local MongoDB container. With
+ * no options it runs the keyword retriever over the dev set and writes
+ * tests/eval/reports/keyword.json. --set reads a set kept elsewhere; --holdout prints and writes
+ * only the metrics. The vector retriever reads the committed embeddings cache; with
+ * --refresh-embeddings the fetched local model fills it instead.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -18,7 +20,7 @@ const option = (name: string) => {
 };
 
 try {
-  const known = new Set(["--retriever", "--set", "--holdout", "--out"]);
+  const known = new Set(["--retriever", "--set", "--holdout", "--out", "--refresh-embeddings"]);
   const unknown = args.filter((arg) => arg.startsWith("--") && !known.has(arg));
   if (unknown.length > 0) throw new Error(`Unknown option ${unknown[0]}.`);
   const retriever = option("--retriever") ?? "keyword";
@@ -35,6 +37,7 @@ try {
       ...(set ? { EVAL_SET_DIR: resolve(set) } : {}),
       ...(out ? { EVAL_OUT: resolve(out) } : {}),
       EVAL_HOLDOUT: args.includes("--holdout") ? "1" : "",
+      EVAL_REFRESH_EMBEDDINGS: args.includes("--refresh-embeddings") ? "1" : "",
     },
   });
   process.exitCode = run.status ?? 1;

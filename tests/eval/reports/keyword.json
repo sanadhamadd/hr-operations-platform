@@ -6,7 +6,7 @@
   "thresholds": {
     "high": 4
   },
-  "commit": "17bfa47d8c",
+  "commit": "d162195758",
   "counts": {
     "questions": 309,
     "byType": {
@@ -26,6 +26,33 @@
     "duplicateRate": 0,
     "audienceLeaks": 0,
     "noneHeld": 0.7826
+  },
+  "gates": {
+    "recallAt5": {
+      "value": 0.8667,
+      "bar": ">= 0.9",
+      "met": false
+    },
+    "highBandPrecision": {
+      "value": 0.6753,
+      "bar": ">= 0.95",
+      "met": false
+    },
+    "wrongFaqRate": {
+      "value": 0.1068,
+      "bar": "<= 0.02",
+      "met": false
+    },
+    "duplicateRate": {
+      "value": 0,
+      "bar": "<= 0.05",
+      "met": true
+    },
+    "audienceLeaks": {
+      "value": 0,
+      "bar": "<= 0",
+      "met": true
+    }
   },
   "byType": {
     "paraphrase": {
@@ -93,7 +120,7 @@
     "adadfe9b3e engineering: \"when is a fit note from the doctor required\" expects faq:sick-certificate; got policy:sickness-absence#Fit notes 7.9888, faq:sick-certificate 5.1973, faq:sick-during-leave 2.9094",
     "e997e94058 payroll: \"do I still get my salary when I'm ill\" expects faq:sick-pay; got faq:sick-reporting 4.4606, faq:bonus 2.9296, faq:tax-statement 2.925",
     "dd813347d9 payroll: \"how many paid sick days do we have\" expects faq:sick-pay; got faq:payday 3.8532, faq:volunteering-days 3.5262, faq:sick-pay 3.068",
-    "c4ee516146 engineering: \"fell ill on holiday\" expects faq:sick-during-leave; got faq:sick-reporting 2.047, faq:annual-carry-over 1.5935, faq:annual-booking 1.5935",
+    "c4ee516146 engineering: \"fell ill on holiday\" expects faq:sick-during-leave; got faq:sick-reporting 2.047, faq:annual-booking 1.5935, faq:public-holidays 1.5935",
     "11f0d539e7 payroll: \"how long is maternity leave\" expects faq:maternity-leave; got faq:paternity-leave 4.1352, faq:maternity-leave 2.9141, policy:data-protection#Retention 1.5681",
     "4b39dec402 payroll: \"time off when I have a baby as the mother\" expects faq:maternity-leave; got policy:overtime#Time off in lieu 3.0186, faq:equipment-return 2.8701, faq:annual-cash-out 2.7398",
     "8bf1051ef4 engineering: \"time off for fathers after the birth\" expects faq:paternity-leave; got policy:overtime#Time off in lieu 3.0186, faq:adoption-leave 2.9281, faq:paternity-leave 2.8076",
@@ -141,7 +168,7 @@
     "f9bc5ef56d payroll: \"extra hours paid, not on-call\" expects faq:overtime-pay; got policy:business-travel#Travel time 3.8862, faq:jury-service 2.5297, faq:public-holidays 2.4889",
     "8f2a1fa263 engineering: \"leave without pay, not holiday\" expects faq:unpaid-leave; got faq:public-holidays 2.5216, policy:family-leave#Keeping in touch days 2.2417, policy:leaving#Final pay 2.1666",
     "a8d286ede2 engineering: \"unpaid time off rather than annual leave\" expects faq:unpaid-leave; got policy:overtime#Time off in lieu 3.0186, policy:annual-leave#Allowance 2.9262, faq:study-leave 2.9079",
-    "fef3dad8fb payroll: \"leave after a funeral, not sick leave\" expects faq:bereavement-leave; got faq:adoption-leave 3.2607, policy:leaving#Final pay 2.8077, policy:family-leave#Primary carer leave 2.8077",
+    "fef3dad8fb payroll: \"leave after a funeral, not sick leave\" expects faq:bereavement-leave; got faq:adoption-leave 3.2607, policy:family-leave#Primary carer leave 2.8077, policy:leaving#Final pay 2.8077",
     "de60b3621c engineering: \"doctor's note for being ill, not for a dentist appointment\" expects faq:sick-certificate; got faq:sick-during-leave 4.3641, policy:sickness-absence#Fit notes 4.0216, faq:sick-certificate 3.3082",
     "7b84c205ac payroll: \"insurance on a work trip, not private health insurance\" expects faq:travel-insurance; got policy:pay-and-benefits#Health insurance 8.0343, faq:travel-insurance 6.2857, policy:remote-work#Working abroad 4.0499",
     "3e5b062460 engineering: \"my monthly payslip, not the annual tax statement\" expects faq:payslips; got faq:tax-statement 6.0998, faq:payslips 2.9379, policy:expenses#Corporate cards 2.8979",
@@ -184,7 +211,7 @@
     "97ac2c21e8 engineering: \"how often is pay reviewed\" expects faq:salary-review; got faq:sick-pay 2.2192, faq:salary-review 1.9798, faq:paternity-leave 1.4321",
     "084e4be4a9 payroll: \"I lost a laptop with customer data on it\" expects faq:data-breach; got policy:data-protection#Personal devices 2.7294, policy:expenses#Lost receipts 2.4868, faq:equipment-return 2.1204",
     "d07fff76f4 payroll: \"are national holidays on top of my annual leave\" expects faq:public-holidays; got policy:annual-leave#Allowance 4.2959, faq:public-holidays 3.7617, faq:sick-during-leave 2.7403",
-    "d377904d26 engineering: \"how to book holiday, not how much I have\" expects faq:annual-booking; got faq:annual-allowance 5.3291, faq:training-budget 3.967, faq:sick-pay 3.6501",
+    "d377904d26 engineering: \"how to book holiday, not how much I have\" expects faq:annual-booking; got faq:annual-allowance 5.3291, faq:training-budget 3.967, faq:on-call-allowance 3.6501",
     "915746ce72 payroll: \"day off tomorrow without two weeks' notice\" expects faq:annual-short-notice; got faq:volunteering-days 3.2009, faq:annual-short-notice 2.9741, policy:leaving#Exit interview 2.1852",
     "8f6ed35217 engineering: \"flight class on a long trip, not who books it\" expects faq:business-class; got faq:travel-booking 5.6509, policy:business-travel#Booking 5.2777, faq:business-class 3.541",
     "5684338350 engineering: \"the date salary arrives, not the payslip\" expects faq:payday; got faq:payslips 3.5781, policy:pay-and-benefits#Pay dates 2.9962, policy:leaving#Final pay 2.6261",

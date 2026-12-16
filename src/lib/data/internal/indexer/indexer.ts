@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  Double,
   type ChangeStream,
   type ClientSession,
   type Document,
@@ -16,6 +17,7 @@ import {
 import { collections } from "../collections";
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
+import { embedBatchSize, isVectorOf, loadLocalEmbedder, type Embedder } from "../embeddings";
 import { answerKey, streamStateId } from "../migrations/0014-knowledge-chunks";
 
 /*
@@ -33,6 +35,12 @@ import { answerKey, streamStateId } from "../migrations/0014-knowledge-chunks";
  * at worst rebuilds one source again. With no stored place, or one the server no longer keeps, it
  * notes the time, rebuilds everything, and follows the outbox from that time, so a change made
  * while it rebuilt is not missed.
+ *
+ * Given an embedder, it also gives each chunk the vector of its text, after the rebuild and
+ * outside its transaction, since a model is slow. A vector is written only onto the very text it
+ * was made from and only if no vector of the same model is there yet, so a vector made from text
+ * that changed meanwhile is dropped and the next pass embeds the new text. A chunk that cannot be
+ * embedded stays searchable by keyword, and the next reconcile tries it again.
  */
 
 /** The indexer's database user, as setup.ts creates it; a data test keeps the two equal. */
@@ -69,6 +77,11 @@ export type ReconcileResult = {
 };
 
 type FailureHandler = (source: { kind: SourceKind; sourceId: ObjectId }, error: unknown) => void;
+/** Hears of chunks that could not be embedded, by the sources they belong to. */
+type EmbedFailureHandler = (sourceIds: ObjectId[], error: unknown) => void;
+
+/** What one embedding pass did: chunks given a vector, and chunks it could not embed. */
+export type EmbedResult = { embedded: number; failed: number };
 
 export type Indexer = {
   /** Rebuilds one source's chunks from its current record. */
@@ -84,7 +97,16 @@ export type Indexer = {
     force?: boolean;
     beforeSweep?: () => Promise<void>;
     onFailure?: FailureHandler;
+    onEmbedFailure?: EmbedFailureHandler;
   }): Promise<ReconcileResult>;
+  /**
+   * Gives every chunk without a vector of the embedder's model one; reconcile ends with this, and
+   * following does it for each source it rebuilds. Without an embedder it does nothing.
+   */
+  embed(options?: {
+    sourceId?: ObjectId;
+    onEmbedFailure?: EmbedFailureHandler;
+  }): Promise<EmbedResult>;
   /**
    * Follows the content outbox until `signal` aborts, rebuilding each event's source and storing
    * the place after it. `onIdle` is called whenever it has caught up. A source that cannot be
@@ -98,6 +120,7 @@ export type Indexer = {
     signal: AbortSignal;
     onIdle?: () => void;
     onFailure?: FailureHandler;
+    onEmbedFailure?: EmbedFailureHandler;
     reconcileEveryMs?: number;
     onReconciled?: (result: ReconcileResult) => void;
     onReconcileFailure?: (error: unknown) => void;
@@ -149,7 +172,15 @@ export function sourceOf(event: Document): { kind: SourceKind; sourceId: ObjectI
   return { kind, sourceId: sourceId as ObjectId };
 }
 
-export function createIndexer({ client, database }: { client: MongoClient; database: string }) {
+export function createIndexer({
+  client,
+  database,
+  embedder,
+}: {
+  client: MongoClient;
+  database: string;
+  embedder?: Embedder;
+}) {
   assertIndexerClient(client, database);
   const db = client.db(database);
   const chunks = db.collection(collections.knowledgeChunks);
@@ -375,10 +406,12 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
     force = false,
     beforeSweep,
     onFailure,
+    onEmbedFailure,
   }: {
     force?: boolean;
     beforeSweep?: () => Promise<void>;
     onFailure?: FailureHandler;
+    onEmbedFailure?: EmbedFailureHandler;
   } = {}): Promise<ReconcileResult> {
     const sources: [SourceKind, ObjectId[]][] = [
       ["policy", await idsOf(collections.policies)],
@@ -413,7 +446,59 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
     const stored = (await chunks.distinct("sourceId")) as ObjectId[];
     let removed = 0;
     for (const id of stored.filter((id) => !known.has(String(id)))) removed += await sweep(id);
+    // Last, so every chunk the rebuilds left, and any a model change left behind, is embedded.
+    await embed({ onEmbedFailure });
     return { sources: count, removed, failed, unreadable };
+  }
+
+  async function embed({
+    sourceId,
+    onEmbedFailure,
+  }: { sourceId?: ObjectId; onEmbedFailure?: EmbedFailureHandler } = {}): Promise<EmbedResult> {
+    const result = { embedded: 0, failed: 0 };
+    if (!embedder) return result;
+    const model = embedder.model;
+    let after: ObjectId | null = null;
+    for (;;) {
+      const batch: Document[] = await chunks
+        .find(
+          {
+            ...(sourceId ? { sourceId } : {}),
+            ...(after ? { _id: { $gt: after } } : {}),
+            embeddingModel: { $ne: model },
+          },
+          { projection: { _id: 1, sourceId: 1, text: 1 }, sort: { _id: 1 }, limit: embedBatchSize },
+        )
+        .toArray();
+      if (batch.length === 0) return result;
+      after = batch[batch.length - 1]!._id as ObjectId;
+      try {
+        const vectors = await embedder.embedPassages(batch.map((chunk) => String(chunk.text)));
+        if (vectors.length !== batch.length || !vectors.every((v) => isVectorOf(embedder, v))) {
+          throw new Error(`The ${model} embedder returned vectors of the wrong shape.`);
+        }
+        for (const [index, chunk] of batch.entries()) {
+          // Only onto the text the vector was made from, and never over a vector of this model.
+          const { modifiedCount } = await chunks.updateOne(
+            { _id: chunk._id, text: chunk.text, embeddingModel: { $ne: model } },
+            // Stored as doubles always: a whole number would otherwise be stored as an integer.
+            {
+              $set: {
+                embedding: vectors[index]!.map((value) => new Double(value)),
+                embeddingModel: model,
+              },
+            },
+          );
+          result.embedded += modifiedCount;
+        }
+      } catch (error) {
+        if (connectionLost(error)) throw error;
+        result.failed += batch.length;
+        const sources = new Map(batch.map((chunk) => [String(chunk.sourceId), chunk.sourceId]));
+        onEmbedFailure?.([...sources.values()] as ObjectId[], error);
+      }
+      if (batch.length < embedBatchSize) return result;
+    }
   }
 
   async function storedPlace(): Promise<ResumeToken | null> {
@@ -475,7 +560,9 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
     if (Date.now() < schedule.next) return;
     schedule.next = Date.now() + (options.reconcileEveryMs ?? reconcileEveryMs);
     try {
-      options.onReconciled?.(await reconcile({ onFailure: options.onFailure }));
+      options.onReconciled?.(
+        await reconcile({ onFailure: options.onFailure, onEmbedFailure: options.onEmbedFailure }),
+      );
     } catch (error) {
       if (connectionLost(error)) throw error;
       options.onReconcileFailure?.(error);
@@ -497,7 +584,9 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
       const change = await stream.tryNext();
       if (change) {
         const source = sourceOf((change as { fullDocument?: Document }).fullDocument ?? {});
-        if (source) await rebuildOrReport(source, options.onFailure);
+        if (source && (await rebuildOrReport(source, options.onFailure)) !== null) {
+          await embed({ sourceId: source.sourceId, onEmbedFailure: options.onEmbedFailure });
+        }
       }
       // The place is stored after the rebuild, so a crash between the two repeats one rebuild.
       // While idle the place still moves with the cluster's clock; storing that now and then
@@ -524,7 +613,9 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
         stream = watch({ resumeAfter: place });
       } else {
         const since = await clusterTime();
-        options.onReconciled?.(await reconcile({ onFailure: options.onFailure }));
+        options.onReconciled?.(
+          await reconcile({ onFailure: options.onFailure, onEmbedFailure: options.onEmbedFailure }),
+        );
         schedule.next = Date.now() + (options.reconcileEveryMs ?? reconcileEveryMs);
         stream = watch({ startAtOperationTime: since });
       }
@@ -540,7 +631,7 @@ export function createIndexer({ client, database }: { client: MongoClient; datab
     }
   }
 
-  return { rebuild, reconcile, follow } satisfies Indexer;
+  return { rebuild, reconcile, embed, follow } satisfies Indexer;
 }
 
 /** Refuses a client that is not authenticated as the indexer user of `database`. */
@@ -577,7 +668,10 @@ export function indexerEnvironment(
 }
 
 /** The indexer for the configured database, connected as the indexer user, and its client. */
-export function indexerFromEnv(env: Record<string, string | undefined> = indexerEnvironment()): {
+export function indexerFromEnv(
+  env: Record<string, string | undefined> = indexerEnvironment(),
+  embedder?: Embedder,
+): {
   indexer: Indexer;
   client: MongoClient;
 } {
@@ -587,7 +681,7 @@ export function indexerFromEnv(env: Record<string, string | undefined> = indexer
     MONGODB_DATABASE: env.MONGODB_DATABASE,
   });
   const client = createMongoClient(url);
-  return { indexer: createIndexer({ client, database }), client };
+  return { indexer: createIndexer({ client, database, embedder }), client };
 }
 
 const reportFailure: FailureHandler = ({ kind, sourceId }, error) =>
@@ -595,6 +689,13 @@ const reportFailure: FailureHandler = ({ kind, sourceId }, error) =>
     `Could not rebuild ${kind} ${String(sourceId)}: ` +
       `${error instanceof Error ? error.message : "unknown error"}; its chunks were removed ` +
       "and the next reconcile tries it again.",
+  );
+
+const reportEmbedFailure: EmbedFailureHandler = (sourceIds, error) =>
+  console.error(
+    `Could not embed chunks of ${sourceIds.map(String).join(", ")}: ` +
+      `${error instanceof Error ? error.message : "unknown error"}; they stay searchable by ` +
+      "keyword and the next reconcile tries them again.",
   );
 
 const reconciledLine = ({ sources, removed, failed, unreadable }: ReconcileResult) =>
@@ -611,12 +712,17 @@ async function main(args: string[]): Promise<void> {
   if (command !== "follow" && command !== "reconcile") {
     throw new Error("Usage: indexer.ts follow | reconcile [--force]");
   }
-  const { indexer, client } = indexerFromEnv();
+  // The local model when EMBEDDING_MODEL_DIR names its files; without it, chunks stay keyword-only.
+  const modelDirectory = process.env.EMBEDDING_MODEL_DIR;
+  const embedder = modelDirectory ? await loadLocalEmbedder(modelDirectory) : undefined;
+  if (!embedder) console.log("EMBEDDING_MODEL_DIR is not set: chunks are not embedded.");
+  const { indexer, client } = indexerFromEnv(indexerEnvironment(), embedder);
   try {
     if (command === "reconcile") {
       const result = await indexer.reconcile({
         force: options.includes("--force"),
         onFailure: reportFailure,
+        onEmbedFailure: reportEmbedFailure,
       });
       console.log(reconciledLine(result));
       if (result.failed > 0) process.exitCode = 1;
@@ -630,6 +736,7 @@ async function main(args: string[]): Promise<void> {
     await indexer.follow({
       signal: controller.signal,
       onFailure: reportFailure,
+      onEmbedFailure: reportEmbedFailure,
       onReconciled: (result) => console.log(reconciledLine(result)),
       onReconcileFailure: (error) =>
         console.error(

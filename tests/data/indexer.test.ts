@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
+import { createFakeEmbedder, type Embedder } from "@/lib/data/internal/embeddings";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { streamStateId } from "@/lib/data/internal/migrations/0014-knowledge-chunks";
 import {
@@ -683,6 +684,175 @@ async function startFollowing(onFailure: Parameters<Indexer["follow"]>[0]["onFai
     },
   };
 }
+
+describe("embeddings", () => {
+  const fake = createFakeEmbedder();
+  const withEmbedder = (embedder: Embedder) =>
+    createIndexer({ client: indexerDb.client, database: db.name, embedder });
+  const textOf = (chunk: Document) => String(chunk.text);
+
+  it("are made for every chunk a reconcile leaves, from each chunk's own text", async () => {
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    const { policyId } = await publishedPolicy("embedded-policy");
+    await withEmbedder(fake).reconcile();
+
+    for (const id of [faqId, policyId]) {
+      const chunks = await chunksOf(id);
+      expect(chunks.length).toBeGreaterThan(0);
+      for (const chunk of chunks) {
+        expect(chunk.embeddingModel).toBe(fake.model);
+        expect(chunk.embedding).toEqual(await fake.embedQuery(textOf(chunk)));
+      }
+    }
+  });
+
+  it("are made again for text that changed, and kept for text that did not", async () => {
+    const indexerWithModel = withEmbedder(fake);
+    const { faqId, version } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await indexerWithModel.rebuild("faq", oid(faqId));
+    await indexerWithModel.embed({ sourceId: oid(faqId) });
+
+    await service.editFaq(writer, faqId, version, faq({ answer: "Thirty days a year." }), {
+      reason: "Longer leave",
+      requestId: requestId(),
+    });
+    await indexerWithModel.rebuild("faq", oid(faqId));
+    const [answer] = (await chunksOf(faqId)).filter((chunk) => chunk.kind === "faq_answer");
+    expect(answer!.embedding).toBeUndefined();
+    expect(
+      (await chunksOf(faqId)).filter((c) => c.kind === "faq_phrasing").every((c) => c.embedding),
+    ).toBe(true);
+
+    expect(await indexerWithModel.embed({ sourceId: oid(faqId) })).toEqual({
+      embedded: 1,
+      failed: 0,
+    });
+    const [again] = (await chunksOf(faqId)).filter((chunk) => chunk.kind === "faq_answer");
+    expect(textOf(again!)).toContain("Thirty days");
+    expect(again!.embedding).toEqual(await fake.embedQuery(textOf(again!)));
+  });
+
+  it("of another model are replaced when the model changes", async () => {
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    await withEmbedder(fake).reconcile();
+    const next = createFakeEmbedder({ model: "fake-words-v2" });
+    await withEmbedder(next).reconcile();
+    expect((await chunksOf(faqId)).every((c) => c.embeddingModel === "fake-words-v2")).toBe(true);
+  });
+
+  it("are dropped when the text changes while they are made, and made on the next pass", async () => {
+    const { faqId } = await service.createFaq(writer, faq({ phrasings: [] }), {
+      requestId: requestId(),
+    });
+    await indexer.rebuild("faq", oid(faqId));
+    const racing: Embedder = {
+      ...fake,
+      async embedPassages(texts) {
+        // The chunk's text changes after its vector is asked for and before it is written.
+        await root
+          .collection(collections.knowledgeChunks)
+          .updateOne({ sourceId: oid(faqId) }, { $set: { text: "Changed meanwhile" } });
+        return fake.embedPassages(texts);
+      },
+    };
+    expect(await withEmbedder(racing).embed({ sourceId: oid(faqId) })).toEqual({
+      embedded: 0,
+      failed: 0,
+    });
+    expect((await chunksOf(faqId))[0]!.embedding).toBeUndefined();
+
+    await withEmbedder(fake).embed({ sourceId: oid(faqId) });
+    const [chunk] = await chunksOf(faqId);
+    expect(chunk!.embedding).toEqual(await fake.embedQuery("Changed meanwhile"));
+  });
+
+  it("never overwrite a vector of the same model written by a later pass", async () => {
+    const { faqId } = await service.createFaq(writer, faq({ phrasings: [] }), {
+      requestId: requestId(),
+    });
+    await indexer.rebuild("faq", oid(faqId));
+    const later = new Array<number>(fake.dimensions).fill(0).map((_, i) => (i === 1 ? 1 : 0));
+    const slow: Embedder = {
+      ...fake,
+      async embedPassages(texts) {
+        await root.collection(collections.knowledgeChunks).updateOne(
+          { sourceId: oid(faqId) },
+          { $set: { embedding: later, embeddingModel: fake.model } },
+          // The test's own vector holds whole numbers, which the schema's doubles refuse.
+          { bypassDocumentValidation: true },
+        );
+        return fake.embedPassages(texts);
+      },
+    };
+    await withEmbedder(slow).embed({ sourceId: oid(faqId) });
+    expect((await chunksOf(faqId))[0]!.embedding).toEqual(later);
+  });
+
+  it("that cannot be made leave the chunks searchable by keyword and are reported by source", async () => {
+    const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+    const failures: string[][] = [];
+    const broken: Embedder = {
+      ...fake,
+      embedPassages: async () => {
+        throw new Error("The model is unavailable.");
+      },
+    };
+    const unbuilt: string[] = [];
+    await withEmbedder(broken).reconcile({
+      onFailure: ({ sourceId }) => unbuilt.push(String(sourceId)),
+      onEmbedFailure: (sourceIds) => failures.push(sourceIds.map(String)),
+    });
+    // Embedding failed, building did not: the FAQ is still built.
+    expect(unbuilt).not.toContain(faqId);
+    expect(failures.flat()).toContain(faqId);
+    const chunks = await chunksOf(faqId);
+    expect(chunks).toHaveLength(3);
+    expect(chunks.every((chunk) => chunk.embedding === undefined)).toBe(true);
+
+    await withEmbedder(fake).reconcile();
+    expect((await chunksOf(faqId)).every((chunk) => chunk.embeddingModel === fake.model)).toBe(
+      true,
+    );
+  });
+
+  it("of the wrong shape are refused and never written", async () => {
+    const { faqId } = await service.createFaq(writer, faq({ phrasings: [] }), {
+      requestId: requestId(),
+    });
+    await indexer.rebuild("faq", oid(faqId));
+    const short: Embedder = { ...fake, embedPassages: async (texts) => texts.map(() => [1, 0]) };
+    expect(await withEmbedder(short).embed({ sourceId: oid(faqId) })).toEqual({
+      embedded: 0,
+      failed: 1,
+    });
+    expect((await chunksOf(faqId))[0]!.embedding).toBeUndefined();
+  });
+
+  it("are made for each change the follower rebuilds", async () => {
+    const controller = new AbortController();
+    let idle = 0;
+    const running = withEmbedder(fake).follow({
+      signal: controller.signal,
+      onIdle: () => idle++,
+      reconcileEveryMs: 60 * 60 * 1_000,
+    });
+    try {
+      await vi.waitFor(() => expect(idle).toBeGreaterThan(0), { timeout: 60_000, interval: 100 });
+      const { faqId } = await service.createFaq(writer, faq(), { requestId: requestId() });
+      await vi.waitFor(
+        async () => {
+          const chunks = await chunksOf(faqId);
+          expect(chunks).toHaveLength(3);
+          expect(chunks.every((chunk) => chunk.embeddingModel === fake.model)).toBe(true);
+        },
+        { timeout: 15_000, interval: 100 },
+      );
+    } finally {
+      controller.abort();
+      await running;
+    }
+  });
+});
 
 describe("the indexer's settings", () => {
   const directory = () => mkdtempSync(join(tmpdir(), "hr-indexer-env-"));

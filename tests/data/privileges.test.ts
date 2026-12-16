@@ -111,7 +111,12 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("faqs", ["find"]),
       on("factorTrust", ["find"]),
       on("indexerState", ["find"]),
-      on("knowledgeChunks", ["createSearchIndexes", "find", "updateSearchIndex"]),
+      on("knowledgeChunks", [
+        "createSearchIndexes",
+        "dropSearchIndex",
+        "find",
+        "updateSearchIndex",
+      ]),
       on("locations", ["find"]),
       on("memberships", ["find"]),
       on("orgGuards", ["find", "insert"]),
@@ -193,7 +198,11 @@ describe("custom roles", () => {
     }
     expect(holders).toEqual([
       ["hrAdmin", null, ["listSearchIndexes"]],
-      ["hrAdmin", collections.knowledgeChunks, ["createSearchIndexes", "updateSearchIndex"]],
+      [
+        "hrAdmin",
+        collections.knowledgeChunks,
+        ["createSearchIndexes", "dropSearchIndex", "updateSearchIndex"],
+      ],
     ]);
   });
 
@@ -279,7 +288,16 @@ describe("the indexer user", () => {
     ).rejects.toMatchObject(unauthorized);
     await expect(indexer.collection(collections.knowledgeChunks).drop()).rejects.toMatchObject(
       unauthorized,
-    );
+    ); // Nor the search indexes: the vector index belongs to migrations, which run as the admin.
+    await expect(
+      indexer.collection(collections.knowledgeChunks).createSearchIndex({
+        name: "indexer_vector",
+        type: "vectorSearch",
+        definition: {
+          fields: [{ type: "vector", path: "embedding", numDimensions: 2, similarity: "cosine" }],
+        },
+      }),
+    ).rejects.toMatchObject(unauthorized);
   });
 
   it("cannot watch any collection but the outbox", async () => {

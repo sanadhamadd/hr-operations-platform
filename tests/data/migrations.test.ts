@@ -15,6 +15,12 @@ import {
   chunkSearchIndexName,
   definitionCovers,
 } from "@/lib/data/internal/migrations/0015-chunk-search-index";
+import {
+  chunkVectorIndexDefinition,
+  chunkVectorIndexMigration,
+  chunkVectorIndexName,
+  vectorDefinitionCovers,
+} from "@/lib/data/internal/migrations/0016-chunk-vector-index";
 
 import { idFactory } from "./access/fixtures";
 import { createTestDatabase, testDatabaseName, type TestDatabase } from "./support";
@@ -187,7 +193,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -206,7 +212,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -223,7 +229,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
     ]);
   });
 });
@@ -268,7 +274,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15],
+      applied: [12, 13, 14, 15, 16],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -324,7 +330,9 @@ describe("migration 13", () => {
       policies.updateOne({ _id: existing as never }, { $inc: { linkGuard: 1 } }),
     ).rejects.toMatchObject({ code: 121 });
 
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [13, 14, 15] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
+      applied: [13, 14, 15, 16],
+    });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
       policies.updateOne({ _id: existing as never }, { $inc: { linkGuard: 1 } }),
@@ -495,6 +503,99 @@ describe("migration 15", () => {
       definitionCovers({ ...stored, analyzer: "lucene.standard" }, chunkSearchIndexDefinition),
     ).toBe(false);
     expect(definitionCovers(null, chunkSearchIndexDefinition)).toBe(false);
+  });
+});
+
+describe("migration 16", () => {
+  const vectorIndex = async (db: Awaited<ReturnType<typeof freshDatabase>>) =>
+    (
+      await db.admin
+        .collection(collections.knowledgeChunks)
+        .listSearchIndexes(chunkVectorIndexName)
+        .toArray()
+    )[0] as Document | undefined;
+
+  it("adds the vector index: 384 cosine dimensions, with kind, audiences and model as filters", async () => {
+    const db = await freshDatabase("chunk_vector", migrations);
+    const index = await vectorIndex(db);
+    expect(index).toMatchObject({ name: chunkVectorIndexName, type: "vectorSearch" });
+    expect(vectorDefinitionCovers(index!.latestDefinition, chunkVectorIndexDefinition)).toBe(true);
+    expect(index!.latestDefinition.fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "vector",
+          path: "embedding",
+          numDimensions: 384,
+          similarity: "cosine",
+        }),
+        expect.objectContaining({ type: "filter", path: "kind" }),
+        expect.objectContaining({ type: "filter", path: "audiences" }),
+        expect.objectContaining({ type: "filter", path: "embeddingModel" }),
+      ]),
+    );
+  });
+
+  it("leaves a matching index alone and makes a changed one again", async () => {
+    const db = await freshDatabase("chunk_vector_again", migrations);
+    const chunks = db.admin.collection(collections.knowledgeChunks);
+    const drop = vi.spyOn(chunks.constructor.prototype, "dropSearchIndex");
+    const create = vi.spyOn(chunks.constructor.prototype, "createSearchIndex");
+    try {
+      await chunkVectorIndexMigration.up(db.admin);
+      expect(drop).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+
+      // A drifted index, missing the audience and model filters.
+      await chunks.dropSearchIndex(chunkVectorIndexName);
+      await chunks.createSearchIndex({
+        name: chunkVectorIndexName,
+        type: "vectorSearch",
+        definition: {
+          fields: [
+            { type: "vector", path: "embedding", numDimensions: 384, similarity: "cosine" },
+            { type: "filter", path: "kind" },
+          ],
+        },
+      });
+      drop.mockClear();
+      create.mockClear();
+      await chunkVectorIndexMigration.up(db.admin);
+      expect(drop).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      await vi.waitFor(
+        async () =>
+          expect(
+            vectorDefinitionCovers(
+              (await vectorIndex(db))!.latestDefinition,
+              chunkVectorIndexDefinition,
+            ),
+          ).toBe(true),
+        { timeout: 30_000, interval: 250 },
+      );
+    } finally {
+      drop.mockRestore();
+      create.mockRestore();
+    }
+  });
+
+  it("matches fields by path, so the same fields in another order are no change", () => {
+    const fields = chunkVectorIndexDefinition.fields as Document[];
+    const reordered = { fields: [...fields].reverse().map((f) => ({ ...f, extra: "default" })) };
+    expect(vectorDefinitionCovers(reordered, chunkVectorIndexDefinition)).toBe(true);
+    expect(
+      vectorDefinitionCovers(
+        { fields: fields.filter((f) => f.path !== "audiences") },
+        chunkVectorIndexDefinition,
+      ),
+    ).toBe(false);
+    expect(
+      vectorDefinitionCovers(
+        { fields: fields.map((f) => (f.path === "embedding" ? { ...f, numDimensions: 768 } : f)) },
+        chunkVectorIndexDefinition,
+      ),
+    ).toBe(false);
+    expect(vectorDefinitionCovers(null, chunkVectorIndexDefinition)).toBe(false);
+    expect(vectorDefinitionCovers({ fields: "x" }, chunkVectorIndexDefinition)).toBe(false);
   });
 });
 

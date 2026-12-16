@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import type { SearchResult } from "@/lib/data/access/retrieval";
 
 import type { EvalStore } from "../data/eval-loader";
+import { gateResults, type GateResult } from "./gates";
 import { metricsFor, type Metrics, type Outcome } from "./metrics";
 import { questionTypes, type Asker, type EvalSet, type QuestionType } from "./set";
 
@@ -31,6 +32,8 @@ export type Report = {
   commit: string;
   counts: { questions: number; byType: Record<QuestionType, number> };
   metrics: Metrics;
+  /** Each gate, its bar, and whether this run meets it. */
+  gates: Record<string, GateResult>;
   byType: Record<QuestionType, Metrics>;
   /**
    * Dev runs only: each question whose top result is not its target (for a question expecting
@@ -86,6 +89,7 @@ export function reportFor(
       >,
     },
     metrics: metrics(outcomes),
+    gates: gateResults(metrics(outcomes)),
     byType: Object.fromEntries(questionTypes.map((t) => [t, metrics(ofType(t))])) as Record<
       QuestionType,
       Metrics

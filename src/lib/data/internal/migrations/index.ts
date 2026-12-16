@@ -13,6 +13,7 @@ import { faqReviewMigration } from "./0012-faq-review";
 import { policyLinkGuardMigration } from "./0013-policy-link-guard";
 import { knowledgeChunksMigration } from "./0014-knowledge-chunks";
 import { chunkSearchIndexMigration } from "./0015-chunk-search-index";
+import { chunkVectorIndexMigration } from "./0016-chunk-vector-index";
 import type { Migration } from "./types";
 
 export {
@@ -42,6 +43,7 @@ export const migrations: readonly Migration[] = [
   policyLinkGuardMigration,
   knowledgeChunksMigration,
   chunkSearchIndexMigration,
+  chunkVectorIndexMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

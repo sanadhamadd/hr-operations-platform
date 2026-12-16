@@ -25,6 +25,8 @@ credentials*.json
 service-account*.json
 
 # local caches
+# the local embedding model, fetched by hand with npm run embeddings:fetch
+/.models/
 .npm/
 .eslintcache
 .cache/
