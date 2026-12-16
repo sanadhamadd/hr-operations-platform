@@ -64,7 +64,9 @@ export function createCachedEmbedder({
     if (missing.length > 0) {
       if (!source) {
         throw new Error(
-          `${missing.length} texts are not in ${file}, such as "${missing[0]!.slice(0, 60)}". ` +
+          // A count and a key prefix only: the words may be a holdout question's.
+          `${missing.length} texts are not in ${file}, the first with key ` +
+            `${cacheKey(model, role, missing[0]!).slice(0, 8)}. ` +
             "Run npm run eval -- --retriever vector --refresh-embeddings with the model fetched.",
         );
       }

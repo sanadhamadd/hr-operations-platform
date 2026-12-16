@@ -62,6 +62,11 @@ describe("the embeddings cache", () => {
     writeFileSync(file, JSON.stringify({ model: "m", dimensions: 3, vectors: {} }));
     const cached = createCachedEmbedder({ file, model: "m", dimensions: 3 });
     await expect(cached.embedQuery("missing")).rejects.toThrow(/--refresh-embeddings/);
+    // The message names the text by a key prefix, never by its words.
+    await expect(cached.embedQuery("a holdout question's words")).rejects.toThrow(
+      new RegExp(`key ${cacheKey("m", "query", "a holdout question's words").slice(0, 8)}\\.`),
+    );
+    await expect(cached.embedQuery("a holdout question's words")).rejects.not.toThrow(/holdout/);
   });
 
   it("refuses a cache of another model, or a vector of the wrong length", async () => {
