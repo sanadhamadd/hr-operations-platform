@@ -4,15 +4,15 @@ Written by `npm run eval -- --compare` from the reports beside it; do not edit b
 
 | Retriever | Threshold | Recall@5 | High-band precision | High band | Wrong FAQ | Duplicates | Commit     |
 | --------- | --------- | -------- | ------------------- | --------- | --------- | ---------- | ---------- |
-| keyword   | 6.0998    | 86.67%   | 86.36%              | 44        | 0.97%     | 0.00%      | c84a3a3560 |
-| vector    | 0.8993    | 96.25%   | 90.24%              | 82        | 0.97%     | 0.00%      | c84a3a3560 |
-| hybrid    | 1.0001    | 92.92%   | none answered       | 0         | 0.00%     | 0.00%      | c84a3a3560 |
+| keyword   | 6.0998    | 86.67%   | 86.36%              | 44        | 0.97%     | 0.00%      | beb46f1546 |
+| vector    | 0.8993    | 96.25%   | 90.24%              | 82        | 0.97%     | 0.00%      | beb46f1546 |
+| hybrid    | 1.0001    | 93.75%   | none answered       | 0         | 0.00%     | 0.00%      | beb46f1546 |
 
 **Chosen: vector.** Hybrid is adopted only if its recall@5 beats both others without a lower high-band precision; otherwise the higher recall@5 wins, then the higher precision.
 
 ## Appendix: guards on the vector retriever's confident answers
 
-Measured on the dev set at threshold 0.8993, commit c84a3a3560, to show what each would do. No value is chosen here: a guard is set where answers are shown, on dev data, and confirmed once on the holdout.
+Measured on the dev set at threshold 0.8993, commit beb46f1546, to show what each would do. No value is chosen here: a guard is set where answers are shown, on dev data, and confirmed once on the holdout.
 
 | Guard                    | Questions answered | Precision of those answers |
 | ------------------------ | ------------------ | -------------------------- |

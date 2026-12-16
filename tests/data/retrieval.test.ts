@@ -183,6 +183,7 @@ describe("what a result shows", () => {
         id: faqId,
         question: "Can I store equipment at the office?",
         answer: "Yes, in the locked cupboard on the second floor.",
+        status: "active",
         score: expect.any(Number),
       },
     ]);
@@ -273,6 +274,52 @@ describe("what a result shows", () => {
     expect(results).toHaveLength(5);
     const scores = results.map((result) => result.score);
     expect([...scores].sort((a, b) => b - a)).toEqual(scores);
+  });
+
+  it("still returns five when a source the viewer can no longer read ranks above them", async () => {
+    const created: string[] = [];
+    for (let n = 0; n < 6; n++) {
+      const { faqId, version } = await indexedFaq({
+        question: `Is the rooftop terrace open in week ${n}?`,
+        answer: `The rooftop terrace ${"opens late ".repeat(6 - n)}in week ${n}.`,
+      });
+      created.push(faqId);
+      // The best match becomes HR-only; its chunks still say "all" until they are rebuilt.
+      if (n === 0) {
+        await service.editFaq(
+          writer,
+          faqId,
+          version,
+          faq({
+            question: `Is the rooftop terrace open in week ${n}?`,
+            answer: `The rooftop terrace ${"opens late ".repeat(6)}in week ${n}.`,
+            audiences: ["hr"],
+          }),
+          { reason: "HR only", requestId: requestId() },
+        );
+      }
+    }
+    await searchable("rooftop terrace", created);
+
+    const results = ids(await keywordSearch(viewers.employee, "rooftop terrace opens late"));
+
+    expect(results).toHaveLength(5);
+    expect([...results].sort()).toEqual([...created.slice(1)].sort());
+  });
+
+  it("marks an FAQ whose answer may be out of date", async () => {
+    const { faqId } = await indexedFaq({
+      question: "Is the bike shed covered?",
+      answer: "Yes, fully covered.",
+    });
+    await root
+      .collection(collections.faqs)
+      .updateOne({ _id: oid(faqId) }, { $set: { status: "needs_review" } });
+    await searchable("bike shed", [faqId]);
+
+    expect(await keywordSearch(viewers.employee, "bike shed covered")).toContainEqual(
+      expect.objectContaining({ id: faqId, status: "needs_review" }),
+    );
   });
 
   it("searches nothing for a question too short or too long", async () => {
@@ -512,6 +559,7 @@ describe("vector search", () => {
         id: faqId,
         question: "Where is the dirigible zeppelin field?",
         answer: "Dirigible field.",
+        status: "active",
         score: expect.any(Number),
       },
     ]);
@@ -586,6 +634,7 @@ describe("vector search", () => {
           id: faqId,
           question: "Where is the funicular railway?",
           answer: "Funicular station.",
+          status: "active",
           score: expect.any(Number),
         },
       ]);

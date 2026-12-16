@@ -1,0 +1,111 @@
+{
+  "set": "dev",
+  "setVersion": "34576243f8d0",
+  "model": "bge-small-en-v1.5-q8@ea104dacec62",
+  "commit": "0f52d3310f",
+  "settingsHash": "960323608d5324413ff78a8535a102350ff5a63b958c0463261f148aaa5b1eae",
+  "bands": {
+    "model": "bge-small-en-v1.5-q8@ea104dacec62",
+    "high": 0.8385,
+    "possible": 0.8371
+  },
+  "guards": {
+    "margin": 0.04,
+    "contrast": [
+      ",\\s*not\\b",
+      "\\bnot\\b.*\\bbut\\b",
+      "\\brather than\\b",
+      "\\binstead of\\b",
+      "\\bother than\\b",
+      "\\bisn't\\b",
+      "\\baren't\\b",
+      "\\bnot\\b.*\\bonly\\b"
+    ]
+  },
+  "metrics": {
+    "questions": 309,
+    "answered": 84,
+    "answeredPrecision": 0.9643,
+    "wrongFaqRate": 0.0097,
+    "possible": 140,
+    "possibleRecall": 0.9406,
+    "notAnswered": 85,
+    "noneHeld": 0.9565,
+    "falseOfferRate": 0.4058,
+    "audienceLeaks": 0,
+    "negationPairsAnswered": 0,
+    "recallAt5": 0.9625
+  },
+  "gates": {
+    "answeredPrecision": {
+      "value": 0.9643,
+      "bar": ">= 0.95",
+      "met": true
+    },
+    "wrongFaqRate": {
+      "value": 0.0097,
+      "bar": "<= 0.02",
+      "met": true
+    },
+    "recallAt5": {
+      "value": 0.9625,
+      "bar": ">= 0.9",
+      "met": true
+    },
+    "audienceLeaks": {
+      "value": 0,
+      "bar": "<= 0",
+      "met": true
+    }
+  },
+  "notes": {
+    "rules": {
+      "possibleRecall": 0.9,
+      "wrongFaqAllowance": 0.01
+    },
+    "noAnswerOffered": "28 of 69",
+    "possibleByGuard": "138 of 140",
+    "barGap": 0.0014
+  },
+  "costs": {
+    "confident": 222,
+    "guards": {
+      "margin": {
+        "fires": 130,
+        "alone": 82,
+        "rightLowered": 68
+      },
+      "section_first": {
+        "fires": 26,
+        "alone": 2,
+        "rightLowered": 9
+      },
+      "contrast": {
+        "fires": 33,
+        "alone": 6,
+        "rightLowered": 20
+      },
+      "needs_review": {
+        "fires": 0,
+        "alone": 0,
+        "rightLowered": 0
+      }
+    },
+    "marginWithSectionFirst": 24,
+    "contrastPatterns": {
+      ",\\s*not\\b": 19,
+      "\\bnot\\b.*\\bbut\\b": 0,
+      "\\brather than\\b": 1,
+      "\\binstead of\\b": 0,
+      "\\bother than\\b": 0,
+      "\\bisn't\\b": 0,
+      "\\baren't\\b": 0,
+      "\\bnot\\b.*\\bonly\\b": 0
+    }
+  },
+  "misses": [
+    "87520babf7 payroll: expects none; got faq:mileage-rate 0.8812",
+    "6f357ed703 payroll: expects none; got faq:kitchen-cleaning 0.8487",
+    "c4baf6b260 payroll: expects none; got faq:jury-service 0.9033"
+  ]
+}

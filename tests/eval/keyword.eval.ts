@@ -26,7 +26,9 @@ const dev = !holdout && !setDirectory;
 const retriever: Retriever = { name: "keyword", model: null, search: keywordSearch };
 const out =
   process.env.EVAL_OUT ||
-  (holdout ? undefined : join(process.cwd(), "tests", "eval", "reports", "keyword.json"));
+  (holdout || setDirectory
+    ? undefined
+    : join(process.cwd(), "tests", "eval", "reports", "keyword.json"));
 
 let store: EvalStore;
 

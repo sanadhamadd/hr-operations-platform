@@ -10,6 +10,7 @@ import * as orgModule from "@/lib/data/access/org";
 import * as peopleModule from "@/lib/data/access/people";
 import * as faqsModule from "@/lib/data/access/faqs";
 import * as policiesModule from "@/lib/data/access/policies";
+import * as matchingModule from "@/lib/data/access/matching";
 import * as retrievalModule from "@/lib/data/access/retrieval";
 import { createIndexer } from "@/lib/data/internal/indexer/indexer";
 import { chunkSearchIndexName } from "@/lib/data/internal/migrations/0015-chunk-search-index";
@@ -48,6 +49,7 @@ const modules: Record<string, Record<string, unknown>> = {
   policies: policiesModule,
   faqs: faqsModule,
   retrieval: retrievalModule,
+  matching: matchingModule,
 };
 
 let db: TestDatabase;

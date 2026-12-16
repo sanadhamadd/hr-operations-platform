@@ -64,7 +64,9 @@ export function createCachedEmbedder({
     if (missing.length > 0) {
       if (!source) {
         throw new Error(
-          `${missing.length} texts are not in ${file}, such as "${missing[0]!.slice(0, 60)}". ` +
+          // A count and a key prefix only: the words may be a holdout question's.
+          `${missing.length} texts are not in ${file}, the first with key ` +
+            `${cacheKey(model, role, missing[0]!).slice(0, 8)}. ` +
             "Run npm run eval -- --retriever vector --refresh-embeddings with the model fetched.",
         );
       }
@@ -91,6 +93,42 @@ export function createCachedEmbedder({
       const vectors = Object.fromEntries([...used].sort(([a], [b]) => a.localeCompare(b)));
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, `${JSON.stringify({ model, dimensions, vectors }, null, 2)}\n`);
+    },
+  };
+}
+
+/**
+ * An evaluation run's embedder: the committed cache, with the local model filling any text it
+ * lacks when `refresh` is set. `finish` writes the cache back only after a refresh of the dev
+ * set, so a set kept elsewhere, such as the holdout, never leaves its texts in the repository.
+ */
+export async function evalEmbedder({
+  file,
+  model,
+  dimensions,
+  refresh,
+  outsideSet,
+  loadSource,
+}: {
+  file: string;
+  model: string;
+  dimensions: number;
+  refresh: boolean;
+  /** True for any set but the committed dev set. */
+  outsideSet: boolean;
+  /** Loads the local model; called only when refreshing. */
+  loadSource: () => Promise<Embedder>;
+}): Promise<{ embedder: CachedEmbedder; finish(): void }> {
+  const embedder = createCachedEmbedder({
+    file,
+    model,
+    dimensions,
+    source: refresh ? await loadSource() : undefined,
+  });
+  return {
+    embedder,
+    finish() {
+      if (refresh && !outsideSet) embedder.save();
     },
   };
 }
