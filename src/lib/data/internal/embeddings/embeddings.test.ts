@@ -112,6 +112,10 @@ describe("the local model's files", () => {
     expect(() => verifyModelFiles(directory)).toThrow(/not the pinned file/);
   });
 
+  it("name the revision in the model id, so a new revision embeds everything again", () => {
+    expect(localModel.id).toBe(`bge-small-en-v1.5-q8@${localModel.revision.slice(0, 12)}`);
+  });
+
   it("are pinned by a full SHA-256 each, at a commit rather than a branch", () => {
     expect(localModel.revision).toMatch(/^[0-9a-f]{40}$/);
     for (const hash of Object.values(localModel.files)) expect(hash).toMatch(/^[0-9a-f]{64}$/);
@@ -147,6 +151,8 @@ describe("fetching the model", () => {
       expect(url.pathname).toContain(`/resolve/${localModel.revision}/`);
     }
     expect(isOfficialHost(new URL("https://cdn-lfs.hf.co/x"))).toBe(true);
+    expect(isOfficialHost(new URL("https://cdn-lfs.huggingface.co/x"))).toBe(true);
+    expect(isOfficialHost(new URL("https://evilhuggingface.co/x"))).toBe(false);
     expect(isOfficialHost(new URL("http://huggingface.co/x"))).toBe(false);
     expect(isOfficialHost(new URL("https://huggingface.co.example.com/x"))).toBe(false);
     expect(isOfficialHost(new URL("https://evilhf.co/x"))).toBe(false);

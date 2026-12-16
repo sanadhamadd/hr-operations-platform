@@ -14,13 +14,14 @@ import { modelFolder } from "./local";
  */
 
 const host = "huggingface.co";
-/** The host's own file servers, which its download links redirect to. */
-const fileHostSuffix = ".hf.co";
+/** The host's own subdomains and file servers, which its download links redirect to. */
+const officialSuffixes = [".huggingface.co", ".hf.co"];
 
-/** Whether `url` is on the model host or its file servers, over https. */
+/** Whether `url` is on the model host, its subdomains or its file servers, over https. */
 export function isOfficialHost(url: URL): boolean {
   return (
-    url.protocol === "https:" && (url.hostname === host || url.hostname.endsWith(fileHostSuffix))
+    url.protocol === "https:" &&
+    (url.hostname === host || officialSuffixes.some((suffix) => url.hostname.endsWith(suffix)))
   );
 }
 

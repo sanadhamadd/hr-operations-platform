@@ -15,6 +15,9 @@ import type { Migration } from "./types";
 
 export const chunkVectorIndexName = "chunk_vector";
 
+/** How long a migration waits for a dropped vector index to go before making it again. */
+const dropWaitMs = 120_000;
+
 export const chunkVectorIndexDefinition: Document = {
   fields: [
     {
@@ -64,6 +67,14 @@ export const chunkVectorIndexMigration: Migration = {
       // The local search server does not update a vector index in place, so a changed one is
       // dropped and made again; vector search finds nothing until it is rebuilt, as when new.
       await chunks.dropSearchIndex(chunkVectorIndexName);
+      // The drop finishes in the background; a new index of the same name must wait for it.
+      const deadline = Date.now() + dropWaitMs;
+      while ((await chunks.listSearchIndexes(chunkVectorIndexName).toArray()).length > 0) {
+        if (Date.now() > deadline) {
+          throw new Error(`The old ${chunkVectorIndexName} index was not dropped in time.`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
       await chunks.createSearchIndex({
         name: chunkVectorIndexName,
         type: "vectorSearch",

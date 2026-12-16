@@ -24,11 +24,17 @@ export type Embedder = {
 };
 
 /** The local model: what is fetched, from where, and the hash each file must have. */
+const revision = "ea104dacec62c0de699686887e3f920caeb4f3e3";
+
 export const localModel = {
-  id: "bge-small-en-v1.5-q8",
+  /**
+   * The name stored with each vector. It carries the revision, so pinning another revision
+   * changes the name and every chunk is embedded again by the new files.
+   */
+  id: `bge-small-en-v1.5-q8@${revision.slice(0, 12)}`,
   repository: "Xenova/bge-small-en-v1.5",
   /** A commit of the repository, never a branch, so the files cannot change under us. */
-  revision: "ea104dacec62c0de699686887e3f920caeb4f3e3",
+  revision,
   dimensions: 384,
   /** The model's own instruction for questions; passages are embedded without it. */
   queryPrefix: "Represent this sentence for searching relevant passages: ",
