@@ -619,6 +619,53 @@ describe("grouping by meaning", { timeout: 120_000 }, () => {
     expect((await ask(colleague, asked(m, 9))).groupId).toBe(opened.groupId);
   });
 
+  it("never embeds a question that is no longer possible", async () => {
+    const embedPassages = vi.fn(fake.embedPassages);
+    const watched: Embedder = { ...fake, embedPassages };
+    const sendToHr = (questionId: string) =>
+      meaningService().settleAsk(as(employee), questionId, "sent_to_hr", undefined, {
+        embedder: watched,
+      });
+    const candidateIds = [String(org.newId())];
+    const possible = () =>
+      meaningService().recordAsk(as(employee), {
+        text: asked(newTopic()),
+        outcome: "possible",
+        candidateIds,
+      });
+
+    // Sent to HR once: embedded once; a second "No" is refused before the model is asked.
+    const sent = await possible();
+    expect((await sendToHr(sent.questionId)).meaning).toBe("meaning");
+    expect(embedPassages).toHaveBeenCalledTimes(1);
+    await expect(sendToHr(sent.questionId)).rejects.toMatchObject({ code: "conflict" });
+    expect(embedPassages).toHaveBeenCalledTimes(1);
+
+    // Answered by an offered FAQ, or never possible: refused, never embedded.
+    const answered = await possible();
+    await meaningService().settleAsk(
+      as(employee),
+      answered.questionId,
+      "answered",
+      candidateIds[0],
+    );
+    const unanswered = await meaningService().recordAsk(
+      as(employee),
+      { text: asked(newTopic()), outcome: "not_answered" },
+      { embedder: null },
+    );
+    for (const questionId of [answered.questionId, unanswered.questionId]) {
+      await expect(sendToHr(questionId)).rejects.toMatchObject({ code: "conflict" });
+    }
+    expect(embedPassages).toHaveBeenCalledTimes(1);
+    expect(await questionOf(answered.questionId)).toMatchObject({ outcome: "answered" });
+    expect(
+      await root
+        .collection(collections.questionVectors)
+        .countDocuments({ _id: { $in: [answered.questionId, unanswered.questionId] as never[] } }),
+    ).toBe(0);
+  });
+
   it("records a question by its words when the model fails, logging no words or vector", async () => {
     const n = newTopic();
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
