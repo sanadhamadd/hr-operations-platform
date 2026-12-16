@@ -235,14 +235,27 @@ export default async function setup(project: TestProject) {
 
   return async () => {
     server.kill();
-    await aged.remove();
-    await agedStores.close();
-    await fixtureHr.remove();
+    // Every step runs even when one before it fails, so a failed removal never leaves the root HR
+    // account or the per-run database behind; the failures are reported together at the end.
+    const failures: unknown[] = [];
+    const step = async (run: () => unknown) => {
+      try {
+        await run();
+      } catch (error) {
+        failures.push(error);
+      }
+    };
+    await step(() => aged.remove());
+    await step(() => agedStores.close());
+    await step(() => fixtureHr.remove());
     // The per-run database, its users and its data go with the run.
-    execFileSync("npm", ["run", "--silent", "data:setup", "--", "--drop-test-database"], {
-      env: { ...process.env, MONGODB_DATABASE: mongoDatabase },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    await step(() =>
+      execFileSync("npm", ["run", "--silent", "data:setup", "--", "--drop-test-database"], {
+        env: { ...process.env, MONGODB_DATABASE: mongoDatabase },
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
+    if (failures.length > 0) throw new AggregateError(failures, "The integration teardown failed.");
   };
 }
 
