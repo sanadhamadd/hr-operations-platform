@@ -1,0 +1,168 @@
+import type { AskFaq, AskResult, SettleResult } from "../access/ask";
+import { actingUserFor } from "../access/acting-user";
+import { getFaq } from "../access/faqs";
+import { match, type MatchSettings } from "../access/matching";
+import type { Embedder } from "./embeddings";
+import { questionLimits } from "./migrations/0017-questions";
+import { assertCapabilities, DataUnavailable, type Capabilities } from "./policy";
+import { QuestionServiceError, type QuestionService } from "./privileged/question-service";
+
+/*
+ * The ask box's steps, with what they depend on passed in: askQuestion in access/ask.ts calls it
+ * with the frozen bands, the local model and the question service, and the data tests with a
+ * model-free embedder and their own service. Nothing outside the data layer can reach it, so no
+ * page can match with other bands.
+ *
+ * An ask is refused before it costs anything, in this order: words too short or too long, asking
+ * unavailable, another ask of the same member still running here, and the day's limit; only then
+ * is the question embedded and matched. Each FAQ the match names is read again for this asker,
+ * and only those that read are shown and recorded.
+ */
+
+/** The daily limit when ASK_LIMIT_PER_DAY is not set. */
+export const defaultAskLimit = 30;
+const highestAskLimit = 1_000;
+
+/** The daily limit `value` sets: the default when unset, null when it is anything but 1-1,000. */
+export function askLimitFrom(value: string | undefined): number | null {
+  if (value === undefined || value.trim() === "") return defaultAskLimit;
+  if (!/^\d+$/.test(value.trim())) return null;
+  const limit = Number(value.trim());
+  return limit >= 1 && limit <= highestAskLimit ? limit : null;
+}
+
+export type AskDependencies = {
+  /** The model, or null when it is not there. */
+  embedder: () => Promise<Embedder | null>;
+  settings: MatchSettings;
+  questions: () => Pick<QuestionService, "recordAsk" | "asksToday">;
+  /** The day's limit, or null when it is set wrongly and asking is unavailable. */
+  dailyLimit: number | null;
+};
+
+/** Members with an ask running in this process: a second at once is told to wait. */
+const running = new Set<string>();
+
+/** The words the asker typed, spaces collapsed, as the question service will keep them. */
+function wordsOf(text: unknown): string | { reason: "too_short" | "too_long" } {
+  const words = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+  if (words.length < questionLimits.textMin) return { reason: "too_short" };
+  if (words.length > questionLimits.text) return { reason: "too_long" };
+  return words;
+}
+
+/** The FAQs, read again for the asker, in the order given, without any that no longer read. */
+async function readable(caps: Capabilities, ids: readonly string[]): Promise<AskFaq[]> {
+  const found: AskFaq[] = [];
+  for (const id of ids) {
+    const faq = await getFaq(caps, id);
+    if (!faq || found.some((shown) => shown.id === faq.id)) continue;
+    found.push({
+      id: faq.id,
+      question: faq.question,
+      answer: faq.answer,
+      linkedSections: faq.linkedSections.map(({ policyId, sectionId }) => ({
+        policyId,
+        sectionId,
+      })),
+    });
+  }
+  return found;
+}
+
+export async function runAsk(
+  caps: Capabilities,
+  text: unknown,
+  dependencies: AskDependencies,
+): Promise<AskResult> {
+  assertCapabilities(caps);
+  const words = wordsOf(text);
+  if (typeof words !== "string") return { kind: "invalid", reason: words.reason };
+  const limit = dependencies.dailyLimit;
+  if (limit === null) return { kind: "unavailable" };
+  const embedder = await dependencies.embedder();
+  if (!embedder) return { kind: "unavailable" };
+
+  const member = caps.authUserId;
+  if (running.has(member)) return { kind: "busy" };
+  running.add(member);
+  try {
+    const questions = dependencies.questions();
+    const acting = actingUserFor(caps);
+    // A first check, so an ask past the limit never reaches the model; recordAsk checks again,
+    // and only its check holds when asks arrive at once.
+    if ((await questions.asksToday(acting)) >= limit) return { kind: "limit", limit };
+
+    const found = await match(caps, words, embedder, dependencies.settings);
+    let result: AskResult = { kind: "not_answered" };
+    let input:
+      | { outcome: "answered"; faqId: string }
+      | { outcome: "possible"; candidateIds: string[] }
+      | { outcome: "not_answered" } = { outcome: "not_answered" };
+    if (found.state === "answered" && found.faqId !== null) {
+      const [faq] = await readable(caps, [found.faqId]);
+      if (faq) {
+        result = { kind: "answered", faq };
+        input = { outcome: "answered", faqId: faq.id };
+      }
+    } else if (found.state === "possible") {
+      const faqs = await readable(
+        caps,
+        found.candidates.map((candidate) => candidate.faqId),
+      );
+      if (faqs.length > 0) {
+        result = { kind: "possible", questionId: "", faqs };
+        input = { outcome: "possible", candidateIds: faqs.map((faq) => faq.id) };
+      }
+    }
+
+    const { questionId } = await questions.recordAsk(
+      acting,
+      { text: words, ...input },
+      { dailyLimit: limit },
+    );
+    return result.kind === "possible" ? { ...result, questionId } : result;
+  } catch (error) {
+    if (error instanceof QuestionServiceError) {
+      if (error.code === "rate_limited") return { kind: "limit", limit };
+      if (error.code === "busy" || error.code === "conflict") return { kind: "busy" };
+      if (error.code === "not_authorized") return { kind: "unavailable" };
+    }
+    if (error instanceof DataUnavailable) return { kind: "unavailable" };
+    throw error;
+  } finally {
+    running.delete(member);
+  }
+}
+
+export async function runSettle(
+  caps: Capabilities,
+  input: { questionId: unknown; choice: unknown; faqId?: unknown },
+  dependencies: { questions: () => Pick<QuestionService, "settleAsk"> },
+): Promise<SettleResult> {
+  assertCapabilities(caps);
+  const { questionId, choice, faqId } = input;
+  if (typeof questionId !== "string" || (choice !== "answered" && choice !== "sent_to_hr")) {
+    return { kind: "refused" };
+  }
+  if (choice === "answered" && typeof faqId !== "string") return { kind: "refused" };
+  try {
+    await dependencies
+      .questions()
+      .settleAsk(
+        actingUserFor(caps),
+        questionId,
+        choice,
+        choice === "answered" ? (faqId as string) : undefined,
+      );
+    return { kind: "settled", choice };
+  } catch (error) {
+    if (error instanceof QuestionServiceError) {
+      return error.code === "busy" ? { kind: "unavailable" } : { kind: "refused" };
+    }
+    if (error instanceof DataUnavailable) return { kind: "unavailable" };
+    throw error;
+  }
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

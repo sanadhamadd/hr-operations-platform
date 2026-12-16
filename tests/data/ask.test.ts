@@ -1,0 +1,431 @@
+import http from "node:http";
+import https from "node:https";
+
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { match, type MatchSettings } from "@/lib/data/access/matching";
+import {
+  askLimitFrom,
+  defaultAskLimit,
+  runAsk,
+  runSettle,
+  type AskDependencies,
+} from "@/lib/data/internal/ask-runner";
+import { collections } from "@/lib/data/internal/collections";
+import type { Db, Document } from "@/lib/data/internal/connection";
+import { createFakeEmbedder, type Embedder } from "@/lib/data/internal/embeddings";
+import { createIndexer, type Indexer } from "@/lib/data/internal/indexer/indexer";
+import { chunkVectorIndexName } from "@/lib/data/internal/migrations/0016-chunk-vector-index";
+import type { Capabilities } from "@/lib/data/internal/policy";
+import {
+  createContentService,
+  type ContentService,
+  type FaqInput,
+} from "@/lib/data/internal/privileged/content-service";
+import { actingUser } from "@/lib/data/internal/privileged/people-service";
+import {
+  createQuestionService,
+  type QuestionService,
+} from "@/lib/data/internal/privileged/question-service";
+import { bands } from "@/lib/matching/bands";
+import { guards } from "@/lib/matching/guards";
+
+import {
+  addMember,
+  addOrg,
+  capsFor,
+  sessionFor,
+  useAppDatabase,
+  type Org,
+} from "./access/fixtures";
+import type { TestDatabase } from "./support";
+
+// The access modules are server-only; outside Next.js the marker would throw.
+vi.mock("server-only", () => ({}));
+
+// The FAQ reads, with a switch to make some ids unreadable, as when an FAQ moves out of the
+// asker's audiences between the match and the read.
+const unreadable = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/data/access/faqs", async (original) => {
+  const actual = await original<typeof import("@/lib/data/access/faqs")>();
+  return {
+    ...actual,
+    getFaq: (caps: Capabilities, id: string) =>
+      unreadable.has(id) ? Promise.resolve(null) : actual.getFaq(caps, id),
+  };
+});
+
+/*
+ * The ask box's steps against the real container, with the model-free embedder: a phrasing asked
+ * word for word scores 1, and a question sharing no word with a chunk scores 0.5. The bands here
+ * are the test's own; the frozen ones are refused with this embedder.
+ */
+
+const fake = createFakeEmbedder({ model: "fake-ask" });
+const settings: MatchSettings = { bands: { model: fake.model, high: 0.95, possible: 0.8 }, guards };
+const openBand: MatchSettings = { ...settings, bands: { ...settings.bands, high: null } };
+
+let db: TestDatabase;
+let root: Db;
+let org: Org;
+let content: ContentService;
+let questions: QuestionService;
+let indexer: Indexer;
+let writer: ReturnType<typeof actingUser>;
+const viewers = {} as Record<"employee" | "colleague" | "manager", Capabilities>;
+
+beforeAll(async () => {
+  ({ db, root } = await useAppDatabase(import.meta.url));
+  const contentAdmin = await db.as("contentAdmin");
+  content = createContentService({ client: contentAdmin.client, database: db.name });
+  const questionsDb = await db.as("questions");
+  questions = createQuestionService({ client: questionsDb.client, database: db.name });
+  const indexerDb = await db.as("indexer");
+  indexer = createIndexer({ client: indexerDb.client, database: db.name, embedder: fake });
+  org = await addOrg(root);
+  const hr = await addMember(root, org, { role: "hr", permissions: [] });
+  writer = actingUser({ userId: hr.authUserId });
+  const manager = await addMember(root, org, { role: "manager" });
+  const employee = await addMember(root, org, {}, { managerId: manager.person._id });
+  const colleague = await addMember(root, org, {}, { managerId: manager.person._id });
+  viewers.employee = await capsFor(sessionFor(employee.authUserId));
+  viewers.colleague = await capsFor(sessionFor(colleague.authUserId));
+  viewers.manager = await capsFor(sessionFor(manager.authUserId));
+});
+
+afterAll(async () => {
+  await db?.drop();
+});
+
+afterEach(() => {
+  unreadable.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+let sequence = 0;
+const requestId = () => `req-ask-${++sequence}`;
+const oid = (id: string) => {
+  const ObjectIdClass = (org.newId() as object).constructor as new (hex: string) => unknown;
+  return new ObjectIdClass(id) as never;
+};
+const questionOf = (id: string) =>
+  root.collection<Document>(collections.questions).findOne({ _id: id as never });
+
+/** An FAQ asked as `phrasing`, built and embedded, once vector search can find it. */
+async function embeddedFaq(phrasing: string, change: Partial<FaqInput> = {}) {
+  const { faqId } = await content.createFaq(
+    writer,
+    {
+      question: `About ${phrasing.split(" ")[0]}?`,
+      answer: "See the handbook.",
+      audiences: ["all"],
+      phrasings: [phrasing],
+      linkedSections: [],
+      ...change,
+    },
+    { requestId: requestId() },
+  );
+  await indexer.rebuild("faq", oid(faqId));
+  await indexer.embed({ sourceId: oid(faqId) });
+  await vi.waitFor(
+    async () => {
+      const found = await root
+        .collection(collections.knowledgeChunks)
+        .aggregate([
+          {
+            $vectorSearch: {
+              index: chunkVectorIndexName,
+              path: "embedding",
+              queryVector: await fake.embedQuery("anything"),
+              numCandidates: 1_000,
+              limit: 1_000,
+              filter: { embeddingModel: { $eq: fake.model } },
+            },
+          },
+          { $project: { sourceId: 1 } },
+        ])
+        .toArray();
+      expect(found.map((chunk) => String(chunk.sourceId))).toContain(faqId);
+    },
+    { timeout: 60_000, interval: 250 },
+  );
+  return faqId;
+}
+
+/** The steps' dependencies, with the question service's record spied. */
+function dependencies(change: Partial<AskDependencies> = {}) {
+  const recordAsk = vi.fn(questions.recordAsk);
+  const embedder = vi.fn(async (): Promise<Embedder | null> => fake);
+  const deps: AskDependencies = {
+    embedder,
+    settings,
+    questions: () => ({ asksToday: questions.asksToday, recordAsk }),
+    dailyLimit: 1_000,
+    ...change,
+  };
+  return { deps, recordAsk, embedder };
+}
+
+const faqKeys = ["answer", "id", "linkedSections", "question"];
+
+describe("an ask", () => {
+  it("answers a confident match, and records it with that FAQ", async () => {
+    const faqId = await embeddedFaq("wombat burrow parking permit renewal");
+    const { deps, recordAsk } = dependencies();
+    const result = await runAsk(viewers.employee, "wombat  burrow parking permit renewal", deps);
+    expect(result).toEqual({
+      kind: "answered",
+      faq: {
+        id: faqId,
+        question: "About wombat?",
+        answer: "See the handbook.",
+        linkedSections: [],
+      },
+    });
+    expect(Object.keys((result as { faq: object }).faq).sort()).toEqual(faqKeys);
+    expect(recordAsk).toHaveBeenCalledOnce();
+    expect(recordAsk.mock.calls[0]![1]).toEqual({
+      text: "wombat burrow parking permit renewal",
+      outcome: "answered",
+      faqId,
+    });
+    expect(recordAsk.mock.calls[0]![2]).toEqual({ dailyLimit: 1_000 });
+  });
+
+  it("offers the possible FAQs, records exactly the ids the match gave, and settles a choice", async () => {
+    const first = await embeddedFaq("platypus pond lunch voucher");
+    const second = await embeddedFaq("platypus pond lunch voucher claims");
+    const question = "platypus pond lunch voucher";
+    const matched = await match(viewers.employee, question, fake, openBand);
+    const { deps, recordAsk } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, question, deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+
+    const offered = matched.candidates.map((candidate) => candidate.faqId);
+    expect(offered).toEqual(expect.arrayContaining([first, second]));
+    expect(result.faqs.map((faq) => faq.id)).toEqual(offered);
+    expect(recordAsk.mock.calls[0]![1]).toEqual({
+      text: question,
+      outcome: "possible",
+      candidateIds: offered,
+    });
+    expect((await questionOf(result.questionId))?.outcome).toBe("possible");
+
+    const settle = { questions: () => questions };
+    expect(
+      await runSettle(
+        viewers.employee,
+        { questionId: result.questionId, choice: "answered", faqId: offered[1] },
+        settle,
+      ),
+    ).toEqual({ kind: "settled", choice: "answered" });
+    const stored = await questionOf(result.questionId);
+    expect(stored?.outcome).toBe("answered");
+    expect(String(stored?.faqId)).toBe(offered[1]);
+  });
+
+  it("sends a possible match to HR when the asker says none answered it", async () => {
+    await embeddedFaq("echidna library return desk");
+    const { deps } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "echidna library return desk", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    expect(
+      await runSettle(
+        viewers.employee,
+        { questionId: result.questionId, choice: "sent_to_hr" },
+        { questions: () => questions },
+      ),
+    ).toEqual({ kind: "settled", choice: "sent_to_hr" });
+    const stored = await questionOf(result.questionId);
+    expect(stored?.outcome).toBe("sent_to_hr");
+    expect(stored?.groupId).toEqual(expect.any(String));
+  });
+
+  it("sends an unanswered question to HR, with no FAQ", async () => {
+    const { deps, recordAsk } = dependencies();
+    expect(await runAsk(viewers.employee, "xylophone glacier tuition", deps)).toEqual({
+      kind: "not_answered",
+    });
+    expect(recordAsk.mock.calls[0]![1]).toEqual({
+      text: "xylophone glacier tuition",
+      outcome: "not_answered",
+    });
+  });
+});
+
+describe("what an asker may see and record", () => {
+  it("never offers or records an FAQ outside the asker's audiences", async () => {
+    const managersOnly = await embeddedFaq("bandicoot fleet car keys", { audiences: ["managers"] });
+    const everyone = await embeddedFaq("bandicoot fleet car keys booking");
+    const { deps, recordAsk } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "bandicoot fleet car keys", deps);
+    const shown = result.kind === "possible" ? result.faqs.map((faq) => faq.id) : [];
+    expect(shown).toContain(everyone);
+    expect(shown).not.toContain(managersOnly);
+    expect(JSON.stringify(recordAsk.mock.calls)).not.toContain(managersOnly);
+
+    const forManager = await runAsk(viewers.manager, "bandicoot fleet car keys", deps);
+    expect(forManager.kind === "possible" ? forManager.faqs.map((faq) => faq.id) : []).toContain(
+      managersOnly,
+    );
+  });
+
+  it("drops a candidate the asker can no longer read, and records without it", async () => {
+    const kept = await embeddedFaq("numbat canteen allergy list");
+    const gone = await embeddedFaq("numbat canteen allergy list update");
+    unreadable.add(gone);
+    const { deps, recordAsk } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "numbat canteen allergy list", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    expect(result.faqs.map((faq) => faq.id)).toEqual([kept]);
+    expect(recordAsk.mock.calls[0]![1]).toMatchObject({ candidateIds: [kept] });
+  });
+
+  it("shows an answered FAQ that no longer reads as not answered", async () => {
+    const faqId = await embeddedFaq("dingo shuttle timetable change");
+    unreadable.add(faqId);
+    const { deps, recordAsk } = dependencies();
+    expect(await runAsk(viewers.employee, "dingo shuttle timetable change", deps)).toEqual({
+      kind: "not_answered",
+    });
+    expect(recordAsk.mock.calls[0]![1]).toEqual({
+      text: "dingo shuttle timetable change",
+      outcome: "not_answered",
+    });
+  });
+
+  it("refuses a settle with an FAQ that was not offered, or by another member", async () => {
+    const offered = await embeddedFaq("koala stairwell fire drill");
+    const other = await embeddedFaq("koala stairwell fire drill wardens", {
+      audiences: ["managers"],
+    });
+    const { deps } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "koala stairwell fire drill", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    expect(result.faqs.map((faq) => faq.id)).toEqual([offered]);
+    const settle = { questions: () => questions };
+    const choose = (caps: Capabilities, faqId: string) =>
+      runSettle(caps, { questionId: result.questionId, choice: "answered", faqId }, settle);
+
+    expect(await choose(viewers.employee, other)).toEqual({ kind: "refused" });
+    expect(await choose(viewers.colleague, offered)).toEqual({ kind: "refused" });
+    expect(
+      await runSettle(
+        viewers.employee,
+        { questionId: result.questionId, choice: "answered" },
+        settle,
+      ),
+    ).toEqual({ kind: "refused" });
+    const stored = await questionOf(result.questionId);
+    expect(stored?.outcome).toBe("possible");
+    expect(stored?.faqId).toBeUndefined();
+  });
+});
+
+describe("refusing an ask before it costs anything", () => {
+  it("refuses words too short or too long without loading the model", async () => {
+    const { deps, embedder, recordAsk } = dependencies();
+    expect(await runAsk(viewers.employee, "  hi ", deps)).toEqual({
+      kind: "invalid",
+      reason: "too_short",
+    });
+    expect(await runAsk(viewers.employee, "a".repeat(301), deps)).toEqual({
+      kind: "invalid",
+      reason: "too_long",
+    });
+    expect(await runAsk(viewers.employee, 42, deps)).toEqual({
+      kind: "invalid",
+      reason: "too_short",
+    });
+    expect(embedder).not.toHaveBeenCalled();
+    expect(recordAsk).not.toHaveBeenCalled();
+  });
+
+  it("refuses an ask past the day's limit without embedding or matching it", async () => {
+    const embedQuery = vi.fn(fake.embedQuery);
+    const counting = { ...fake, embedQuery };
+    const { deps } = dependencies({ dailyLimit: 1, embedder: async () => counting });
+    expect((await runAsk(viewers.colleague, "quoll bicycle shed access", deps)).kind).not.toBe(
+      "limit",
+    );
+    expect(embedQuery).toHaveBeenCalledOnce();
+    expect(await runAsk(viewers.colleague, "quoll bicycle shed access again", deps)).toEqual({
+      kind: "limit",
+      limit: 1,
+    });
+    expect(embedQuery).toHaveBeenCalledOnce();
+  });
+
+  it("is unavailable, recording nothing, without the model or with the limit set wrongly", async () => {
+    const without = dependencies({ embedder: async () => null });
+    expect(await runAsk(viewers.employee, "possum mailroom hours", without.deps)).toEqual({
+      kind: "unavailable",
+    });
+    expect(without.recordAsk).not.toHaveBeenCalled();
+    const badLimit = dependencies({ dailyLimit: null });
+    expect(await runAsk(viewers.employee, "possum mailroom hours", badLimit.deps)).toEqual({
+      kind: "unavailable",
+    });
+    expect(badLimit.embedder).not.toHaveBeenCalled();
+  });
+
+  it("tells a member to wait while their last ask is still running", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let embedding = false;
+    const slow = {
+      ...fake,
+      embedQuery: async (text: string) => {
+        embedding = true;
+        await held;
+        return fake.embedQuery(text);
+      },
+    };
+    const { deps } = dependencies({ embedder: async () => slow });
+    const first = runAsk(viewers.manager, "wallaby gym membership", deps);
+    await vi.waitFor(() => expect(embedding).toBe(true));
+    expect(await runAsk(viewers.manager, "wallaby gym membership", deps)).toEqual({
+      kind: "busy",
+    });
+    release();
+    expect((await first).kind).toBe("not_answered");
+  });
+
+  it("refuses the frozen bands with any embedder but their own model", async () => {
+    const { deps } = dependencies({ settings: { bands, guards } });
+    await expect(runAsk(viewers.employee, "emu reception badge", deps)).rejects.toThrow(
+      /bands are for/,
+    );
+  });
+
+  it("makes no network call for a whole ask", async () => {
+    await embeddedFaq("cassowary loading dock hours");
+    const fetcher = vi.fn(async () => {
+      throw new Error("A fetch was attempted.");
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const requests = [vi.spyOn(http, "request"), vi.spyOn(https, "request")];
+    const { deps } = dependencies();
+    expect((await runAsk(viewers.employee, "cassowary loading dock hours", deps)).kind).toBe(
+      "answered",
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+    for (const request of requests) expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("the daily limit's setting", () => {
+  it("defaults to 30 and takes only a whole number from 1 to 1,000", () => {
+    expect(defaultAskLimit).toBe(30);
+    expect(askLimitFrom(undefined)).toBe(30);
+    expect(askLimitFrom(" ")).toBe(30);
+    expect(askLimitFrom("1")).toBe(1);
+    expect(askLimitFrom(" 1000 ")).toBe(1_000);
+    for (const wrong of ["0", "1001", "-3", "2.5", "1e3", "thirty", "30 a day"]) {
+      expect(askLimitFrom(wrong)).toBeNull();
+    }
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
