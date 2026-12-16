@@ -1,0 +1,88 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+
+import { vectorSearch } from "@/lib/data/access/retrieval";
+
+import { loadEvalStore, loadLocalEmbedder, localModel, type EvalStore } from "../data/eval-loader";
+import { createCachedEmbedder, type CachedEmbedder } from "./embedding-cache";
+import { askAll, reportFor, type Retriever } from "./harness";
+import { readEvalSet } from "./set";
+import { thresholds } from "./thresholds";
+
+// The access modules are server-only; outside Next.js the marker would throw.
+vi.mock("server-only", () => ({}));
+
+/*
+ * The vector retriever over an evaluation set, with the local model's vectors read from the
+ * committed cache, so the run needs neither the model nor the network: any fetch fails the run.
+ * With EVAL_REFRESH_EMBEDDINGS=1 the fetched model fills and rewrites the cache instead. The set,
+ * holdout and output settings are the keyword run's.
+ */
+
+const holdout = process.env.EVAL_HOLDOUT === "1";
+const refresh = process.env.EVAL_REFRESH_EMBEDDINGS === "1";
+const setDirectory = process.env.EVAL_SET_DIR || undefined;
+const set = readEvalSet(setDirectory);
+const cacheFile =
+  process.env.EVAL_EMBEDDINGS ||
+  join(process.cwd(), "tests", "eval", "embeddings", `${localModel.id}.json`);
+const out =
+  process.env.EVAL_OUT ||
+  (holdout ? undefined : join(process.cwd(), "tests", "eval", "reports", "vector.json"));
+
+let store: EvalStore;
+let embedder: CachedEmbedder;
+let retriever: Retriever;
+
+beforeAll(async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      throw new Error("The evaluation may not use the network.");
+    }),
+  );
+  const modelDirectory = process.env.EMBEDDING_MODEL_DIR || join(process.cwd(), ".models");
+  embedder = createCachedEmbedder({
+    file: cacheFile,
+    model: localModel.id,
+    dimensions: localModel.dimensions,
+    source: refresh ? await loadLocalEmbedder(modelDirectory) : undefined,
+  });
+  retriever = {
+    name: "vector",
+    model: embedder.model,
+    search: (caps, question) => vectorSearch(caps, question, embedder),
+  };
+  store = await loadEvalStore(import.meta.url, set, { embedder });
+});
+
+afterAll(async () => {
+  vi.unstubAllGlobals();
+  await store?.drop();
+});
+
+it("gives the same numbers twice, leaks nothing, and writes the report", async () => {
+  const run = async () =>
+    reportFor(set, store, retriever, thresholds.vector!, await askAll(set, store, retriever), {
+      holdout,
+    });
+  const first = await run();
+  const second = await run();
+
+  expect(second.metrics).toEqual(first.metrics);
+  expect(second.byType).toEqual(first.byType);
+  // A refresh of the dev set's cache keeps exactly the texts this run embedded.
+  if (refresh && !setDirectory) embedder.save();
+  if (out) {
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, `${JSON.stringify(first, null, 2)}\n`);
+  }
+  console.log(
+    JSON.stringify({ set: first.set, retriever: first.retriever, metrics: first.metrics }),
+  );
+  expect(first.metrics.audienceLeaks).toBe(0);
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
