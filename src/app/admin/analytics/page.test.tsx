@@ -184,10 +184,43 @@ describe("the analytics page", () => {
     }
   });
 
-  it("never shows a number from 1 to 4 outside a date", async () => {
+  it("never shows a number from 1 to 4 outside a date, for counts of 0, 3, 5 and 7", async () => {
+    // Each figure as the data layer bands it: nothing for 0, under 5 for 3, the count from 5.
+    const band = (n: number) => (n === 0 ? null : n < 5 ? under5 : exact(n));
+    const counts = [0, 3, 5, 7];
+    const cells = (week: number) => counts.map((_, i) => band(counts[(week + i) % 4]!));
+    mocks.questionOutcomesByWeek.mockResolvedValue(
+      weeksWith(
+        Object.fromEntries(
+          counts.map((_, week) => {
+            const [answered, offered, notAnswered] = cells(week);
+            const raw = [0, 1, 2].map((i) => counts[(week + i) % 4]!);
+            return [
+              week,
+              {
+                outcomes: { answered: answered!, offered: offered!, not_answered: notAnswered! },
+                total: raw.includes(3)
+                  ? { atLeast: raw.filter((n) => n >= 5).reduce((a, b) => a + b, 0) }
+                  : { count: raw.reduce((a, b) => a + b, 0) },
+              },
+            ];
+          }),
+        ),
+      ),
+    );
+    mocks.questionGroups.mockResolvedValue(
+      counts.map((n, i) => group(`g${i}`, band(n)?.count ?? null, `Topic ${i}`, "2026-12-01")),
+    );
+    mocks.helpfulnessByFaq.mockResolvedValue({
+      [faqId(1)]: { yes: band(3), no: band(7) },
+      [faqId(3)]: { yes: band(5), no: band(0) },
+    });
+    mocks.staleAnswerCounts.mockResolvedValue({ [faqId(2)]: band(3), [faqId(3)]: band(7) });
     mocks.answerRate.mockResolvedValue({ enough: true, answeredOutright: { percent: 52 } });
-    const text = figuresText(await render());
+    const text = figuresText(await render()).replace(/Topic \d/g, "Topic");
     expect(text).toContain("under 5");
+    expect(text).toMatch(/\b7\b/);
+    expect(text).toMatch(/\b5\b/);
     expect(text.match(/\b[1-4]\b/g)).toBeNull();
   });
 
