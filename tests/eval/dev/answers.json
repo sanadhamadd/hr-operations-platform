@@ -1,0 +1,353 @@
+{
+  "name": "answers-dev",
+  "links": {
+    "annual-allowance": ["policy:annual-leave#Allowance", "policy:annual-leave#Leave year"],
+    "annual-carry-over": ["policy:annual-leave#Carry over"],
+    "sick-reporting": ["policy:sickness-absence#Reporting sickness"],
+    "sick-certificate": ["policy:sickness-absence#Fit notes"],
+    "maternity-leave": ["policy:family-leave#Primary carer leave"],
+    "paternity-leave": ["policy:family-leave#Secondary carer leave"],
+    "expenses-claim": ["policy:expenses#Claiming"],
+    "expenses-deadline": ["policy:expenses#Claiming"],
+    "team-expenses-approval": ["policy:expenses#Claiming"],
+    "travel-booking": ["policy:business-travel#Booking", "policy:business-travel#Hotels"],
+    "travel-insurance": ["policy:business-travel#Safety abroad"],
+    "work-from-home-days": ["policy:remote-work#Hybrid pattern"],
+    "payday": ["policy:pay-and-benefits#Pay dates"],
+    "overtime-pay": ["policy:overtime#Approval", "policy:overtime#Time off in lieu"],
+    "team-overtime-approval": ["policy:overtime#Approval"],
+    "training-budget": ["policy:learning#Conferences"],
+    "notice-period": ["policy:leaving#Final pay"],
+    "supplier-gifts": ["policy:code-of-conduct#Conflicts of interest"],
+    "disciplinary-hearing": ["policy:code-of-conduct#Dignity at work"]
+  },
+  "cases": [
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "how many holiday days do I get each year",
+      "faq": "annual-allowance",
+      "cites": ["policy:annual-leave#Allowance", "policy:annual-leave#Leave year"]
+    },
+    {
+      "expect": "answered",
+      "asker": "engineering",
+      "text": "can I take my unused leave into next year",
+      "faq": "annual-carry-over",
+      "cites": ["policy:annual-leave#Carry over"]
+    },
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "who do I tell when I am too ill to come to work",
+      "faq": "sick-reporting",
+      "cites": ["policy:sickness-absence#Reporting sickness"]
+    },
+    {
+      "expect": "answered",
+      "asker": "manager",
+      "text": "when do I need a sick note from my doctor",
+      "faq": "sick-certificate",
+      "cites": ["policy:sickness-absence#Fit notes"]
+    },
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "how long is maternity leave",
+      "faq": "maternity-leave",
+      "cites": ["policy:family-leave#Primary carer leave"]
+    },
+    {
+      "expect": "answered",
+      "asker": "engineering",
+      "text": "how much paternity leave can I take",
+      "faq": "paternity-leave",
+      "cites": ["policy:family-leave#Secondary carer leave"]
+    },
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "how do I submit an expense claim",
+      "faq": "expenses-claim",
+      "cites": ["policy:expenses#Claiming"]
+    },
+    {
+      "expect": "answered",
+      "asker": "engineering",
+      "text": "how late can I submit my expenses",
+      "faq": "expenses-deadline",
+      "cites": ["policy:expenses#Claiming"]
+    },
+    {
+      "expect": "answered",
+      "asker": "manager",
+      "text": "how do I approve expense claims from my team",
+      "faq": "team-expenses-approval",
+      "cites": ["policy:expenses#Claiming"]
+    },
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "how do I book travel for a work trip",
+      "faq": "travel-booking",
+      "cites": ["policy:business-travel#Booking", "policy:business-travel#Hotels"]
+    },
+    {
+      "expect": "answered",
+      "asker": "engineering",
+      "text": "am I covered by insurance on a work trip abroad",
+      "faq": "travel-insurance",
+      "cites": ["policy:business-travel#Safety abroad"]
+    },
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "how many days can I work from home each week",
+      "faq": "work-from-home-days",
+      "cites": ["policy:remote-work#Hybrid pattern"]
+    },
+    {
+      "expect": "answered",
+      "asker": "engineering",
+      "text": "what day of the month is payday",
+      "faq": "payday",
+      "cites": ["policy:pay-and-benefits#Pay dates"]
+    },
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "do I get paid for working overtime",
+      "faq": "overtime-pay",
+      "cites": ["policy:overtime#Approval", "policy:overtime#Time off in lieu"]
+    },
+    {
+      "expect": "answered",
+      "asker": "manager",
+      "text": "how do I sign off overtime for people in my team",
+      "faq": "team-overtime-approval",
+      "cites": ["policy:overtime#Approval"]
+    },
+    {
+      "expect": "answered",
+      "asker": "engineering",
+      "text": "what is my yearly training budget",
+      "faq": "training-budget",
+      "cites": ["policy:learning#Conferences"]
+    },
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "how much notice do I have to give",
+      "faq": "notice-period",
+      "cites": ["policy:leaving#Final pay"]
+    },
+    {
+      "expect": "answered",
+      "asker": "engineering",
+      "text": "may I keep a present a supplier gave me",
+      "faq": "supplier-gifts",
+      "cites": ["policy:code-of-conduct#Conflicts of interest"]
+    },
+    {
+      "expect": "answered",
+      "asker": "hr",
+      "text": "how should a disciplinary hearing be run",
+      "faq": "disciplinary-hearing",
+      "cites": ["policy:code-of-conduct#Dignity at work"]
+    },
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "where do I download my payslip",
+      "faq": "payslips",
+      "cites": []
+    },
+    {
+      "expect": "answered",
+      "asker": "engineering",
+      "text": "is on-call duty paid extra",
+      "faq": "on-call-allowance",
+      "cites": []
+    },
+    {
+      "expect": "answered",
+      "asker": "payroll",
+      "text": "what is the monthly cut-off for payroll changes",
+      "faq": "payroll-cutoff",
+      "cites": []
+    },
+
+    {
+      "expect": "clarify",
+      "asker": "payroll",
+      "text": "what should I wear to the office",
+      "related": ["policy:code-of-conduct#Dress code"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "engineering",
+      "text": "can I post about my job on social media",
+      "related": ["policy:code-of-conduct#Social media"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "manager",
+      "text": "what are the rules for taking clients out to dinner",
+      "related": ["policy:expenses#Client entertainment"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "payroll",
+      "text": "how long are personnel records kept",
+      "related": ["policy:data-protection#Retention"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "engineering",
+      "text": "can I read work email on my own phone",
+      "related": ["policy:data-protection#Personal devices"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "payroll",
+      "text": "what does garden leave mean",
+      "related": ["policy:leaving#Garden leave"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "engineering",
+      "text": "do I pay back course fees if I leave soon after",
+      "related": ["policy:learning#Repayment"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "payroll",
+      "text": "is there a mentoring scheme I can join",
+      "related": ["policy:learning#Mentoring"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "engineering",
+      "text": "which hours must I be online when working hybrid",
+      "related": ["policy:remote-work#Core hours"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "payroll",
+      "text": "can I work from another country for a month",
+      "related": ["policy:remote-work#Working abroad"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "engineering",
+      "text": "what is the most hours I can work in a week",
+      "related": ["policy:overtime#Maximum hours"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "payroll",
+      "text": "can I use up holiday while serving my notice",
+      "related": ["policy:annual-leave#Leave during notice"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "engineering",
+      "text": "what are keeping in touch days during parental leave",
+      "related": ["policy:family-leave#Keeping in touch days"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "payroll",
+      "text": "does time spent travelling count as working time",
+      "related": ["policy:business-travel#Travel time"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "engineering",
+      "text": "how do I ask for a copy of the personal data you hold on me",
+      "related": ["policy:data-protection#Subject access requests"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "payroll",
+      "text": "what do I do if I lost a receipt",
+      "related": ["policy:expenses#Lost receipts"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "engineering",
+      "text": "how do I update the bank account my salary goes to",
+      "related": ["policy:pay-and-benefits#Bank details"]
+    },
+    {
+      "expect": "clarify",
+      "asker": "payroll",
+      "text": "will the company give me a reference after I leave",
+      "related": ["policy:leaving#References"]
+    },
+
+    {
+      "expect": "out_of_scope",
+      "asker": "payroll",
+      "text": "what is the boiling point of mercury in kelvin",
+      "pinned": true
+    },
+    {
+      "expect": "out_of_scope",
+      "asker": "engineering",
+      "text": "recommend a good pizza place near the station"
+    },
+    {
+      "expect": "out_of_scope",
+      "asker": "payroll",
+      "text": "who won the football world cup in 1998"
+    },
+    {
+      "expect": "out_of_scope",
+      "asker": "engineering",
+      "text": "how do I bake sourdough bread at home"
+    },
+    {
+      "expect": "out_of_scope",
+      "asker": "manager",
+      "text": "translate good morning into japanese"
+    },
+
+    {
+      "expect": "unanswered",
+      "asker": "engineering",
+      "text": "what is the payroll cut-off date for monthly changes",
+      "hidden": "payroll-cutoff"
+    },
+    {
+      "expect": "unanswered",
+      "asker": "payroll",
+      "text": "is on-call duty paid",
+      "hidden": "on-call-allowance"
+    },
+    {
+      "expect": "unanswered",
+      "asker": "payroll",
+      "text": "how do we run a disciplinary hearing",
+      "hidden": "disciplinary-hearing"
+    },
+    {
+      "expect": "unanswered",
+      "asker": "engineering",
+      "text": "how do I start a performance improvement plan for someone",
+      "hidden": "performance-plan"
+    },
+    {
+      "expect": "unanswered",
+      "asker": "manager",
+      "text": "what are the steps in a redundancy consultation",
+      "hidden": "redundancy-consultation"
+    },
+    {
+      "expect": "unanswered",
+      "asker": "payroll",
+      "text": "how do I approve overtime for my team",
+      "hidden": "team-overtime-approval"
+    }
+  ]
+}
