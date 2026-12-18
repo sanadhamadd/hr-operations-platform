@@ -1,0 +1,41 @@
+{
+  "seed": 20261216,
+  "records": 50000,
+  "weeks": 26,
+  "mongodb": "8.0",
+  "window": { "from": "2026-09-21T00:00:00.000Z", "to": "2026-12-14T00:00:00.000Z" },
+  "pipelines": {
+    "outcomes": {
+      "shape": "4c76dbb21950053a",
+      "stages": ["PROJECTION_SIMPLE", "FETCH", "IXSCAN"],
+      "index": "askedOn_outcome",
+      "keysExamined": 23266,
+      "docsExamined": 23266,
+      "nReturned": 23266,
+      "groups": 36,
+      "bound": 23266
+    },
+    "helpful": {
+      "shape": "a26b11dc276dd2fb",
+      "stages": ["GROUP", "FETCH", "IXSCAN"],
+      "index": "faqId_helpful_helpfulOn",
+      "keysExamined": 5239,
+      "docsExamined": 5159,
+      "nReturned": 80,
+      "groups": 80,
+      "bound": 5159,
+      "faqIds": 40
+    },
+    "helpfulAtCap": {
+      "shape": "a26b11dc276dd2fb",
+      "stages": ["GROUP", "FETCH", "IXSCAN"],
+      "index": "faqId_helpful_helpfulOn",
+      "keysExamined": 5239,
+      "docsExamined": 5159,
+      "nReturned": 80,
+      "groups": 80,
+      "bound": 5159,
+      "faqIds": 200
+    }
+  }
+}
