@@ -259,11 +259,42 @@ describe("an ask", () => {
       await runSettle(
         viewers.employee,
         { questionId: result.questionId, choice: "sent_to_hr" },
-        { questions: () => questions, embedder: () => new Promise(() => {}) },
+        {
+          questions: () => questions,
+          embedder: () => new Promise(() => {}),
+          // As the service here groups by meaning, the settle waits for the model.
+          grouping: { model: fake.model, joinThreshold: 0.9 },
+        },
       ),
     ).toEqual({ kind: "settled", choice: "sent_to_hr" });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(settleModelWaitMs - 50);
     expect(Date.now() - started).toBeLessThan(settleModelWaitMs + 3_000);
     expect((await questionOf(result.questionId))?.groupId).toEqual(expect.any(String));
+  });
+
+  it("never waits for the model on a settle while grouping by meaning is off", async () => {
+    await embeddedFaq("wombat printer toner request");
+    const { deps } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "wombat printer toner request", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    const embedder = vi.fn(() => new Promise<Embedder | null>(() => {}));
+    const started = Date.now();
+    expect(
+      await runSettle(
+        viewers.employee,
+        { questionId: result.questionId, choice: "sent_to_hr" },
+        {
+          questions: () => questions,
+          embedder,
+          grouping: { model: fake.model, joinThreshold: null },
+        },
+      ),
+    ).toEqual({ kind: "settled", choice: "sent_to_hr" });
+    expect(embedder).not.toHaveBeenCalled();
+    expect(Date.now() - started).toBeLessThan(settleModelWaitMs);
+    const stored = await questionOf(result.questionId);
+    expect(stored?.outcome).toBe("sent_to_hr");
+    expect(stored?.groupId).toEqual(expect.any(String));
   });
 
   it("sends an unanswered question to HR, with no FAQ", async () => {
@@ -416,26 +447,107 @@ describe("refusing an ask before it costs anything", () => {
     expect((await first).kind).toBe("not_answered");
   });
 
-  it("gives up an ask that takes too long, records nothing, and frees the member", async () => {
+  /** An embedder whose query embedding waits until `release` is called. */
+  function heldEmbedder() {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
-    const stuck = {
+    let started = 0;
+    const embedder: Embedder = {
       ...fake,
       embedQuery: async (text: string) => {
+        started += 1;
         await held;
         return fake.embedQuery(text);
       },
     };
-    const slow = dependencies({ embedder: async () => stuck, timeLimitMs: 50 });
+    return { embedder, release, started: () => started };
+  }
+
+  it("gives up an ask that takes too long, records nothing, and keeps the member busy until its match ends", async () => {
+    const stuck = heldEmbedder();
+    const slow = dependencies({ embedder: async () => stuck.embedder, timeLimitMs: 50 });
     expect(await runAsk(viewers.colleague, "bilby lift maintenance days", slow.deps)).toEqual({
       kind: "unavailable",
     });
     expect(slow.recordAsk).not.toHaveBeenCalled();
+    // The match is still running: a new ask would only add to it.
+    const waiting = dependencies();
+    expect(await runAsk(viewers.colleague, "bilby lift maintenance days", waiting.deps)).toEqual({
+      kind: "busy",
+    });
+    expect(waiting.recordAsk).not.toHaveBeenCalled();
+    stuck.release();
     const next = dependencies();
-    expect(
-      (await runAsk(viewers.colleague, "bilby lift maintenance days", next.deps)).kind,
-    ).not.toBe("busy");
-    release();
+    await vi.waitFor(async () =>
+      expect((await runAsk(viewers.colleague, "bilby lift maintenance days", next.deps)).kind).toBe(
+        "not_answered",
+      ),
+    );
+    expect(next.recordAsk).toHaveBeenCalledTimes(1);
+    expect(slow.recordAsk).not.toHaveBeenCalled();
+  });
+
+  it("frees the member of a match that never ends once the ceiling passes", async () => {
+    const stuck = heldEmbedder();
+    const slow = dependencies({
+      embedder: async () => stuck.embedder,
+      timeLimitMs: 50,
+      holdCeilingMs: 300,
+    });
+    expect((await runAsk(viewers.manager, "quokka parking permit", slow.deps)).kind).toBe(
+      "unavailable",
+    );
+    expect((await runAsk(viewers.manager, "quokka parking permit", dependencies().deps)).kind).toBe(
+      "busy",
+    );
+    const next = dependencies();
+    await vi.waitFor(
+      async () =>
+        expect((await runAsk(viewers.manager, "quokka parking permit", next.deps)).kind).toBe(
+          "not_answered",
+        ),
+      { timeout: 5_000, interval: 100 },
+    );
+    stuck.release();
+  });
+
+  it("tells a member to wait while this process runs as many matches as it may", async () => {
+    const stuck = heldEmbedder();
+    const first = dependencies({ embedder: async () => stuck.embedder, matchCap: 1 });
+    const running = runAsk(viewers.employee, "numbat stationery order", first.deps);
+    await vi.waitFor(() => expect(stuck.started()).toBe(1));
+    const other = dependencies({ matchCap: 1 });
+    expect(await runAsk(viewers.colleague, "numbat stationery order", other.deps)).toEqual({
+      kind: "busy",
+    });
+    expect(other.recordAsk).not.toHaveBeenCalled();
+    stuck.release();
+    expect((await running).kind).toBe("not_answered");
+    expect((await runAsk(viewers.colleague, "numbat stationery order", other.deps)).kind).toBe(
+      "not_answered",
+    );
+  });
+
+  it("keeps a timed-out match's slot until the match ends", async () => {
+    const stuck = heldEmbedder();
+    const slow = dependencies({
+      embedder: async () => stuck.embedder,
+      timeLimitMs: 50,
+      matchCap: 1,
+    });
+    expect((await runAsk(viewers.employee, "dingo bicycle storage", slow.deps)).kind).toBe(
+      "unavailable",
+    );
+    const other = dependencies({ matchCap: 1 });
+    expect(await runAsk(viewers.colleague, "dingo bicycle storage", other.deps)).toEqual({
+      kind: "busy",
+    });
+    stuck.release();
+    await vi.waitFor(async () =>
+      expect((await runAsk(viewers.colleague, "dingo bicycle storage", other.deps)).kind).toBe(
+        "not_answered",
+      ),
+    );
   });
 
   it("refuses the frozen bands with any embedder but their own model", async () => {
