@@ -99,7 +99,7 @@ export async function listPublishedPolicies(caps: Capabilities): Promise<Publish
   const rows = await readAccessData(() =>
     policies()
       .find(
-        { published: { $exists: true } },
+        { published: { $ne: null } },
         {
           projection: { slug: 1, title: 1, published: 1 },
           sort: { title: 1, _id: 1 },
@@ -139,7 +139,7 @@ export async function getPublishedPolicy(
   if (typeof slug !== "string" || !slugShape.test(slug) || slug.length > 80) return null;
   const policy = await readAccessData(() =>
     policies().findOne(
-      { slug, published: { $exists: true } },
+      { slug, published: { $ne: null } },
       { projection: { slug: 1, title: 1, published: 1 }, maxTimeMS: readTimeLimitMs },
     ),
   );
@@ -159,7 +159,7 @@ export async function getPublishedPolicyById(
   if (!_id) return null;
   const policy = await readAccessData(() =>
     policies().findOne(
-      { _id, published: { $exists: true } },
+      { _id, published: { $ne: null } },
       { projection: { slug: 1, title: 1, published: 1 }, maxTimeMS: readTimeLimitMs },
     ),
   );

@@ -154,6 +154,7 @@ describe("asking", () => {
     ["invalid", { kind: "invalid", reason: "too_long" }, { kind: "invalid", reason: "too_long" }],
     ["limit", { kind: "limit", limit: 30, count: 30 }, { kind: "limit", limit: 30 }],
     ["busy", { kind: "busy" }, { kind: "busy" }],
+    ["crowded", { kind: "crowded" }, { kind: "crowded" }],
     ["unavailable", { kind: "unavailable" }, { kind: "unavailable" }],
   ])("returns %s with exactly its own keys", async (_kind, from, expected) => {
     askQuestion.mockResolvedValue(from);
@@ -208,6 +209,16 @@ describe("settling a possible match", () => {
     await settleAction(null, form({ questionId: "q1", choice: "sent_to_hr", faqId: "b" }));
     expect(settleQuestion).toHaveBeenLastCalledWith(capabilities, "q1", "sent_to_hr", undefined);
   });
+
+  it.each(["busy", "unavailable"] as const)(
+    "passes a settle that failed for a moment on as %s, with no other key",
+    async (kind) => {
+      settleQuestion.mockResolvedValue({ kind, why: "held" });
+      expect(await settleAction(null, form({ questionId: "q1", choice: "sent_to_hr" }))).toEqual({
+        kind,
+      });
+    },
+  );
 
   it("shows a refused settle plainly, without the reason", async () => {
     settleQuestion.mockResolvedValue({ kind: "refused", why: "not offered" });
