@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
@@ -26,6 +28,7 @@ import {
   questionVectorIndexDefinition,
   questionVectorIndexName,
 } from "@/lib/data/internal/migrations/0018-question-vectors";
+import { analyticsIndexesMigration } from "@/lib/data/internal/migrations/0022-analytics-indexes";
 import { storedVector } from "@/lib/data/internal/privileged/question-service";
 
 import { idFactory } from "./access/fixtures";
@@ -199,7 +202,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -218,7 +221,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -235,7 +238,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
     ]);
   });
 });
@@ -280,7 +283,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -337,7 +340,7 @@ describe("migration 13", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [13, 14, 15, 16, 17, 18, 19, 20, 21],
+      applied: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
     });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
@@ -894,7 +897,9 @@ describe("migration 21", () => {
     const questions = db.root.collection(collections.questions);
     expect((await questions.indexes()).map((index) => [index.name, index.key]).sort()).toEqual([
       ["_id_", { _id: 1 }],
+      ["askedOn_outcome", { askedOn: 1, outcome: 1 }],
       ["faqId_askedOn", { faqId: 1, askedOn: 1 }],
+      ["faqId_helpful_askedOn", { faqId: 1, helpful: 1, askedOn: 1 }],
       ["groupId", { groupId: 1 }],
     ]);
     const faqId = (await idFactory(db.root))();
@@ -902,6 +907,60 @@ describe("migration 21", () => {
       .find({ faqId, askedOn: { $gte: new Date("2026-09-19T00:00:00Z") }, outcome: "answered" })
       .explain("queryPlanner");
     expect(JSON.stringify(plan.queryPlanner.winningPlan)).toContain('"indexName":"faqId_askedOn"');
+  });
+});
+
+describe("migration 22", () => {
+  it("indexes questions by day and outcome, and by FAQ and yes or no for those with one", async () => {
+    const db = await freshDatabase("analytics_indexes", migrations);
+    const questions = db.root.collection(collections.questions);
+    const indexes = await questions.indexes();
+    const named = (name: string) => indexes.find((index) => index.name === name);
+    expect(named("askedOn_outcome")?.key).toEqual({ askedOn: 1, outcome: 1 });
+    expect(named("askedOn_outcome")?.partialFilterExpression).toBeUndefined();
+    expect(named("faqId_helpful_askedOn")?.key).toEqual({ faqId: 1, helpful: 1, askedOn: 1 });
+    expect(named("faqId_helpful_askedOn")?.partialFilterExpression).toEqual({
+      helpful: { $exists: true },
+    });
+  });
+
+  it("changes nothing when applied again, and leaves existing records valid", async () => {
+    const db = await freshDatabase(
+      "analytics_indexes_again",
+      migrations.filter((migration) => migration.id <= 21),
+    );
+    const questions = db.root.collection(collections.questions);
+    const faqId = (await idFactory(db.root))();
+    const before = [
+      { _id: randomUUID(), askedOn: new Date("2026-10-05T00:00:00Z"), outcome: "not_answered" },
+      {
+        _id: randomUUID(),
+        askedOn: new Date("2026-10-05T00:00:00Z"),
+        outcome: "answered",
+        faqId,
+        helpful: false,
+        helpfulOn: new Date("2026-10-06T00:00:00Z"),
+      },
+    ];
+    await questions.insertMany(before as never);
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [22] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [] });
+    await analyticsIndexesMigration.up(db.root);
+    expect((await questions.indexes()).map((index) => index.name).sort()).toEqual([
+      "_id_",
+      "askedOn_outcome",
+      "faqId_askedOn",
+      "faqId_helpful_askedOn",
+      "groupId",
+    ]);
+    expect(await questions.find({}, { sort: { outcome: -1 } }).toArray()).toEqual(
+      [...before].sort((a, b) => b.outcome.localeCompare(a.outcome)),
+    );
+    // A record passes the collection's validator after the migration as before it.
+    await questions.updateOne(
+      { _id: before[0]!._id as never },
+      { $set: { outcome: "sent_to_hr" } },
+    );
   });
 });
 

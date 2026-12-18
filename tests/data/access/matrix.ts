@@ -81,7 +81,8 @@ export type Entry = {
     | "matching"
     | "questions"
     | "ask"
-    | "answers";
+    | "answers"
+    | "analytics";
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -727,6 +728,67 @@ export const matrix: Entry[] = [
         );
       }),
     },
+  },
+  // HR's question figures: HR alone, over complete weeks only, banded.
+  {
+    module: "analytics",
+    fn: "questionOutcomesByWeek",
+    case: "the last twelve complete weeks' questions by outcome, each under five at most",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      const weeks = allow(["outcomes", "total", "weekStart"], (result) => {
+        const rows = result as { outcomes: Record<string, unknown>; total: unknown }[];
+        return (
+          rows.length === 12 &&
+          rows.every(
+            (row) =>
+              Object.keys(row.outcomes).sort().join() ===
+                "answered,not_answered,possible,sent_to_hr" &&
+              // The world holds a handful of questions: never an exact count, never a day.
+              Object.values(row.outcomes).every(
+                (cell) =>
+                  cell === null ||
+                  JSON.stringify(cell) === JSON.stringify({ count: null, countBand: "under_5" }),
+              ) &&
+              ['{"count":0}', '{"atLeast":0}'].includes(JSON.stringify(row.total)),
+          )
+        );
+      });
+      return { ...everyone(refused), ...unresolved, hr: weeks, peopleHr: weeks };
+    })(),
+  },
+  {
+    module: "analytics",
+    fn: "answerRate",
+    case: "the share of the window's questions answered, with too few to show",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      const tooFew = allow(
+        ["enough"],
+        (result) => (result as { enough: boolean }).enough === false,
+      );
+      return { ...everyone(refused), ...unresolved, hr: tooFew, peopleHr: tooFew };
+    })(),
+  },
+  {
+    module: "analytics",
+    fn: "helpfulnessByFaq",
+    case: "yes and no answers to the world's FAQs, of which there are none",
+    call: (fn, caps, world) =>
+      fn(caps as never, [world.faqForAllId, world.faqForHrId, world.faqForManagersId] as never),
+    expect: (() => {
+      const none = allow([], (result) => Object.keys(result as object).length === 0);
+      return { ...everyone(refused), ...unresolved, hr: none, peopleHr: none };
+    })(),
+  },
+  {
+    module: "analytics",
+    fn: "unhelpfulFaqIds",
+    case: "the world's FAQs said not to answer five times, of which there are none",
+    call: (fn, caps, world) =>
+      fn(caps as never, [world.faqForAllId, world.faqForHrId, world.faqForManagersId] as never),
+    // HR reads an empty list; every other viewer is refused before any read.
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
   },
   {
     module: "faqs",

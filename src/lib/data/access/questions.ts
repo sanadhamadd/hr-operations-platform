@@ -5,7 +5,7 @@ import type { Document, ObjectId } from "mongodb";
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
-import { smallCellMinimum } from "../internal/privileged/question-service";
+import { banded, underFive } from "../internal/analytics/banding";
 import { readerAudiences } from "./audiences";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
@@ -222,9 +222,8 @@ export async function questionGroups(
     return groups.map((group) => ({
       id: String(group._id),
       state: group.state,
-      ...(Number(group.count) >= smallCellMinimum
-        ? { count: Number(group.count), countBand: "5_or_more" as const }
-        : { count: null, countBand: "under_5" as const }),
+      // A group holds at least one question, so its count is never left out.
+      ...(banded(Number(group.count)) ?? underFive),
       createdOn: group.createdOn as Date,
       updatedOn: group.updatedOn as Date,
       representative: words.get(String(group._id)) ?? null,
