@@ -8,6 +8,7 @@ import {
   askLimitFrom,
   defaultAskLimit,
   runAsk,
+  runHelpful,
   runSettle,
   settleModelWaitMs,
   type AskDependencies,
@@ -26,6 +27,7 @@ import {
 import { actingUser } from "@/lib/data/internal/privileged/people-service";
 import {
   createQuestionService,
+  QuestionServiceError,
   type QuestionService,
 } from "@/lib/data/internal/privileged/question-service";
 import { bands } from "@/lib/matching/bands";
@@ -217,12 +219,13 @@ function dependencies(change: Partial<AskDependencies> = {}) {
 const faqKeys = ["answer", "id", "question", "underReview", "version"];
 
 describe("an ask", () => {
-  it("answers a confident match, and records it with that FAQ", async () => {
+  it("answers a confident match, and records it with that FAQ and its citation", async () => {
     const faqId = await embeddedFaq("wombat burrow parking permit renewal");
     const { deps, recordAsk } = dependencies();
     const result = await runAsk(viewers.employee, "wombat  burrow parking permit renewal", deps);
     expect(result).toEqual({
       kind: "answered",
+      questionId: expect.any(String),
       answer: {
         faq: {
           id: faqId,
@@ -243,12 +246,14 @@ describe("an ask", () => {
       text: "wombat burrow parking permit renewal",
       outcome: "answered",
       faqId,
+      citations: [{ kind: "faq", id: faqId, version: 1 }],
     });
+    expect((await questionOf(result.questionId))?.outcome).toBe("answered");
     // The same model groups an unanswered question by meaning.
     expect(recordAsk.mock.calls[0]![2]).toEqual({ dailyLimit: 1_000, embedder: fake });
   });
 
-  it("answers with the linked section's current published text, recording only the FAQ's id", async () => {
+  it("answers with the linked section's current published text, recording what it cited", async () => {
     const section = await publishedSection("Visitors sign in at reception.");
     const faqId = await embeddedFaq("quokka visitor badge signin", {
       linkedSections: [{ policyId: section.policyId, sectionId: section.sectionId }],
@@ -273,6 +278,7 @@ describe("an ask", () => {
       text: "quokka visitor badge signin",
       outcome: "answered",
       faqId,
+      citations: result.answer.citations,
     });
   });
 
@@ -563,6 +569,185 @@ describe("what an asker may see and record", () => {
     const stored = await questionOf(result.questionId);
     expect(stored?.outcome).toBe("possible");
     expect(stored?.faqId).toBeUndefined();
+  });
+});
+
+/** What the question store keeps of a record's citations, ids as strings. */
+const storedCitations = async (questionId: string) =>
+  ((await questionOf(questionId))?.citations as Document[] | undefined)?.map((citation) =>
+    Object.fromEntries(Object.entries(citation).map(([key, value]) => [key, String(value)])),
+  );
+
+describe("what a question record cites", () => {
+  it("keeps the cited FAQ version and policy version of an answered ask", async () => {
+    const section = await publishedSection("Lockers are emptied on Fridays.");
+    const faqId = await embeddedFaq("wallaby locker clearout friday", {
+      linkedSections: [{ policyId: section.policyId, sectionId: section.sectionId }],
+    });
+    const { deps } = dependencies();
+    const result = await runAsk(viewers.employee, "wallaby locker clearout friday", deps);
+    if (result.kind !== "answered") throw new Error(`Expected answered, got ${result.kind}.`);
+    expect(await storedCitations(result.questionId)).toEqual([
+      { kind: "faq", faqId, version: "1" },
+      { kind: "policy_section", ...section },
+    ]);
+  });
+
+  it("keeps the chosen FAQ's citations, built again on the server, when a possible match is settled", async () => {
+    const section = await publishedSection("Bikes go in the basement rack.");
+    const linked = {
+      linkedSections: [{ policyId: section.policyId, sectionId: section.sectionId }],
+    };
+    const first = await embeddedFaq("possum bicycle rack basement", linked);
+    await embeddedFaq("possum bicycle rack basement keys");
+    const { deps } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "possum bicycle rack basement", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    expect(await storedCitations(result.questionId)).toBeUndefined();
+
+    const settleAsk = vi.fn(questions.settleAsk);
+    // Whatever else the browser sends, only the question, the choice and the FAQ are read.
+    const forged = [
+      { kind: "faq", id: first, version: 9 },
+      { kind: "policy_section", ...section, versionId: "0123456789abcdef01234567" },
+    ];
+    expect(
+      await runSettle(
+        viewers.employee,
+        {
+          questionId: result.questionId,
+          choice: "answered",
+          faqId: first,
+          citations: forged,
+        } as never,
+        { questions: () => ({ settleAsk }) },
+      ),
+    ).toEqual({ kind: "settled", choice: "answered" });
+    const built = result.answers.find((answer) => answer.faq.id === first)!.citations;
+    expect(settleAsk.mock.calls[0]![4]).toEqual({ embedder: null, citations: built });
+    expect(await storedCitations(result.questionId)).toEqual([
+      { kind: "faq", faqId: first, version: "1" },
+      { kind: "policy_section", ...section },
+    ]);
+    expect(JSON.stringify(await questionOf(result.questionId))).not.toContain(
+      "0123456789abcdef01234567",
+    );
+  });
+
+  it("settles a chosen FAQ that was merged since it was offered without citations", async () => {
+    const offered = await embeddedFaq("bilby printer toner order");
+    const survivor = await embeddedFaq("bilby printer toner order form");
+    const { deps } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "bilby printer toner order", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    expect(result.answers.map((answer) => answer.faq.id)).toContain(offered);
+    await content.mergeFaq(writer, offered, 1, survivor, 1, {
+      reason: "Same question",
+      requestId: requestId(),
+    });
+    const settleAsk = vi.fn(questions.settleAsk);
+    expect(
+      await runSettle(
+        viewers.employee,
+        { questionId: result.questionId, choice: "answered", faqId: offered },
+        { questions: () => ({ settleAsk }) },
+      ),
+    ).toEqual({ kind: "settled", choice: "answered" });
+    expect(settleAsk.mock.calls[0]![4]).toEqual({ embedder: null });
+    expect(await questionOf(result.questionId)).toMatchObject({ outcome: "answered" });
+    expect(await storedCitations(result.questionId)).toBeUndefined();
+  });
+
+  it("settles a chosen FAQ the asker can no longer read without citations", async () => {
+    const offered = await embeddedFaq("quoll meeting room projector");
+    const { deps } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "quoll meeting room projector", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    unreadable.add(offered);
+    const settleAsk = vi.fn(questions.settleAsk);
+    await runSettle(
+      viewers.employee,
+      { questionId: result.questionId, choice: "answered", faqId: offered },
+      { questions: () => ({ settleAsk }) },
+    );
+    expect(settleAsk.mock.calls[0]![4]).toEqual({ embedder: null });
+    expect(await storedCitations(result.questionId)).toBeUndefined();
+  });
+
+  it("records no citation for a possible match settled as sent to HR", async () => {
+    const offered = await embeddedFaq("dunnart desk booking app");
+    const { deps } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "dunnart desk booking app", deps);
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    await runSettle(
+      viewers.employee,
+      { questionId: result.questionId, choice: "sent_to_hr", faqId: offered },
+      { questions: () => questions },
+    );
+    expect(await questionOf(result.questionId)).toMatchObject({ outcome: "sent_to_hr" });
+    expect(await storedCitations(result.questionId)).toBeUndefined();
+  });
+});
+
+describe("whether an answer answered it", () => {
+  const helpful = { questions: () => questions };
+  const answeredBy = async (caps: Capabilities, phrasing: string) => {
+    await embeddedFaq(phrasing);
+    const result = await runAsk(caps, phrasing, dependencies().deps);
+    if (result.kind !== "answered") throw new Error(`Expected answered, got ${result.kind}.`);
+    return result.questionId;
+  };
+
+  it("keeps the asker's yes or no once, and refuses a second", async () => {
+    const yes = await answeredBy(viewers.employee, "antechinus kettle descaling rota");
+    expect(await runHelpful(viewers.employee, { questionId: yes, helpful: true }, helpful)).toEqual(
+      { kind: "marked", helpful: true },
+    );
+    expect(
+      await runHelpful(viewers.employee, { questionId: yes, helpful: false }, helpful),
+    ).toEqual({ kind: "refused" });
+    expect(await questionOf(yes)).toMatchObject({ helpful: true });
+
+    const no = await answeredBy(viewers.employee, "antechinus kettle descaling rota weekly");
+    expect(await runHelpful(viewers.employee, { questionId: no, helpful: false }, helpful)).toEqual(
+      { kind: "marked", helpful: false },
+    );
+    expect(await questionOf(no)).toMatchObject({ helpful: false });
+  });
+
+  it("refuses alike another member, a forged id, a question not answered and a bad answer", async () => {
+    const questionId = await answeredBy(viewers.employee, "pademelon garden watering roster");
+    const unasked = dependencies();
+    expect((await runAsk(viewers.employee, "zebra quartz harmonica", unasked.deps)).kind).toBe(
+      "out_of_scope",
+    );
+    const unanswered = (await unasked.recordAsk.mock.results[0]!.value) as { questionId: string };
+    for (const [caps, input] of [
+      [viewers.colleague, { questionId, helpful: true }],
+      [viewers.manager, { questionId, helpful: true }],
+      [viewers.employee, { questionId: "5f0c6a52-1b7e-4c3d-9a8f-2e4b6d8c0a1f", helpful: true }],
+      [viewers.employee, { questionId: "not-a-question", helpful: true }],
+      [viewers.employee, { questionId: unanswered.questionId, helpful: true }],
+      [viewers.employee, { questionId, helpful: "yes" }],
+      [viewers.employee, { questionId, helpful: undefined }],
+      [viewers.employee, { questionId: 7, helpful: true }],
+    ] as const) {
+      expect(await runHelpful(caps, input, helpful)).toEqual({ kind: "refused" });
+    }
+    expect(await questionOf(questionId)).not.toHaveProperty("helpful");
+  });
+
+  it("is unavailable while the question store is busy", async () => {
+    const markHelpful = vi.fn(async () => {
+      throw new QuestionServiceError("busy", "Busy.");
+    });
+    expect(
+      await runHelpful(
+        viewers.employee,
+        { questionId: "5f0c6a52-1b7e-4c3d-9a8f-2e4b6d8c0a1f", helpful: true },
+        { questions: () => ({ markHelpful }) },
+      ),
+    ).toEqual({ kind: "unavailable" });
   });
 });
 

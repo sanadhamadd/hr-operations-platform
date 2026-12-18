@@ -12,7 +12,8 @@ import type { ChatAction, ChatResult, ShownFaq, ShownPassage } from "./types";
  * The ask box: one question, and what came of it. An answer is the FAQ's answer and the policy
  * passages it cites, each linked to its section; all of it is rendered as text, never as markup. A possible match offers each FAQ with "Yes, this answers it" and one "No, send to HR";
  * the asker's choice is posted with the question's id, and the server keeps it only if that FAQ
- * was offered.
+ * was offered. After an answer, and after "Yes, this answers it", the box asks "Was this
+ * answered?"; the yes or no is kept once, and a no suggests asking in other words.
  */
 
 /**
@@ -104,18 +105,60 @@ export function messageFor(result: ChatResult): string | null {
   }
 }
 
+/** What the box says once the asker has said whether the answer helped. */
+export const markedMessages = {
+  yes: "Thanks for telling us.",
+  no: "Thanks for telling us. You could try asking in other words.",
+} as const;
+
+/** "Was this answered? Yes / No" for an answered question; one answer, then a thank-you. */
+function WasThisAnswered({ questionId, mark }: { questionId: string; mark: ChatAction }) {
+  const [marked, submit, pending] = useActionState(mark, null);
+  if (marked?.kind === "marked") {
+    return <p role="status">{marked.helpful ? markedMessages.yes : markedMessages.no}</p>;
+  }
+  // A mark that failed for a moment keeps the buttons; a refused one is final.
+  const retry = marked?.kind === "unavailable" || marked?.kind === "busy";
+  if (marked && !retry) return <p role="status">{messageFor(marked)}</p>;
+  return (
+    <section aria-label="Was this answered?" className={styles.feedback}>
+      {retry ? <p role="status">{messageFor(marked)}</p> : null}
+      <p>Was this answered?</p>
+      {(["yes", "no"] as const).map((helpful) => (
+        <form key={helpful} action={submit}>
+          <input type="hidden" name="questionId" value={questionId} />
+          <input type="hidden" name="helpful" value={helpful} />
+          <button type="submit" disabled={pending}>
+            {helpful === "yes" ? "Yes" : "No"}
+          </button>
+        </form>
+      ))}
+    </section>
+  );
+}
+
 function Choices({
   questionId,
   faqs,
   settle,
+  mark,
 }: {
   questionId: string;
   faqs: readonly ShownFaq[];
   settle: ChatAction;
+  mark: ChatAction;
 }) {
   const [settled, submit, pending] = useActionState(settle, null);
   // A settle that failed for a moment keeps the choices, so the question can still reach HR.
   const retry = settled?.kind === "unavailable" || settled?.kind === "busy";
+  if (settled?.kind === "settled" && settled.choice === "answered") {
+    return (
+      <>
+        <p role="status">{messageFor(settled)}</p>
+        <WasThisAnswered questionId={questionId} mark={mark} />
+      </>
+    );
+  }
   if (settled && !retry) return <p role="status">{messageFor(settled)}</p>;
   return (
     <>
@@ -149,11 +192,20 @@ function Choices({
 }
 
 /** What came of the last question. */
-export function AskResult({ result, settle }: { result: ChatResult; settle: ChatAction }) {
+export function AskResult({
+  result,
+  settle,
+  mark,
+}: {
+  result: ChatResult;
+  settle: ChatAction;
+  mark: ChatAction;
+}) {
   if (result.kind === "answered") {
     return (
       <article className={styles.row}>
         <Answer faq={result.faq} />
+        <WasThisAnswered key={result.questionId} questionId={result.questionId} mark={mark} />
       </article>
     );
   }
@@ -164,6 +216,7 @@ export function AskResult({ result, settle }: { result: ChatResult; settle: Chat
         questionId={result.questionId}
         faqs={result.faqs}
         settle={settle}
+        mark={mark}
       />
     );
   }
@@ -178,7 +231,15 @@ export function AskResult({ result, settle }: { result: ChatResult; settle: Chat
   return <p role="status">{messageFor(result)}</p>;
 }
 
-export function AskBox({ ask, settle }: { ask: ChatAction; settle: ChatAction }) {
+export function AskBox({
+  ask,
+  settle,
+  mark,
+}: {
+  ask: ChatAction;
+  settle: ChatAction;
+  mark: ChatAction;
+}) {
   const [result, submit, pending] = useActionState(ask, null);
   return (
     <>
@@ -196,7 +257,7 @@ export function AskBox({ ask, settle }: { ask: ChatAction; settle: ChatAction })
         </button>
       </form>
       <p className={styles.muted}>{retentionNotice}</p>
-      {result ? <AskResult result={result} settle={settle} /> : null}
+      {result ? <AskResult result={result} settle={settle} mark={mark} /> : null}
     </>
   );
 }

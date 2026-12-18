@@ -1,7 +1,8 @@
-import type { AskResult, SettleResult } from "../access/ask";
+import type { AskResult, HelpfulResult, SettleResult } from "../access/ask";
 import { actingUserFor } from "../access/acting-user";
 import { buildAnswer, relatedPassages, type Answer } from "../access/answers";
 import { match, type MatchSettings } from "../access/matching";
+import { answerGenerator, type GenerationInput } from "@/lib/answers/generation";
 import { grouping as groupingSetting, type Grouping } from "@/lib/matching/grouping";
 
 import type { Embedder } from "./embeddings";
@@ -22,7 +23,19 @@ import { QuestionServiceError, type QuestionService } from "./privileged/questio
  * only those that build are shown and recorded. A question none answers is recorded as not
  * answered, so it goes to HR, and the asker sees the related policy sections the same search
  * found (clarify) or that nothing was found (out_of_scope).
+ *
+ * What a question record cites comes only from an answer built here, in the same request: the
+ * answer shown when the ask is answered, and the chosen FAQ built again when a possible match is
+ * settled as answered. Nothing the browser sends is ever recorded as a citation.
+ *
+ * Every answer built is handed to the answer generator. Importing the generation module checks its
+ * setting, so with generation switched on and no provider this module, and the ask path with it,
+ * fails to load. Generation is off: the disabled generator returns nothing, and what it returns is
+ * not used.
  */
+
+/** The answer generator, chosen once when the module loads; the disabled one while it is off. */
+const generator = answerGenerator();
 
 /** The daily limit when ASK_LIMIT_PER_DAY is not set. */
 export const defaultAskLimit = 30;
@@ -116,8 +129,41 @@ async function answersFor(caps: Capabilities, ids: readonly string[]): Promise<A
     const answer = await buildAnswer(caps, id);
     if (!answer || found.some((shown) => shown.faq.id === answer.faq.id)) continue;
     found.push(answer);
+    // While generation is off its result is empty and is not used: the evidence answer is shown.
+    await generator.generate(generationInput(answer));
   }
   return found;
+}
+
+/** An evidence answer as the generator takes it, built key by key. */
+function generationInput(answer: Answer): GenerationInput {
+  return {
+    faq: {
+      id: answer.faq.id,
+      version: answer.faq.version,
+      question: answer.faq.question,
+      answer: answer.faq.answer,
+    },
+    passages: answer.passages.map((passage) => ({
+      policyId: passage.policyId,
+      slug: passage.slug,
+      title: passage.title,
+      versionId: passage.versionId,
+      sectionId: passage.sectionId,
+      heading: passage.heading,
+      body: passage.body,
+    })),
+    citations: answer.citations.map((citation) =>
+      citation.kind === "faq"
+        ? { kind: "faq", id: citation.id, version: citation.version }
+        : {
+            kind: "policy_section",
+            id: citation.policyId,
+            versionId: citation.versionId,
+            sectionId: citation.sectionId,
+          },
+    ),
+  };
 }
 
 export async function runAsk(
@@ -166,14 +212,14 @@ export async function runAsk(
     }
     let result: AskResult | null = null;
     let input:
-      | { outcome: "answered"; faqId: string }
+      | { outcome: "answered"; faqId: string; citations: Answer["citations"] }
       | { outcome: "possible"; candidateIds: string[] }
       | { outcome: "not_answered" } = { outcome: "not_answered" };
     if (found.state === "answered" && found.faqId !== null) {
       const [answer] = await answersFor(caps, [found.faqId]);
       if (answer) {
-        result = { kind: "answered", answer };
-        input = { outcome: "answered", faqId: answer.faq.id };
+        result = { kind: "answered", questionId: "", answer };
+        input = { outcome: "answered", faqId: answer.faq.id, citations: answer.citations };
       }
     } else if (found.state === "possible") {
       const answers = await answersFor(
@@ -198,7 +244,9 @@ export async function runAsk(
       // The same model groups an unanswered question by meaning.
       { dailyLimit: limit, embedder },
     );
-    return result.kind === "possible" ? { ...result, questionId } : result;
+    return result.kind === "possible" || result.kind === "answered"
+      ? { ...result, questionId }
+      : result;
   } catch (error) {
     if (error instanceof QuestionServiceError) {
       if (error.code === "rate_limited") return { kind: "limit", limit };
@@ -250,6 +298,10 @@ export async function runSettle(
             }),
           ])
         : null;
+    // The chosen FAQ built again for this asker: its citations are the ones recorded. One that no
+    // longer builds, or now leads to another FAQ (merged since), is settled without citations.
+    const chosen = choice === "answered" ? await buildAnswer(caps, faqId as string) : null;
+    const citations = chosen && chosen.faq.id === faqId ? chosen.citations : undefined;
     await dependencies
       .questions()
       .settleAsk(
@@ -257,9 +309,33 @@ export async function runSettle(
         questionId,
         choice,
         choice === "answered" ? (faqId as string) : undefined,
-        { embedder },
+        citations ? { embedder, citations } : { embedder },
       );
     return { kind: "settled", choice };
+  } catch (error) {
+    if (error instanceof QuestionServiceError) {
+      return error.code === "busy" ? { kind: "unavailable" } : { kind: "refused" };
+    }
+    if (error instanceof DataUnavailable) return { kind: "unavailable" };
+    throw error;
+  }
+}
+
+/**
+ * The asker's yes or no to "Was this answered?" for their answered question. Every refusal reads
+ * the same, so a forged or another member's question id tells the caller nothing.
+ */
+export async function runHelpful(
+  caps: Capabilities,
+  input: { questionId: unknown; helpful: unknown },
+  dependencies: { questions: () => Pick<QuestionService, "markHelpful"> },
+): Promise<HelpfulResult> {
+  assertCapabilities(caps);
+  const { questionId, helpful } = input;
+  if (typeof questionId !== "string" || typeof helpful !== "boolean") return { kind: "refused" };
+  try {
+    await dependencies.questions().markHelpful(actingUserFor(caps), questionId, helpful);
+    return { kind: "marked", helpful };
   } catch (error) {
     if (error instanceof QuestionServiceError) {
       return error.code === "busy" ? { kind: "unavailable" } : { kind: "refused" };

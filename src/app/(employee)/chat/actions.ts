@@ -5,7 +5,7 @@ import { sectionAnchor } from "@/components/policies/policy-view";
 import { sameOriginAction } from "@/lib/auth/request-origin";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import type { Answer, Passage } from "@/lib/data/access/answers";
-import { askQuestion, settleQuestion } from "@/lib/data/access/ask";
+import { askQuestion, markQuestionHelpful, settleQuestion } from "@/lib/data/access/ask";
 
 /*
  * The ask box's actions. Each, in this order: refuses a post from another site (statement 1),
@@ -44,7 +44,7 @@ export async function askAction(_previous: unknown, form: FormData): Promise<Cha
     const result = await askQuestion(capabilities, form.get("question"));
     switch (result.kind) {
       case "answered":
-        return { kind: "answered", faq: shown(result.answer) };
+        return { kind: "answered", questionId: result.questionId, faq: shown(result.answer) };
       case "possible":
         return {
           kind: "possible",
@@ -86,6 +86,29 @@ export async function settleAction(_previous: unknown, form: FormData): Promise<
       : { kind: result.kind };
   } catch (error) {
     failed("settle", error);
+    return { kind: "unavailable" };
+  }
+}
+
+/** "yes" and "no" as the prompt posts them; anything else is no answer at all. */
+const helpfulOf = (value: FormDataEntryValue | null) =>
+  value === "yes" ? true : value === "no" ? false : undefined;
+
+/** "Was this answered?": the asker's yes or no for their answered question, kept once. */
+export async function markAction(_previous: unknown, form: FormData): Promise<ChatResult> {
+  if (!(await sameOriginAction())) return { kind: "forbidden" };
+  const { capabilities } = await requireEmployeeAccess();
+  try {
+    const result = await markQuestionHelpful(
+      capabilities,
+      form.get("questionId"),
+      helpfulOf(form.get("helpful")),
+    );
+    return result.kind === "marked"
+      ? { kind: "marked", helpful: result.helpful }
+      : { kind: result.kind };
+  } catch (error) {
+    failed("mark", error);
     return { kind: "unavailable" };
   }
 }

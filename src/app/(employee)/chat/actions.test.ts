@@ -17,9 +17,11 @@ vi.mock("@/lib/auth/session", () => ({
 
 const askQuestion = vi.fn();
 const settleQuestion = vi.fn();
+const markQuestionHelpful = vi.fn();
 vi.mock("@/lib/data/access/ask", () => ({
   askQuestion: (...args: unknown[]) => askQuestion(...args),
   settleQuestion: (...args: unknown[]) => settleQuestion(...args),
+  markQuestionHelpful: (...args: unknown[]) => markQuestionHelpful(...args),
 }));
 
 // The answer's passages come built and checked from the data layer: the action reads no policy.
@@ -30,7 +32,7 @@ vi.mock("@/lib/data/access/policies", () => ({
   getPublishedPolicyById: (...args: unknown[]) => policyReads(...args),
 }));
 
-const { askAction, settleAction } = await import("./actions");
+const { askAction, markAction, settleAction } = await import("./actions");
 
 /*
  * The ask box's actions with the ask itself stubbed at the data layer's edge: the origin check
@@ -106,6 +108,7 @@ beforeEach(() => {
   requestHeaders = sameSite();
   askQuestion.mockReset();
   settleQuestion.mockReset();
+  markQuestionHelpful.mockReset();
   policyReads.mockReset();
 });
 
@@ -129,8 +132,8 @@ describe("asking", () => {
   it.each([
     [
       "answered",
-      { kind: "answered", answer: answer("a"), band: "high" },
-      { kind: "answered", faq: shown("a") },
+      { kind: "answered", questionId: "q0", answer: answer("a"), band: "high" },
+      { kind: "answered", questionId: "q0", faq: shown("a") },
     ],
     [
       "possible",
@@ -173,6 +176,7 @@ describe("asking", () => {
       const from = answer("a");
       askQuestion.mockResolvedValue({
         kind: "answered",
+        questionId: "q0",
         answer: { ...from, faq: { ...from.faq, underReview: value } },
       });
       const result = await askAction(null, form({ question: "How much leave?" }));
@@ -218,6 +222,62 @@ describe("settling a possible match", () => {
       kind: "forbidden",
     });
     expect(settleQuestion).not.toHaveBeenCalled();
+  });
+});
+
+describe("saying whether an answer answered it", () => {
+  it("checks the origin, then the session, then reads the question id and the yes or no", async () => {
+    markQuestionHelpful.mockResolvedValue({ kind: "marked", helpful: true });
+    expect(await markAction(null, form({ questionId: "q1", helpful: "yes" }))).toEqual({
+      kind: "marked",
+      helpful: true,
+    });
+    expect(calls).toEqual(["session", "form:questionId", "form:helpful"]);
+    expect(markQuestionHelpful).toHaveBeenLastCalledWith(capabilities, "q1", true);
+
+    markQuestionHelpful.mockResolvedValue({ kind: "marked", helpful: false, at: "2026-12-18" });
+    expect(await markAction(null, form({ questionId: "q1", helpful: "no" }))).toEqual({
+      kind: "marked",
+      helpful: false,
+    });
+    expect(markQuestionHelpful).toHaveBeenLastCalledWith(capabilities, "q1", false);
+  });
+
+  it("passes anything but yes or no as no answer, for the data layer to refuse", async () => {
+    markQuestionHelpful.mockResolvedValue({ kind: "refused" });
+    for (const helpful of ["true", "Yes", "1", ""]) {
+      expect(await markAction(null, form({ questionId: "q1", helpful }))).toEqual({
+        kind: "refused",
+      });
+      expect(markQuestionHelpful).toHaveBeenLastCalledWith(capabilities, "q1", undefined);
+    }
+  });
+
+  it("shows a refused or failed mark plainly, without the reason or any words", async () => {
+    markQuestionHelpful.mockResolvedValue({ kind: "refused", why: "another member" });
+    expect(await markAction(null, form({ questionId: "q1", helpful: "yes" }))).toEqual({
+      kind: "refused",
+    });
+    markQuestionHelpful.mockResolvedValue({ kind: "unavailable" });
+    expect(await markAction(null, form({ questionId: "q1", helpful: "yes" }))).toEqual({
+      kind: "unavailable",
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    markQuestionHelpful.mockRejectedValue(new Error("Failed on question q1"));
+    expect(await markAction(null, form({ questionId: "q1", helpful: "yes" }))).toEqual({
+      kind: "unavailable",
+    });
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("q1");
+    logged.mockRestore();
+  });
+
+  it("refuses a post from another site before the session or the form", async () => {
+    requestHeaders = new Headers({ origin: "https://evil.example", host: "127.0.0.1:3000" });
+    expect(await markAction(null, form({ questionId: "q1", helpful: "yes" }))).toEqual({
+      kind: "forbidden",
+    });
+    expect(calls).toEqual([]);
+    expect(markQuestionHelpful).not.toHaveBeenCalled();
   });
 });
 
