@@ -6,7 +6,7 @@ import Link from "next/link";
 import { paragraphsOf } from "@/components/policies/policy-view";
 
 import styles from "./chat.module.css";
-import type { ChatAction, ChatResult, ShownFaq } from "./types";
+import type { ChatAction, ChatResult, ShownFaq, ShownPassage } from "./types";
 
 /*
  * The ask box: one question, and what came of it. An answer is the FAQ's answer and the policy
@@ -39,31 +39,47 @@ function Paragraphs({ text }: { text: string }) {
   ));
 }
 
+/** Policy passages as text, each headed by a link to its section. */
+function Passages({ passages, label }: { passages: readonly ShownPassage[]; label: string }) {
+  if (passages.length === 0) return null;
+  return (
+    <section aria-label={label}>
+      {passages.map((passage) => (
+        <blockquote key={passage.href} className={styles.passage}>
+          <h3>
+            <Link href={passage.href} prefetch={false}>
+              {passage.title}: {passage.heading}
+            </Link>
+          </h3>
+          <Paragraphs text={passage.body} />
+        </blockquote>
+      ))}
+    </section>
+  );
+}
+
+/** Shown above an answer HR is reviewing because a policy it cites changed. */
+export const reviewCaution = "This policy changed recently and HR is reviewing this answer.";
+
 function Answer({ faq }: { faq: ShownFaq }) {
   return (
     <>
       <h2 className={styles.question}>{faq.question}</h2>
-      <Paragraphs text={faq.answer} />
-      {faq.passages.length > 0 ? (
-        <section aria-label="From the policies">
-          {faq.passages.map((passage) => (
-            <blockquote key={passage.href} className={styles.passage}>
-              <h3>
-                <Link href={passage.href} prefetch={false}>
-                  {passage.title}: {passage.heading}
-                </Link>
-              </h3>
-              <Paragraphs text={passage.body} />
-            </blockquote>
-          ))}
-        </section>
+      {faq.underReview === true ? (
+        <p role="note" className={styles.caution}>
+          {reviewCaution}
+        </p>
       ) : null}
+      <Paragraphs text={faq.answer} />
+      <Passages passages={faq.passages} label="From the policies" />
     </>
   );
 }
 
 const messages: Partial<Record<ChatResult["kind"], string>> = {
-  not_answered: "We couldn't find an answer, so your question has gone to HR.",
+  clarify:
+    "We couldn't find an answer, so your question has gone to HR. These policy sections may help, or try asking in other words.",
+  out_of_scope: "This isn't something the assistant can answer, so your question has gone to HR.",
   refused: "We couldn't record that.",
   busy: "Your last question is still being answered. Please wait a moment.",
   unavailable: "Asking isn't available right now. Please try again later.",
@@ -149,6 +165,14 @@ export function AskResult({ result, settle }: { result: ChatResult; settle: Chat
         faqs={result.faqs}
         settle={settle}
       />
+    );
+  }
+  if (result.kind === "clarify") {
+    return (
+      <>
+        <p role="status">{messageFor(result)}</p>
+        <Passages passages={result.passages} label="Related policy sections" />
+      </>
     );
   }
   return <p role="status">{messageFor(result)}</p>;

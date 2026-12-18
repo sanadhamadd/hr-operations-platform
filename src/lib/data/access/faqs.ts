@@ -35,7 +35,12 @@ export type Faq = {
  * An FAQ as getFaq reads it: with its version, which a citation names, and, when it was reached
  * through the id of an FAQ merged into it, that id.
  */
-export type ResolvedFaq = Faq & { version: number; redirectedFrom: string | null };
+export type ResolvedFaq = Faq & {
+  version: number;
+  /** True while a policy publish has flagged the FAQ for HR to review: its answer may be out of date. */
+  underReview: boolean;
+  redirectedFrom: string | null;
+};
 
 export type FaqForEdit = Faq & {
   audiences: string[];
@@ -190,16 +195,26 @@ export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFa
   );
   if (!row) return null;
   if (row.status !== "merged") {
-    return { ...toFaq(row), version: Number(row.version), redirectedFrom: null };
+    return {
+      ...toFaq(row),
+      version: Number(row.version),
+      underReview: row.status === "needs_review",
+      redirectedFrom: null,
+    };
   }
   const target = await readAccessData(() =>
     faqs().findOne(
       { _id: row.mergedInto, ...readable, ...audience },
-      { projection: { ...publicFields, version: 1 }, maxTimeMS: readTimeLimitMs },
+      { projection: { ...publicFields, version: 1, status: 1 }, maxTimeMS: readTimeLimitMs },
     ),
   );
   return target
-    ? { ...toFaq(target), version: Number(target.version), redirectedFrom: String(row._id) }
+    ? {
+        ...toFaq(target),
+        version: Number(target.version),
+        underReview: target.status === "needs_review",
+        redirectedFrom: String(row._id),
+      }
     : null;
 }
 

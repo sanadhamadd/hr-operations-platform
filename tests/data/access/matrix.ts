@@ -100,7 +100,7 @@ const faqKeys = ["answer", "id", "linkedSections", "question"];
 const answerKeys = ["citations", "faq", "passages"];
 const faqCitationKeys = ["id", "kind", "version"];
 const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
-const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "state"];
+const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "sections", "state"];
 const myQuestionKeys = ["askedOn", "id", "outcome", "text"];
 const questionGroupKeys = [
   "count",
@@ -605,8 +605,8 @@ export const matrix: Entry[] = [
     call: (fn, caps, world) => fn(caps as never, world.faqForHrId as never),
     expect: {
       ...everyone(hidden),
-      hr: allow([...faqKeys, "redirectedFrom", "version"].sort()),
-      peopleHr: allow([...faqKeys, "redirectedFrom", "version"].sort()),
+      hr: allow([...faqKeys, "redirectedFrom", "underReview", "version"].sort()),
+      peopleHr: allow([...faqKeys, "redirectedFrom", "underReview", "version"].sort()),
     },
   },
   // The world's FAQs link no section; tests/data/answers.test.ts checks the passages.
@@ -618,11 +618,13 @@ export const matrix: Entry[] = [
     expect: (() => {
       const answered = allow(answerKeys, (result, world) => {
         const { faq, citations } = result as {
-          faq: { id: string };
+          faq: { id: string; underReview: unknown };
           citations: { kind: string; id: string }[];
         };
         return (
           faq.id === world.faqForHrId &&
+          Object.keys(faq).sort().join() === "answer,id,question,underReview,version" &&
+          faq.underReview === false &&
           citations.length === 1 &&
           citations[0]?.kind === "faq" &&
           citations[0].id === world.faqForHrId
@@ -630,6 +632,19 @@ export const matrix: Entry[] = [
       });
       return { ...everyone(hidden), hr: answered, peopleHr: answered };
     })(),
+  },
+  // The world holds no policy, so this pins who is refused; tests/data/answers.test.ts and
+  // tests/data/ask.test.ts check what the read returns.
+  {
+    module: "answers",
+    fn: "relatedPassages",
+    case: "a section of a policy id with no policy",
+    call: (fn, caps, world) =>
+      fn(
+        caps as never,
+        [{ policyId: world.missingPersonId, sectionId: "0123456789abcdef" }] as never,
+      ),
+    expect: everyone(hidden),
   },
   {
     module: "answers",

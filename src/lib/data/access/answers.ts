@@ -35,7 +35,8 @@ export type Passage = {
 };
 
 export type Answer = {
-  faq: { id: string; version: number; question: string; answer: string };
+  /** underReview: a policy publish flagged the FAQ for HR to review, so its answer may be out of date. */
+  faq: { id: string; version: number; question: string; answer: string; underReview: boolean };
   passages: Passage[];
   /** The FAQ's citation first, then one per passage, in the same order. */
   citations: Citation[];
@@ -44,6 +45,8 @@ export type Answer = {
 /** The most citations one check reads; an answer has one FAQ and a handful of sections. */
 const citationLimit = 50;
 const idShape = /^[0-9a-f]{24}$/;
+/** The most related sections shown for a question no FAQ answers. */
+const relatedLimit = 3;
 
 const sameSection = (citation: SectionCitation, passage: Passage) =>
   citation.policyId === passage.policyId &&
@@ -114,26 +117,29 @@ export async function checkCitations(caps: Capabilities, citations: unknown): Pr
   return kept;
 }
 
-/**
- * The evidence answer for the FAQ with id `faqId`, or null when the asker cannot read it. A merged
- * FAQ's id leads to the FAQ it was merged into, and the answer cites that one. Each linked section
- * is quoted from its policy's current published version; a section that version no longer has, or
- * a policy with no published version, is left out. The answer's citations are then checked again,
- * and a passage whose citation fails is left out too; if the FAQ's own fails, there is no answer.
- */
-export async function buildAnswer(caps: Capabilities, faqId: string): Promise<Answer | null> {
-  assertCapabilities(caps);
-  const faq = await getFaq(caps, faqId);
-  if (!faq) return null;
+/** A policy section named by its ids, as an FAQ links to it or a match finds it. */
+type SectionRef = { policyId: string; sectionId: string };
 
+const citationFor = (passage: Passage): SectionCitation => ({
+  kind: "policy_section",
+  policyId: passage.policyId,
+  versionId: passage.versionId,
+  sectionId: passage.sectionId,
+});
+
+/**
+ * The sections named, quoted from each policy's current published version, without repeats; a
+ * section that version lacks, or a policy with none, is left out. Each policy is read once.
+ */
+async function quoted(caps: Capabilities, refs: readonly SectionRef[]): Promise<Passage[]> {
   const policies = new Map<string, PublishedPolicy | null>();
   const passages: Passage[] = [];
-  for (const link of faq.linkedSections) {
-    if (!policies.has(link.policyId)) {
-      policies.set(link.policyId, await getPublishedPolicyById(caps, link.policyId));
+  for (const ref of refs) {
+    if (!policies.has(ref.policyId)) {
+      policies.set(ref.policyId, await getPublishedPolicyById(caps, ref.policyId));
     }
-    const policy = policies.get(link.policyId);
-    const section = policy?.sections.find((candidate) => candidate.sectionId === link.sectionId);
+    const policy = policies.get(ref.policyId);
+    const section = policy?.sections.find((candidate) => candidate.sectionId === ref.sectionId);
     if (!policy || !section) continue;
     if (
       passages.some(
@@ -152,35 +158,67 @@ export async function buildAnswer(caps: Capabilities, faqId: string): Promise<An
       body: section.body,
     });
   }
+  return passages;
+}
 
-  const cited: Citation[] = [
-    { kind: "faq", id: faq.id, version: faq.version },
-    ...passages.map((passage): SectionCitation => ({
-      kind: "policy_section",
-      policyId: passage.policyId,
-      versionId: passage.versionId,
-      sectionId: passage.sectionId,
-    })),
-  ];
-  const kept = await checkCitations(caps, cited);
-  if (!kept.some((citation) => citation.kind === "faq" && citation.id === faq.id)) return null;
-  const sections = kept.filter((citation) => citation.kind === "policy_section");
-  const checked = passages.filter((passage) =>
-    sections.some((citation) => sameSection(citation, passage)),
+/** The passages whose citations `kept` holds, in their order. */
+const keptPassages = (passages: readonly Passage[], kept: readonly Citation[]) =>
+  passages.filter((passage) =>
+    kept.some((citation) => citation.kind === "policy_section" && sameSection(citation, passage)),
   );
+
+/**
+ * The evidence answer for the FAQ with id `faqId`, or null when the asker cannot read it. A merged
+ * FAQ's id leads to the FAQ it was merged into, and the answer cites that one. Each linked section
+ * is quoted from its policy's current published version; a section that version no longer has, or
+ * a policy with no published version, is left out. The answer's citations are then checked again,
+ * and a passage whose citation fails is left out too; if the FAQ's own fails, there is no answer.
+ */
+export async function buildAnswer(caps: Capabilities, faqId: string): Promise<Answer | null> {
+  assertCapabilities(caps);
+  const faq = await getFaq(caps, faqId);
+  if (!faq) return null;
+  const passages = await quoted(caps, faq.linkedSections);
+  const kept = await checkCitations(caps, [
+    { kind: "faq", id: faq.id, version: faq.version },
+    ...passages.map(citationFor),
+  ]);
+  const own = kept.find((citation) => citation.kind === "faq" && citation.id === faq.id);
+  if (!own) return null;
+  const checked = keptPassages(passages, kept);
   return {
-    faq: { id: faq.id, version: faq.version, question: faq.question, answer: faq.answer },
+    faq: {
+      id: faq.id,
+      version: faq.version,
+      question: faq.question,
+      answer: faq.answer,
+      underReview: faq.underReview === true,
+    },
     passages: checked,
-    citations: [
-      kept.find((citation) => citation.kind === "faq")!,
-      ...checked.map((passage): SectionCitation => ({
-        kind: "policy_section",
-        policyId: passage.policyId,
-        versionId: passage.versionId,
-        sectionId: passage.sectionId,
-      })),
-    ],
+    citations: [own, ...checked.map(citationFor)],
   };
+}
+
+/**
+ * Policy sections related to a question no FAQ answers, as a match names them: each quoted from
+ * its policy's current published version, kept only when its citation checks, at most three.
+ * Anything not shaped like a section's ids is ignored.
+ */
+export async function relatedPassages(caps: Capabilities, refs: unknown): Promise<Passage[]> {
+  assertCapabilities(caps);
+  if (!Array.isArray(refs)) return [];
+  const named = refs.slice(0, relatedLimit).flatMap((ref: unknown): SectionRef[] => {
+    if (typeof ref !== "object" || ref === null) return [];
+    const { policyId, sectionId } = ref as Record<string, unknown>;
+    return typeof policyId === "string" &&
+      idShape.test(policyId) &&
+      typeof sectionId === "string" &&
+      sectionIdPattern.test(sectionId)
+      ? [{ policyId, sectionId }]
+      : [];
+  });
+  const passages = await quoted(caps, named);
+  return keptPassages(passages, await checkCitations(caps, passages.map(citationFor)));
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

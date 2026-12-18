@@ -30,6 +30,7 @@ import {
  */
 
 const modelDirectory = inject("askModelDirectory");
+const serverLogPath = inject("serverLogPath");
 const unique = () => randomUUID().slice(0, 8);
 const askPage = "/chat";
 
@@ -176,6 +177,9 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
   let answered: { id: string };
   let near: { id: string }[];
   let forManagers: { id: string };
+  // An FAQ only managers read, on a topic no other FAQ here touches.
+  const managersOnlyPhrase = `What is the executive heron parking allowance in region ${topic}`;
+  let managersOnly: { id: string };
   let policy: { slug: string; sectionId: string };
 
   async function change(action: string, page: string, fields: Record<string, string>) {
@@ -238,6 +242,7 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
     });
     near = [await faq(possiblePhrase), await faq(`${possiblePhrase} each month`)];
     forManagers = await faq(`${possiblePhrase} as a manager`, { audiences: ["managers"] });
+    managersOnly = await faq(managersOnlyPhrase, { audiences: ["managers"] });
 
     execFileSync("npm", ["run", "--silent", "index:reconcile"], {
       env: {
@@ -262,7 +267,14 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
       { timeout: 60_000, interval: 2_000 },
     );
     const shown = posted.result!.faq as Record<string, unknown>;
-    expect(Object.keys(shown).sort()).toEqual(["answer", "id", "passages", "question"]);
+    expect(Object.keys(shown).sort()).toEqual([
+      "answer",
+      "id",
+      "passages",
+      "question",
+      "underReview",
+    ]);
+    expect(shown.underReview).toBe(false);
     expect(shown.id).toBe(answered.id);
     expect(shown.passages).toEqual([
       {
@@ -274,9 +286,15 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
     ]);
     expectNoInternals(posted.body);
 
-    expect((await ask(browser, `Zebra quartz ${unique()} vortex plum`)).result).toEqual({
-      kind: "not_answered",
-    });
+    // Nothing here answers it: it goes to HR, with only sections of published policies, if any.
+    const unanswered = (await ask(browser, `Zebra quartz ${unique()} vortex plum`)).result!;
+    expect(["clarify", "out_of_scope"]).toContain(unanswered.kind);
+    expect(Object.keys(unanswered).sort()).toEqual(
+      unanswered.kind === "clarify" ? ["kind", "passages"] : ["kind"],
+    );
+    for (const passage of (unanswered.passages ?? []) as Record<string, unknown>[]) {
+      expect(Object.keys(passage).sort()).toEqual(["body", "heading", "href", "title"]);
+    }
   });
 
   it("offers near FAQs; a yes keeps only an offered one, and a no sends it to HR", async () => {
@@ -316,6 +334,33 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
         })
       ).result,
     ).toEqual({ kind: "settled", choice: "sent_to_hr" });
+  });
+
+  it("leaves no trace of an FAQ only managers read when an employee asks its question", async () => {
+    const browser = await signedInBrowser(await createTestUser("employee", "ask-audience"));
+    const manager = await signedInBrowser(await createTestUser("manager", "ask-audience"));
+    // Once the manager is offered or answered it, the vector index has it.
+    await vi.waitFor(
+      async () => {
+        const seen = (await ask(manager, managersOnlyPhrase)).body;
+        expect(seen).toContain(managersOnly.id);
+      },
+      { timeout: 60_000, interval: 2_000 },
+    );
+    const logBefore = readFileSync(serverLogPath, "utf8").length;
+    const posted = await ask(browser, managersOnlyPhrase);
+    expect(["clarify", "out_of_scope"]).toContain(posted.result?.kind);
+    const page = (await browser.get(askPage)).body;
+    const log = readFileSync(serverLogPath, "utf8").slice(logBefore);
+    for (const trace of [
+      managersOnly.id,
+      `${managersOnlyPhrase}?`,
+      `The answer to: ${managersOnlyPhrase}.`,
+    ]) {
+      expect(posted.body).not.toContain(trace);
+      expect(page).not.toContain(trace);
+      expect(log).not.toContain(trace);
+    }
   });
 
   it("refuses the ask past the day's limit", async () => {
