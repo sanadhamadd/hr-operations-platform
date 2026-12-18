@@ -375,7 +375,9 @@ describe("the question user", () => {
 
   it.each([
     collections.faqs,
+    collections.faqVersions,
     collections.policies,
+    collections.policyVersions,
     collections.knowledgeChunks,
     collections.permissions,
   ])("cannot read %s", async (name) => {

@@ -17,6 +17,7 @@ import { chunkVectorIndexMigration } from "./0016-chunk-vector-index";
 import { questionsMigration } from "./0017-questions";
 import { questionVectorsMigration } from "./0018-question-vectors";
 import { openKeyGroupIndexMigration } from "./0019-open-key-group-index";
+import { answerRecordsMigration } from "./0020-answer-records";
 import type { Migration } from "./types";
 
 export {
@@ -50,6 +51,7 @@ export const migrations: readonly Migration[] = [
   questionsMigration,
   questionVectorsMigration,
   openKeyGroupIndexMigration,
+  answerRecordsMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

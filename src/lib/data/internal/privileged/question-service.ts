@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { Double, type MongoClient } from "mongodb";
+import { Double, ObjectId, type Document, type MongoClient } from "mongodb";
 
 import {
   assertGroupingModel,
@@ -14,6 +14,7 @@ import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import { isVectorOf, type Embedder } from "../embeddings";
 import { questionLimits, questionTextRetentionDays } from "../migrations/0017-questions";
+import { answerRecordLimits } from "../migrations/0020-answer-records";
 import type { ActingUser } from "./people-service";
 import { auditActor, currentPeople, toObjectId, userIdPattern, type Actor } from "./rules";
 import {
@@ -68,29 +69,50 @@ export const smallCellMinimum = 5;
  */
 export type Meaning = "meaning" | "unavailable" | "off" | null;
 
+/**
+ * What an answer cited, as the answer built for the asker gives it: the FAQ at its version, then
+ * each policy section by the published version it was quoted from.
+ */
+export type AnswerCitation =
+  | { kind: "faq"; id: string; version: number }
+  | { kind: "policy_section"; policyId: string; versionId: string; sectionId: string };
+
 export type QuestionService = {
   /**
    * Records a question and how the matcher answered it: the FAQ for answered, the FAQs offered
    * (at most three, best first) for possible, neither for not_answered, which is grouped. With `dailyLimit`, an ask past the asker's limit for the
    * UTC day is refused with rate_limited, and concurrent asks cannot pass it together.
+   * An answered ask may keep what its answer cited, its FAQ's citation first.
    */
   recordAsk(
     user: ActingUser,
-    input: { text: string; outcome: AskOutcome; faqId?: string; candidateIds?: readonly string[] },
+    input: {
+      text: string;
+      outcome: AskOutcome;
+      faqId?: string;
+      candidateIds?: readonly string[];
+      citations?: readonly AnswerCitation[];
+    },
     options?: { dailyLimit?: number; embedder?: Embedder | null },
   ): Promise<{ questionId: string; groupId: string | null; meaning: Meaning }>;
   /**
    * The asker's answer to a possible match: the offered FAQ `faqId` answered the question, or
    * the asker sends it to HR, which groups it. Once only, by the asker only, while the words are
-   * kept; an FAQ that was not offered is refused.
+   * kept; an FAQ that was not offered is refused. An answered settle may keep what the chosen
+   * FAQ's answer cited, that FAQ's citation first.
    */
   settleAsk(
     user: ActingUser,
     questionId: string,
     outcome: "answered" | "sent_to_hr",
     faqId?: string,
-    options?: { embedder?: Embedder | null },
+    options?: { embedder?: Embedder | null; citations?: readonly AnswerCitation[] },
   ): Promise<{ groupId: string | null; meaning: Meaning }>;
+  /**
+   * The asker says whether the answer to their answered question helped. Once per question, by
+   * its asker only, while the words are kept; a question that was not answered is refused.
+   */
+  markHelpful(user: ActingUser, questionId: string, helpful: boolean): Promise<void>;
   /** HR marks a group resolved; the same words then open a new group. Audited. */
   resolveGroup(user: ActingUser, groupId: string, options: { requestId: string }): Promise<void>;
   /** How many questions the acting user has asked on the current UTC day. A number, nothing else. */
@@ -121,6 +143,67 @@ const dailyKeyOf = (authUserId: string, day: Date) =>
   sha256(`${authUserId}:${day.toISOString().slice(0, 10)}`);
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const objectIdPattern = /^[0-9a-f]{24}$/;
+const sectionIdPattern = /^[0-9a-f]{16}$/;
+const largestInt = 2 ** 31 - 1;
+
+/**
+ * The citations of an answer to the FAQ `faqId`, as stored: the FAQ's own first, at a version,
+ * then distinct policy sections, at most answerRecordLimits.citations in all. Only the shape is
+ * checked: the service reads no FAQ or policy, so the caller passes the citations of the answer it
+ * built for the asker, never ones a browser sent.
+ */
+function storedCitations(value: unknown, faqId: ObjectId): Document[] {
+  const refuse = (why: string): never => fail("invalid_input", `The citations ${why}.`);
+  if (!Array.isArray(value) || value.length < 1 || value.length > answerRecordLimits.citations) {
+    return refuse(`are one to ${answerRecordLimits.citations} citations`);
+  }
+  const seen = new Set<string>();
+  return value.map((item: unknown, index) => {
+    const citation = (typeof item === "object" && item !== null ? item : {}) as Record<
+      string,
+      unknown
+    >;
+    const keys = Object.keys(citation).sort().join();
+    if (index === 0) {
+      if (
+        citation.kind !== "faq" ||
+        keys !== "id,kind,version" ||
+        typeof citation.id !== "string" ||
+        !objectIdPattern.test(citation.id) ||
+        !Number.isSafeInteger(citation.version) ||
+        (citation.version as number) < 1 ||
+        (citation.version as number) > largestInt
+      ) {
+        return refuse("start with the FAQ's, by its id and version");
+      }
+      if (!faqId.equals(citation.id)) return refuse("start with the answered FAQ's");
+      return { kind: "faq", faqId, version: citation.version as number };
+    }
+    if (
+      citation.kind !== "policy_section" ||
+      keys !== "kind,policyId,sectionId,versionId" ||
+      typeof citation.policyId !== "string" ||
+      !objectIdPattern.test(citation.policyId) ||
+      typeof citation.versionId !== "string" ||
+      !objectIdPattern.test(citation.versionId) ||
+      typeof citation.sectionId !== "string" ||
+      !sectionIdPattern.test(citation.sectionId)
+    ) {
+      return refuse("after the FAQ's are policy sections, by policy, version and section");
+    }
+    const key = `${citation.policyId}:${citation.versionId}:${citation.sectionId}`;
+    if (seen.has(key)) return refuse("cite each section once");
+    seen.add(key);
+    return {
+      kind: "policy_section",
+      policyId: new ObjectId(citation.policyId),
+      versionId: new ObjectId(citation.versionId),
+      sectionId: citation.sectionId,
+    };
+  });
+}
 
 function questionText(value: unknown): string {
   const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
@@ -421,6 +504,11 @@ export function createQuestionService({
       }
       const faqId = input.faqId === undefined ? null : toObjectId(input.faqId, "The FAQ id");
       const candidateIds = offered?.map((id) => toObjectId(id, "An offered FAQ id")) ?? null;
+      if (input.citations !== undefined && !faqId) {
+        return fail("invalid_input", "Only an answered ask keeps citations.");
+      }
+      const citations =
+        input.citations === undefined || !faqId ? null : storedCitations(input.citations, faqId);
       const limit = options.dailyLimit;
       if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
         return fail("invalid_input", "A daily limit is a positive whole number.");
@@ -462,6 +550,7 @@ export function createQuestionService({
               outcome,
               ...(faqId ? { faqId } : {}),
               ...(candidateIds ? { candidateIds } : {}),
+              ...(citations ? { citations } : {}),
               ...(groupId ? { groupId } : {}),
             });
             await tx.questionTexts.insertOne({
@@ -501,6 +590,13 @@ export function createQuestionService({
         );
       }
       const chosen = faqId === undefined ? null : toObjectId(faqId, "The FAQ id");
+      if (options.citations !== undefined && !chosen) {
+        return fail("invalid_input", "Only an answered settle keeps citations.");
+      }
+      const citations =
+        options.citations === undefined || !chosen
+          ? null
+          : storedCitations(options.citations, chosen);
       // The words are read first, outside the transaction, only to embed them: the transaction
       // reads them again and refuses unless they are the asker's and still kept. A question that
       // is no longer possible is refused here too, so settling it again never embeds or searches.
@@ -561,6 +657,7 @@ export function createQuestionService({
               $set: {
                 outcome,
                 ...(chosen ? { faqId: chosen } : {}),
+                ...(citations ? { citations } : {}),
                 ...(groupId ? { groupId } : {}),
               },
             },
@@ -569,6 +666,38 @@ export function createQuestionService({
           return { groupId, meaning };
         }),
       );
+    },
+
+    async markHelpful(user, questionId, helpful) {
+      if (typeof questionId !== "string" || !uuidPattern.test(questionId)) {
+        return fail("invalid_input", "The question id is not a valid id.");
+      }
+      if (typeof helpful !== "boolean") {
+        return fail("invalid_input", "Whether the answer helped is yes or no.");
+      }
+      await transact(async (tx) => {
+        const { authUserId } = await loadMember(tx, user);
+        const at = now();
+        const words = await tx.questionTexts.findOne(
+          { _id: questionId, askedBy: authUserId, expiresAt: { $gt: at } },
+          { projection: { _id: 1 } },
+        );
+        if (!words) return fail("not_found", "No such question of yours.");
+        // One conditional write: concurrent marks conflict, and the one retried after the first
+        // commits finds the flag already set.
+        const { matchedCount } = await tx.questions.updateOne(
+          { _id: questionId, outcome: "answered", helpful: { $exists: false } },
+          { $set: { helpful, helpfulOn: utcDay(at) } },
+        );
+        if (matchedCount > 0) return;
+        const question = await tx.questions.findOne(
+          { _id: questionId },
+          { projection: { outcome: 1 } },
+        );
+        return question?.outcome === "answered"
+          ? fail("conflict", "This answer has already been marked.")
+          : fail("conflict", "Only an answered question can be marked helpful.");
+      });
     },
 
     async resolveGroup(user, groupId, options) {
