@@ -4,7 +4,7 @@ import type { Document, ObjectId } from "mongodb";
  * The aggregation pipelines behind HR's question figures, kept apart from access/analytics.ts so
  * their explain tests run exactly what the access functions run. Each starts with a $match on an
  * indexed prefix of the questions collection: askedOn_outcome for the weekly figures and the
- * answer rate, faqId_helpful_askedOn (partial, only questions with a yes or no) for helpfulness.
+ * answer rate, faqId_helpful_helpfulOn (partial, only questions with a yes or no) for helpfulness.
  */
 
 /** The window's records: asked on or after `from`, before `to`. */
@@ -51,8 +51,16 @@ export function answerRatePipeline(window: { from: Date; to: Date }): Document[]
 /** The pipeline behind the helpfulness figures, with its index named for the explain test. */
 export function helpfulPipeline(ids: ObjectId[], window: { from: Date; to: Date }): Document[] {
   return [
+    // By the day the answer was given, not the day asked: a yes or no may come weeks after the
+    // question, and counted by the day asked it would change a week that has already ended.
     // `helpful: { $exists: true }` matches the partial index's filter, so the index serves it.
-    { $match: { faqId: { $in: ids }, helpful: { $exists: true }, ...inWindow(window) } },
+    {
+      $match: {
+        faqId: { $in: ids },
+        helpful: { $exists: true },
+        helpfulOn: { $gte: window.from, $lt: window.to },
+      },
+    },
     { $group: { _id: { faqId: "$faqId", helpful: "$helpful" }, count: { $sum: 1 } } },
   ];
 }

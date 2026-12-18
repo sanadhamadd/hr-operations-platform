@@ -6,6 +6,7 @@ import {
   analyticsWindow,
   banded,
   bandedTotal,
+  type AnalyticsWindow,
   type BandedCount,
   type BandedTotal,
 } from "../internal/analytics/banding";
@@ -41,17 +42,28 @@ export type OutcomeWeek = {
   total: BandedTotal;
 };
 
-/** A share of the window's questions: a whole percentage only for five questions or more. */
-export type BandedShare = { percent: number } | { percent: null; countBand: "under_5" };
+/** A whole percentage of the window's questions. */
+export type Share = { percent: number };
 
+/**
+ * How many of the window's questions were answered. A rate is a count divided by a total, so it is
+ * shown only when neither can be used to work out a hidden cell: the window must hold at least
+ * twenty questions (too_few otherwise), and no cell of the weekly table may be under five
+ * (small_weeks otherwise), since a rate over the same questions would give away the sum of the
+ * hidden cells. The split into answered outright and answered after a choice adds up to the
+ * answered rate, so it is shown only when neither part is under five; otherwise split is null.
+ */
 export type AnswerRate =
-  | { enough: false }
+  | { enough: false; reason: "too_few" | "small_weeks" }
   | {
       enough: true;
-      /** Answered outright by the FAQ the match was sure of. */
-      answeredOutright: BandedShare;
-      /** Answered once the asker chose one of the FAQs offered. */
-      answeredAfterChoice: BandedShare;
+      answered: Share;
+      split: {
+        /** Answered outright by the FAQ the match was sure of. */
+        outright: Share;
+        /** Answered once the asker chose one of the FAQs offered. */
+        afterChoice: Share;
+      } | null;
     };
 
 export type Helpfulness = { yes: BandedCount | null; no: BandedCount | null };
@@ -76,24 +88,30 @@ function faqIdsOf(value: unknown): ObjectId[] {
   return [...new Set(valid)].slice(0, faqLimit).map((id) => new ObjectId(id));
 }
 
+/** Each week's raw count per outcome, weeks and outcomes in order; read, never returned as is. */
+async function weeklyCells(window: AnalyticsWindow): Promise<number[][]> {
+  const rows = await questions()
+    .aggregate(outcomesPipeline(window), { maxTimeMS: readTimeLimitMs })
+    .toArray();
+  const counts = new Map(
+    rows.map((row) => [`${(row._id.week as Date).getTime()} ${row._id.outcome}`, row.count]),
+  );
+  return window.weekStarts.map((weekStart) =>
+    questionOutcomes.map((outcome) => Number(counts.get(`${weekStart.getTime()} ${outcome}`) ?? 0)),
+  );
+}
+
+/** Whether `n` is shown exactly: none at all, or five and more. */
+const exact = (n: number) => n === 0 || n >= smallCellMinimum;
+
 /** Questions asked in each of the last twelve complete weeks, by outcome. */
-export async function questionOutcomesByWeek(
-  caps: Capabilities,
-  now: Date = new Date(),
-): Promise<OutcomeWeek[]> {
+export async function questionOutcomesByWeek(caps: Capabilities): Promise<OutcomeWeek[]> {
   assertHr(caps, "question figures");
-  const window = analyticsWindow(now);
+  const window = analyticsWindow(new Date());
   return readAccessData(async () => {
-    const rows = await questions()
-      .aggregate(outcomesPipeline(window), { maxTimeMS: readTimeLimitMs })
-      .toArray();
-    const counts = new Map(
-      rows.map((row) => [`${(row._id.week as Date).getTime()} ${row._id.outcome}`, row.count]),
-    );
-    return window.weekStarts.map((weekStart) => {
-      const cells = questionOutcomes.map((outcome) =>
-        Number(counts.get(`${weekStart.getTime()} ${outcome}`) ?? 0),
-      );
+    const weeks = await weeklyCells(window);
+    return window.weekStarts.map((weekStart, week) => {
+      const cells = weeks[week]!;
       return {
         weekStart,
         outcomes: Object.fromEntries(
@@ -105,59 +123,67 @@ export async function questionOutcomesByWeek(
   });
 }
 
-/** How many of the window's questions were answered outright, and after a choice. */
-export async function answerRate(caps: Capabilities, now: Date = new Date()): Promise<AnswerRate> {
+/** How many of the window's questions were answered, and how, when that gives nothing away. */
+export async function answerRate(caps: Capabilities): Promise<AnswerRate> {
   assertHr(caps, "question figures");
-  const window = analyticsWindow(now);
+  const window = analyticsWindow(new Date());
   return readAccessData(async () => {
+    const weeks = await weeklyCells(window);
+    const asks = weeks.flat().reduce((sum, cell) => sum + cell, 0);
+    if (asks < answerRateMinimum) return { enough: false, reason: "too_few" };
+    if (!weeks.flat().every(exact)) return { enough: false, reason: "small_weeks" };
     const [row] = await questions()
       .aggregate(answerRatePipeline(window), { maxTimeMS: readTimeLimitMs })
       .toArray();
-    const asks = Number(row?.asks ?? 0);
-    if (asks < answerRateMinimum) return { enough: false };
-    const share = (count: number): BandedShare =>
-      count === 0 || count >= smallCellMinimum
-        ? { percent: Math.round((count / asks) * 100) }
-        : { percent: null, countBand: "under_5" };
+    const outright = Number(row?.outright ?? 0);
+    const afterChoice = Number(row?.afterChoice ?? 0);
+    const share = (count: number): Share => ({ percent: Math.round((count / asks) * 100) });
     return {
       enough: true,
-      answeredOutright: share(Number(row?.outright ?? 0)),
-      answeredAfterChoice: share(Number(row?.afterChoice ?? 0)),
+      answered: share(outright + afterChoice),
+      split:
+        exact(outright) && exact(afterChoice)
+          ? { outright: share(outright), afterChoice: share(afterChoice) }
+          : null,
     };
   });
 }
 
-/** Per FAQ named, the yes and no answers to "Was this answered?" in the window. */
+/**
+ * Per FAQ named, the yes and no answers to "Was this answered?" given in the window. They are
+ * counted by the week each was given, so a complete week's figures never change after it ends.
+ */
 export async function helpfulnessByFaq(
   caps: Capabilities,
   faqIds: readonly string[],
-  now: Date = new Date(),
 ): Promise<Record<string, Helpfulness>> {
   assertHr(caps, "answer figures");
   const ids = faqIdsOf(faqIds);
   if (ids.length === 0) return {};
-  const counts = await helpfulCounts(ids, analyticsWindow(now));
+  const counts = await helpfulCounts(ids, analyticsWindow(new Date()));
   return Object.fromEntries(
     [...counts].map(([id, { yes, no }]) => [id, { yes: banded(yes), no: banded(no) }]),
   );
 }
 
-/** The FAQs named that at least five askers in the window said did not answer their question. */
+/**
+ * The FAQs named that at least five askers said, in the window, did not answer their question; by
+ * complete weeks, so an FAQ is added once a week and never at the moment of one more "no".
+ */
 export async function unhelpfulFaqIds(
   caps: Capabilities,
   faqIds: readonly string[],
-  now: Date = new Date(),
 ): Promise<string[]> {
   assertHr(caps, "answer figures");
   const ids = faqIdsOf(faqIds);
   if (ids.length === 0) return [];
-  const counts = await helpfulCounts(ids, analyticsWindow(now));
+  const counts = await helpfulCounts(ids, analyticsWindow(new Date()));
   return [...counts].filter(([, { no }]) => no >= smallCellMinimum).map(([id]) => id);
 }
 
 async function helpfulCounts(
   ids: ObjectId[],
-  window: { from: Date; to: Date },
+  window: AnalyticsWindow,
 ): Promise<Map<string, { yes: number; no: number }>> {
   return readAccessData(async () => {
     const rows = await questions()

@@ -40,7 +40,9 @@ const weekMs = 7 * 86_400_000;
  * The window HR's figures count: the starts of the `analyticsWeeks` complete ISO weeks before the
  * one `now` falls in, oldest first, and the end, which is the current week's start (excluded).
  */
-export function analyticsWindow(now: Date): { weekStarts: Date[]; from: Date; to: Date } {
+export type AnalyticsWindow = { weekStarts: Date[]; from: Date; to: Date };
+
+export function analyticsWindow(now: Date): AnalyticsWindow {
   const day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   // getUTCDay: Sunday 0 ... Saturday 6; Monday starts the week.
   const sinceMonday = (new Date(day).getUTCDay() + 6) % 7;

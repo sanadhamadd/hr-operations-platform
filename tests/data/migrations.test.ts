@@ -899,7 +899,7 @@ describe("migration 21", () => {
       ["_id_", { _id: 1 }],
       ["askedOn_outcome", { askedOn: 1, outcome: 1 }],
       ["faqId_askedOn", { faqId: 1, askedOn: 1 }],
-      ["faqId_helpful_askedOn", { faqId: 1, helpful: 1, askedOn: 1 }],
+      ["faqId_helpful_helpfulOn", { faqId: 1, helpful: 1, helpfulOn: 1 }],
       ["groupId", { groupId: 1 }],
     ]);
     const faqId = (await idFactory(db.root))();
@@ -918,8 +918,8 @@ describe("migration 22", () => {
     const named = (name: string) => indexes.find((index) => index.name === name);
     expect(named("askedOn_outcome")?.key).toEqual({ askedOn: 1, outcome: 1 });
     expect(named("askedOn_outcome")?.partialFilterExpression).toBeUndefined();
-    expect(named("faqId_helpful_askedOn")?.key).toEqual({ faqId: 1, helpful: 1, askedOn: 1 });
-    expect(named("faqId_helpful_askedOn")?.partialFilterExpression).toEqual({
+    expect(named("faqId_helpful_helpfulOn")?.key).toEqual({ faqId: 1, helpful: 1, helpfulOn: 1 });
+    expect(named("faqId_helpful_helpfulOn")?.partialFilterExpression).toEqual({
       helpful: { $exists: true },
     });
   });
@@ -950,7 +950,7 @@ describe("migration 22", () => {
       "_id_",
       "askedOn_outcome",
       "faqId_askedOn",
-      "faqId_helpful_askedOn",
+      "faqId_helpful_helpfulOn",
       "groupId",
     ]);
     expect(await questions.find({}, { sort: { outcome: -1 } }).toArray()).toEqual(

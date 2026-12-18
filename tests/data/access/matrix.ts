@@ -764,8 +764,8 @@ export const matrix: Entry[] = [
     call: (fn, caps) => fn(caps as never),
     expect: (() => {
       const tooFew = allow(
-        ["enough"],
-        (result) => (result as { enough: boolean }).enough === false,
+        ["enough", "reason"],
+        (result) => JSON.stringify(result) === JSON.stringify({ enough: false, reason: "too_few" }),
       );
       return { ...everyone(refused), ...unresolved, hr: tooFew, peopleHr: tooFew };
     })(),
