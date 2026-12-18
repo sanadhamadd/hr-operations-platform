@@ -45,7 +45,14 @@ const adminPages: Record<string, AsyncPage> = {
 
 const pagesByHref = { ...employeePages, ...adminPages };
 // The People, Policies and FAQ pages read data, so their own tests beside them cover them.
-const coveredElsewhere = ["/admin/people", "/admin/policies", "/admin/faq", "/policies", "/faq"];
+const coveredElsewhere = [
+  "/admin/people",
+  "/admin/policies",
+  "/admin/faq",
+  "/policies",
+  "/faq",
+  "/questions",
+];
 const allNavItems = [...employeePortal.navigation, ...adminPortal.navigation];
 const navItems = allNavItems.filter((item) => !coveredElsewhere.includes(item.href));
 // Pages that only announce what is planned; Chat has its ask box.
@@ -83,6 +90,7 @@ describe("portal pages", () => {
         "(employee)/chat/page.tsx",
         "(employee)/forms/page.tsx",
         "(employee)/requests/page.tsx",
+        "(employee)/questions/page.tsx",
         "(employee)/policies/page.tsx",
         "(employee)/policies/[slug]/page.tsx",
         "(employee)/faq/page.tsx",

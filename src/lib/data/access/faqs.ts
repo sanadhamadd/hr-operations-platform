@@ -11,6 +11,8 @@ import {
   staleLinksOf,
   staleSections,
 } from "../internal/stale-sections";
+import { questionTextRetentionDays } from "../internal/migrations/0017-questions";
+import { smallCellMinimum, utcDay } from "../internal/privileged/question-service";
 import { readerAudiences } from "./audiences";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
@@ -76,6 +78,12 @@ export type FaqListing = {
   number: number;
   updatedAt: Date;
 };
+
+/**
+ * How many recent answers came from an older version of an FAQ: a count only from five up, so a
+ * small number cannot point at one person, and "under_5" without a number below that.
+ */
+export type StaleAnswerCount = { count: number | null; countBand: "under_5" | "5_or_more" };
 
 /** HR's list filters; a value that is not a status or an audience is ignored. */
 export type FaqListFilter = { status?: string; audience?: string };
@@ -349,6 +357,66 @@ export async function listFaqsFlaggedByPublish(
       staleLinksOf(row.linkedSections as Document[] as never, policyId, stale),
     ),
   }));
+}
+
+/**
+ * For HR's FAQ list: per FAQ named, how many questions answered by it in the last 90 days were
+ * answered from an older version, by the FAQ version their answer recorded, or from an FAQ merged
+ * since. FAQs with none are left out. Answers recorded without citations are not counted. Only
+ * the question store's FAQ id, day, outcome and recorded version are read; never who asked.
+ */
+export async function staleAnswerCounts(
+  caps: Capabilities,
+  faqIds: readonly string[],
+): Promise<Record<string, StaleAnswerCount>> {
+  assertHr(caps, "answer counts");
+  const ids = (Array.isArray(faqIds) ? faqIds : [])
+    .slice(0, listLimit)
+    .flatMap((id) => objectIdOf(id) ?? []);
+  if (ids.length === 0) return {};
+  const since = new Date(utcDay(new Date()).getTime() - questionTextRetentionDays * 86_400_000);
+  return readAccessData(async () => {
+    const current = await faqs()
+      .find(
+        { _id: { $in: ids } },
+        { projection: { version: 1, status: 1 }, limit: listLimit, maxTimeMS: readTimeLimitMs },
+      )
+      .toArray();
+    const answered = await getDatabase()
+      .collection(collections.questions)
+      .aggregate(
+        [
+          { $match: { faqId: { $in: ids }, askedOn: { $gte: since }, outcome: "answered" } },
+          {
+            $group: {
+              _id: { faqId: "$faqId", version: { $arrayElemAt: ["$citations.version", 0] } },
+              count: { $sum: 1 },
+            },
+          },
+        ],
+        { maxTimeMS: readTimeLimitMs },
+      )
+      .toArray();
+    const counts = new Map<string, number>();
+    for (const faq of current) {
+      const stale = answered.filter(
+        (row) =>
+          String(row._id.faqId) === String(faq._id) &&
+          typeof row._id.version === "number" &&
+          (faq.status === "merged" || row._id.version < Number(faq.version)),
+      );
+      const count = stale.reduce((sum, row) => sum + Number(row.count), 0);
+      if (count > 0) counts.set(String(faq._id), count);
+    }
+    return Object.fromEntries(
+      [...counts].map(([id, count]) => [
+        id,
+        count >= smallCellMinimum
+          ? { count, countBand: "5_or_more" as const }
+          : { count: null, countBand: "under_5" as const },
+      ]),
+    );
+  });
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

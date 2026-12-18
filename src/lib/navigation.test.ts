@@ -55,6 +55,7 @@ describe("portal navigation", () => {
       "Chat",
       "Forms",
       "My Requests",
+      "My questions",
       "Policies",
       "FAQ",
     ]);

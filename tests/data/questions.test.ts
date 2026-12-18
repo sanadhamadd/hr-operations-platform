@@ -2,12 +2,20 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { buildAnswer } from "@/lib/data/access/answers";
+import { staleAnswerCounts } from "@/lib/data/access/faqs";
 import { myQuestions, questionGroups } from "@/lib/data/access/questions";
 import { collections } from "@/lib/data/internal/collections";
 import { createFakeEmbedder, type Embedder } from "@/lib/data/internal/embeddings";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { questionTextRetentionDays } from "@/lib/data/internal/migrations/0017-questions";
+import type { Capabilities } from "@/lib/data/internal/policy";
 import { questionVectorIndexName } from "@/lib/data/internal/migrations/0018-question-vectors";
+import {
+  createContentService,
+  type ContentService,
+  type FaqInput,
+} from "@/lib/data/internal/privileged/content-service";
 import { actingUser } from "@/lib/data/internal/privileged/people-service";
 import {
   createQuestionService,
@@ -540,6 +548,214 @@ describe("whether an answer helped", () => {
   });
 });
 
+describe("an answer that changed or went since", () => {
+  let content: ContentService;
+  let writer: ReturnType<typeof actingUser>;
+  let asker: { authUserId: string };
+  let askerCaps: Capabilities;
+  let hrCaps: Capabilities;
+  let next = 0;
+  const reqId = () => `req-stale-${++next}`;
+
+  beforeAll(async () => {
+    const contentAdmin = await db.as("contentAdmin");
+    content = createContentService({ client: contentAdmin.client, database: db.name });
+    writer = actingUser({ userId: hr.authUserId });
+    asker = await addMember(root, org);
+    askerCaps = await capsFor(sessionFor(asker.authUserId));
+    hrCaps = await capsFor(sessionFor(hr.authUserId));
+  });
+
+  type Policy = { policyId: string; sectionId: string; version: number };
+
+  async function policy(): Promise<Policy> {
+    const { policyId } = await content.createPolicy(writer, {
+      slug: `stale-policy-${++next}`,
+      title: "Leave",
+    });
+    const { sectionIds, version } = await content.saveDraft(writer, policyId, 1, {
+      title: "Leave",
+      sections: [{ heading: "Carry-over", body: "Up to five days carry over." }],
+    });
+    const published = await content.publish(writer, policyId, version, "First");
+    return { policyId, sectionId: sectionIds[0]!, version: published.version };
+  }
+
+  async function republish(cited: Policy) {
+    const { version } = await content.saveDraft(writer, cited.policyId, cited.version, {
+      title: "Leave",
+      sections: [{ sectionId: cited.sectionId, heading: "Carry-over", body: "Now ten days." }],
+    });
+    cited.version = (await content.publish(writer, cited.policyId, version, "Next")).version;
+  }
+
+  const faqInput = (change: Partial<FaqInput> = {}): FaqInput => ({
+    question: `Stale question ${++next}?`,
+    answer: `Stale answer ${next}.`,
+    audiences: ["all"],
+    phrasings: [],
+    linkedSections: [],
+    ...change,
+  });
+
+  async function faq(links: Policy[] = [], change: Partial<FaqInput> = {}) {
+    const input = faqInput({
+      linkedSections: links.map(({ policyId, sectionId }) => ({ policyId, sectionId })),
+      ...change,
+    });
+    const { faqId, version } = await content.createFaq(writer, input, { requestId: reqId() });
+    return { faqId, version, input };
+  }
+
+  /** Records an answered ask with the citations of the answer built for the asker now. */
+  async function answered(faqId: string, member = asker, caps = askerCaps) {
+    const answer = await buildAnswer(caps, faqId);
+    if (!answer) throw new Error("The FAQ did not answer.");
+    const { questionId } = await service.recordAsk(as(member), {
+      text: fresh("Stale check"),
+      outcome: "answered",
+      faqId: answer.faq.id,
+      citations: answer.citations,
+    });
+    return questionId;
+  }
+
+  const stateOf = async (questionId: string) => {
+    const found = (await myQuestions(askerCaps)).find((question) => question.id === questionId);
+    if (!found) throw new Error("The question is not listed.");
+    return { changed: found.answerChanged, gone: found.answerGone };
+  };
+
+  it("marks an answer changed when a policy it cited is published again, and only then", async () => {
+    const [cited, uncited] = [await policy(), await policy()];
+    const { faqId } = await faq([cited]);
+    const questionId = await answered(faqId);
+    expect(await stateOf(questionId)).toEqual({ changed: false, gone: false });
+    await republish(uncited);
+    expect(await stateOf(questionId)).toEqual({ changed: false, gone: false });
+    await republish(cited);
+    expect(await stateOf(questionId)).toEqual({ changed: true, gone: false });
+  });
+
+  it("marks an answer changed when its FAQ is edited, or merged into one the asker reads", async () => {
+    const edited = await faq();
+    const editedQuestion = await answered(edited.faqId);
+    await content.editFaq(
+      writer,
+      edited.faqId,
+      edited.version,
+      { ...edited.input, answer: "Thirty days." },
+      { reason: "New rule", requestId: reqId() },
+    );
+    expect(await stateOf(editedQuestion)).toEqual({ changed: true, gone: false });
+
+    const [merged, survivor] = [await faq(), await faq()];
+    const mergedQuestion = await answered(merged.faqId);
+    await content.mergeFaq(writer, merged.faqId, merged.version, survivor.faqId, survivor.version, {
+      reason: "Same question",
+      requestId: reqId(),
+    });
+    expect(await stateOf(mergedQuestion)).toEqual({ changed: true, gone: false });
+  });
+
+  it("shows an answer the asker can no longer read as gone, naming nothing of it", async () => {
+    const moved = await faq();
+    const movedQuestion = await answered(moved.faqId);
+    await content.editFaq(
+      writer,
+      moved.faqId,
+      moved.version,
+      { ...moved.input, audiences: ["managers"] },
+      { reason: "Managers only", requestId: reqId() },
+    );
+    expect(await stateOf(movedQuestion)).toEqual({ changed: false, gone: true });
+
+    const [merged, survivor] = [await faq(), await faq([], { audiences: ["managers"] })];
+    const mergedQuestion = await answered(merged.faqId);
+    await content.mergeFaq(writer, merged.faqId, merged.version, survivor.faqId, survivor.version, {
+      reason: "Managers only now",
+      requestId: reqId(),
+    });
+    expect(await stateOf(mergedQuestion)).toEqual({ changed: false, gone: true });
+
+    const listed = JSON.stringify(await myQuestions(askerCaps));
+    for (const secret of [
+      moved.faqId,
+      moved.input.question,
+      moved.input.answer,
+      merged.faqId,
+      survivor.faqId,
+      survivor.input.answer,
+    ]) {
+      expect(listed).not.toContain(secret);
+    }
+  });
+
+  it("never marks an answer recorded without citations as changed, only as gone", async () => {
+    const plain = await faq();
+    const { questionId } = await service.recordAsk(as(asker), {
+      text: fresh("Stale check"),
+      outcome: "answered",
+      faqId: plain.faqId,
+    });
+    await content.editFaq(
+      writer,
+      plain.faqId,
+      plain.version,
+      { ...plain.input, answer: "Changed." },
+      { reason: "Edit", requestId: reqId() },
+    );
+    expect(await stateOf(questionId)).toEqual({ changed: false, gone: false });
+    await content.editFaq(
+      writer,
+      plain.faqId,
+      plain.version + 1,
+      { ...plain.input, audiences: ["managers"] },
+      { reason: "Managers only", requestId: reqId() },
+    );
+    expect(await stateOf(questionId)).toEqual({ changed: false, gone: true });
+  });
+
+  it("is false for questions that were not answered", async () => {
+    const { questionId } = await service.recordAsk(as(asker), {
+      text: fresh("Stale check"),
+      outcome: "not_answered",
+    });
+    expect(await stateOf(questionId)).toEqual({ changed: false, gone: false });
+  });
+
+  it("counts answers from older versions for HR, never exactly under five", async () => {
+    const [many, few, none, plain] = [await faq(), await faq(), await faq(), await faq()];
+    for (let index = 0; index < 6; index++) await answered(many.faqId);
+    for (let index = 0; index < 3; index++) await answered(few.faqId);
+    await answered(none.faqId);
+    await service.recordAsk(as(asker), {
+      text: fresh("Stale check"),
+      outcome: "answered",
+      faqId: plain.faqId,
+    });
+    const ids = [many, few, none, plain].map((entry) => entry.faqId);
+    expect(await staleAnswerCounts(hrCaps, ids)).toEqual({});
+
+    for (const entry of [many, few, plain]) {
+      await content.editFaq(
+        writer,
+        entry.faqId,
+        entry.version,
+        { ...entry.input, answer: "Changed." },
+        { reason: "Edit", requestId: reqId() },
+      );
+    }
+    // A new answer from the current version is not counted.
+    await answered(many.faqId);
+    expect(await staleAnswerCounts(hrCaps, ids)).toEqual({
+      [many.faqId]: { count: 6, countBand: "5_or_more" },
+      [few.faqId]: { count: null, countBand: "under_5" },
+    });
+    await expect(staleAnswerCounts(askerCaps, ids)).rejects.toThrow("Only HR");
+  });
+});
+
 describe("the daily count", () => {
   it("counts only the asker's own questions of the current UTC day", async () => {
     const member = await addMember(root, org);
@@ -627,7 +843,14 @@ describe("reading questions", () => {
     });
     const mine = await myQuestions(await capsFor(sessionFor(member.authUserId)));
     expect(mine).toEqual([
-      { id: questionId, text, askedOn: utcDay(new Date()), outcome: "not_answered" },
+      {
+        id: questionId,
+        text,
+        askedOn: utcDay(new Date()),
+        outcome: "not_answered",
+        answerChanged: false,
+        answerGone: false,
+      },
     ]);
     const theirs = await myQuestions(await capsFor(sessionFor(colleague.authUserId)));
     expect(theirs.map((question) => question.id)).not.toContain(questionId);
