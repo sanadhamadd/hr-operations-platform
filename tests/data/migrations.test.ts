@@ -199,7 +199,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -218,7 +218,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -235,7 +235,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
     ]);
   });
 });
@@ -280,7 +280,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15, 16, 17, 18],
+      applied: [12, 13, 14, 15, 16, 17, 18, 19],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -337,7 +337,7 @@ describe("migration 13", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [13, 14, 15, 16, 17, 18],
+      applied: [13, 14, 15, 16, 17, 18, 19],
     });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
@@ -789,6 +789,26 @@ describe("migration 18", () => {
         (found) => found.name,
       ),
     ).not.toContain(questionVectorIndexName);
+  });
+});
+
+describe("migration 19", () => {
+  it("indexes open keys by group, so resolving a group finds its key without a scan", async () => {
+    const db = await freshDatabase("open_key_group", migrations);
+    const keys = db.root.collection(collections.openKeys);
+    expect((await keys.indexes()).map((index) => [index.name, index.key]).sort()).toEqual([
+      ["_id_", { _id: 1 }],
+      ["expiresAt_ttl", { expiresAt: 1 }],
+      ["groupId", { groupId: 1 }],
+    ]);
+    const groupId = "00000000-0000-4000-8000-000000000019";
+    await keys.insertOne({
+      _id: "a".repeat(64),
+      groupId,
+      expiresAt: new Date(Date.now() + 86_400_000),
+    } as never);
+    const plan = await keys.find({ groupId }).explain("queryPlanner");
+    expect(JSON.stringify(plan.queryPlanner.winningPlan)).toContain('"indexName":"groupId"');
   });
 });
 

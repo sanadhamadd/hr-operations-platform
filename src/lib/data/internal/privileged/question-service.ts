@@ -502,16 +502,26 @@ export function createQuestionService({
       }
       const chosen = faqId === undefined ? null : toObjectId(faqId, "The FAQ id");
       // The words are read first, outside the transaction, only to embed them: the transaction
-      // reads them again and refuses unless they are the asker's and still kept.
+      // reads them again and refuses unless they are the asker's and still kept. A question that
+      // is no longer possible is refused here too, so settling it again never embeds or searches.
       let near: Nearest | null = null;
       let meaning: Meaning = outcome === "sent_to_hr" ? meaningOf(null) : null;
       if (outcome === "sent_to_hr" && settings.joinThreshold !== null) {
         const words = await transact(async (tx) => {
           const { authUserId } = await loadMember(tx, user);
-          return tx.questionTexts.findOne(
+          const kept = await tx.questionTexts.findOne(
             { _id: questionId, askedBy: authUserId, expiresAt: { $gt: now() } },
             { projection: { text: 1 } },
           );
+          if (!kept) return null;
+          const question = await tx.questions.findOne(
+            { _id: questionId },
+            { projection: { outcome: 1 } },
+          );
+          if (question?.outcome !== "possible") {
+            return fail("conflict", "This question is already settled.");
+          }
+          return kept;
         });
         if (!words) return fail("not_found", "No such question of yours.");
         near = await nearest(String(words.text), options.embedder, now());
