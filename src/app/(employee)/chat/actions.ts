@@ -1,10 +1,10 @@
 "use server";
 
-import type { ChatResult, ShownFaq } from "@/components/chat/types";
+import type { ChatResult, ShownFaq, ShownPassage } from "@/components/chat/types";
 import { sectionAnchor } from "@/components/policies/policy-view";
 import { sameOriginAction } from "@/lib/auth/request-origin";
 import { requireEmployeeAccess } from "@/lib/auth/session";
-import type { Answer } from "@/lib/data/access/answers";
+import type { Answer, Passage } from "@/lib/data/access/answers";
 import { askQuestion, settleQuestion } from "@/lib/data/access/ask";
 
 /*
@@ -18,16 +18,19 @@ import { askQuestion, settleQuestion } from "@/lib/data/access/ask";
  * An evidence answer as the browser shows it. The data layer built it for this asker and checked
  * its citations, so its passages are from each policy's current published version.
  */
+const shownPassage = (passage: Passage): ShownPassage => ({
+  title: passage.title,
+  heading: passage.heading,
+  body: passage.body,
+  href: `/policies/${passage.slug}#${sectionAnchor(passage.sectionId)}`,
+});
+
 const shown = (answer: Answer): ShownFaq => ({
   id: answer.faq.id,
   question: answer.faq.question,
   answer: answer.faq.answer,
-  passages: answer.passages.map((passage) => ({
-    title: passage.title,
-    heading: passage.heading,
-    body: passage.body,
-    href: `/policies/${passage.slug}#${sectionAnchor(passage.sectionId)}`,
-  })),
+  underReview: answer.faq.underReview === true,
+  passages: answer.passages.map(shownPassage),
 });
 
 /** Logs that an action failed, by the error's name alone: never the question's words. */
@@ -52,7 +55,9 @@ export async function askAction(_previous: unknown, form: FormData): Promise<Cha
         return { kind: "invalid", reason: result.reason };
       case "limit":
         return { kind: "limit", limit: result.limit };
-      case "not_answered":
+      case "clarify":
+        return { kind: "clarify", passages: result.passages.map(shownPassage) };
+      case "out_of_scope":
       case "busy":
       case "unavailable":
         return { kind: result.kind };

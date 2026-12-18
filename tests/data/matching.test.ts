@@ -99,6 +99,26 @@ async function embeddedFaq(phrasing: string, change: Partial<FaqInput> = {}) {
   return created;
 }
 
+/**
+ * A published policy with one section, built and embedded. Its chunk is the heading and the body,
+ * so asking the heading and body word for word scores 1.
+ */
+async function embeddedSection(heading: string, body: string) {
+  const { policyId } = await service.createPolicy(writer, {
+    slug: `matching-policy-${++sequence}`,
+    title: "Site rules",
+  });
+  const { sectionIds, version } = await service.saveDraft(writer, policyId, 1, {
+    title: "Site rules",
+    sections: [{ heading, body }],
+  });
+  await service.publish(writer, policyId, version, "First");
+  await indexer.rebuild("policy", oid(policyId));
+  await indexer.embed({ sourceId: oid(policyId) });
+  await vectorSearchable(policyId);
+  return { policyId, sectionId: sectionIds[0]! };
+}
+
 async function vectorSearchable(faqId: string) {
   await vi.waitFor(
     async () => {
@@ -136,6 +156,7 @@ describe("the three states", () => {
       score: 1,
       candidates: [],
       loweredBy: [],
+      sections: [],
     });
   });
 
@@ -155,7 +176,34 @@ describe("the three states", () => {
       score: null,
       candidates: [],
       loweredBy: [],
+      sections: [],
     });
+  });
+
+  it("names the policy sections near a question no FAQ answers, by ids and score only", async () => {
+    const section = await embeddedSection("Wallaby", "gate opens at seven for deliveries");
+    const found = await match(
+      viewers.employee,
+      "Wallaby gate opens at seven for deliveries",
+      fake,
+      settings,
+    );
+    expect(found).toMatchObject({ state: "not_answered", faqId: null, candidates: [] });
+    expect(found.sections[0]).toEqual({ ...section, score: 1 });
+    expect(found.sections.length).toBeLessThanOrEqual(3);
+    for (const near of found.sections) expect(near.score).toBeGreaterThanOrEqual(0.8);
+    expect(
+      (await match(viewers.employee, "xylophone yodel zither", fake, settings)).sections,
+    ).toEqual([]);
+  });
+
+  it("names related sections beside the FAQs a possible match offers", async () => {
+    const { faqId } = await embeddedFaq("kookaburra roof access ladder");
+    const section = await embeddedSection("Kookaburra", "roof access ladder");
+    const found = await match(viewers.employee, "kookaburra roof access ladder", fake, openBand);
+    expect(found.state).toBe("possible");
+    expect(found.candidates.map((candidate) => candidate.faqId)).toContain(faqId);
+    expect(found.sections.map((near) => near.sectionId)).toContain(section.sectionId);
   });
 
   it("answers nothing for a question too short or too long", async () => {

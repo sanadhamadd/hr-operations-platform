@@ -25,7 +25,10 @@ import { vectorSearch } from "./retrieval";
  *   FAQs at or above the possible band are offered for the asker to confirm;
  * - not_answered: no FAQ reaches the possible band.
  *
- * A match carries FAQ ids and scores only. The caller reads each FAQ through faqs.ts to show it;
+ * On every state, `sections` names at most three policy sections from the same search at or above
+ * the possible band, best first, so a question no FAQ answers can point at related policy text.
+ *
+ * A match carries ids and scores only. The caller reads each FAQ through faqs.ts to show it;
  * when that read finds nothing (merged, or its audiences changed since), the caller shows the
  * question as not answered, or drops that candidate, and never shows anything it did not read.
  */
@@ -42,6 +45,8 @@ export type Match = {
   candidates: { faqId: string; score: number }[];
   /** The guards that lowered a high-band score to possible. */
   loweredBy: GuardName[];
+  /** At most three policy sections at or above the possible band, best first, on every state. */
+  sections: { policyId: string; sectionId: string; score: number }[];
 };
 
 export type MatchSettings = { bands: Bands; guards: Guards };
@@ -56,6 +61,7 @@ const notAnswered: Match = {
   score: null,
   candidates: [],
   loweredBy: [],
+  sections: [],
 };
 
 /** The FAQ that answers `question` for the viewer, or those that might, by the bands. */
@@ -71,8 +77,17 @@ export async function match(
   }
   const results = await vectorSearch(caps, question, embedder);
   const faqs = results.flatMap((result) => (result.kind === "faq" ? [result] : []));
+  const sections = results
+    .flatMap((result) => (result.kind === "policy_section" ? [result] : []))
+    .filter((section) => section.score >= possible)
+    .slice(0, candidateLimit)
+    .map((section) => ({
+      policyId: section.id,
+      sectionId: section.sectionId,
+      score: section.score,
+    }));
   const top = faqs[0];
-  if (!top || top.score < possible) return notAnswered;
+  if (!top || top.score < possible) return { ...notAnswered, sections };
 
   const confident = high !== null && top.score >= high;
   const lowered = confident
@@ -88,7 +103,7 @@ export async function match(
     : [];
   const band = lowerOnly(confident ? "high" : "possible", lowered.length > 0 ? "possible" : "high");
   if (band === "high") {
-    return { ...notAnswered, state: "answered", band, faqId: top.id, score: top.score };
+    return { ...notAnswered, state: "answered", band, faqId: top.id, score: top.score, sections };
   }
   return {
     state: "possible",
@@ -100,6 +115,7 @@ export async function match(
       .slice(0, candidateLimit)
       .map((faq) => ({ faqId: faq.id, score: faq.score })),
     loweredBy: lowered,
+    sections,
   };
 }
 

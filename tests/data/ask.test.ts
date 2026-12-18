@@ -132,8 +132,14 @@ async function embeddedFaq(phrasing: string, change: Partial<FaqInput> = {}) {
     },
     { requestId: requestId() },
   );
-  await indexer.rebuild("faq", oid(faqId));
-  await indexer.embed({ sourceId: oid(faqId) });
+  await embedded("faq", faqId);
+  return faqId;
+}
+
+/** Builds and embeds a source's chunks, and waits until vector search can find them. */
+async function embedded(kind: "faq" | "policy", sourceId: string) {
+  await indexer.rebuild(kind, oid(sourceId));
+  await indexer.embed({ sourceId: oid(sourceId) });
   await vi.waitFor(
     async () => {
       const found = await root
@@ -152,25 +158,46 @@ async function embeddedFaq(phrasing: string, change: Partial<FaqInput> = {}) {
           { $project: { sourceId: 1 } },
         ])
         .toArray();
-      expect(found.map((chunk) => String(chunk.sourceId))).toContain(faqId);
+      expect(found.map((chunk) => String(chunk.sourceId))).toContain(sourceId);
     },
     { timeout: 60_000, interval: 250 },
   );
-  return faqId;
 }
 
 /** A published policy with one section; its id and the section's, to link an FAQ to. */
-async function publishedSection(body: string) {
+async function publishedSection(body: string, heading = "Hours") {
   const { policyId } = await content.createPolicy(writer, {
     slug: `ask-policy-${++sequence}`,
     title: "Site rules",
   });
   const { sectionIds, version } = await content.saveDraft(writer, policyId, 1, {
     title: "Site rules",
-    sections: [{ heading: "Hours", body }],
+    sections: [{ heading, body }],
   });
   const { versionId } = await content.publish(writer, policyId, version, "First");
   return { policyId, sectionId: sectionIds[0]!, versionId };
+}
+
+/**
+ * A published policy with one section, embedded, so a question asking its heading and body word
+ * for word finds it; with the policy's version, to publish it again.
+ */
+async function embeddedSection(heading: string, body: string) {
+  const section = await publishedSection(body, heading);
+  await embedded("policy", section.policyId);
+  return section;
+}
+
+/** Publishes the policy again with its one section's body changed, or with a new section. */
+async function republish(policyId: string, section: { sectionId?: string; body: string }) {
+  const current = await root
+    .collection<Document>(collections.policies)
+    .findOne({ _id: oid(policyId) }, { projection: { version: 1 } });
+  const { version } = await content.saveDraft(writer, policyId, Number(current!.version), {
+    title: "Site rules",
+    sections: [{ ...section, heading: "Hours" }],
+  });
+  return content.publish(writer, policyId, version, "Next");
 }
 
 /** The steps' dependencies, with the question service's record spied. */
@@ -187,7 +214,7 @@ function dependencies(change: Partial<AskDependencies> = {}) {
   return { deps, recordAsk, embedder };
 }
 
-const faqKeys = ["answer", "id", "question", "version"];
+const faqKeys = ["answer", "id", "question", "underReview", "version"];
 
 describe("an ask", () => {
   it("answers a confident match, and records it with that FAQ", async () => {
@@ -197,7 +224,13 @@ describe("an ask", () => {
     expect(result).toEqual({
       kind: "answered",
       answer: {
-        faq: { id: faqId, version: 1, question: "About wombat?", answer: "See the handbook." },
+        faq: {
+          id: faqId,
+          version: 1,
+          question: "About wombat?",
+          answer: "See the handbook.",
+          underReview: false,
+        },
         passages: [],
         citations: [{ kind: "faq", id: faqId, version: 1 }],
       },
@@ -340,15 +373,127 @@ describe("an ask", () => {
     expect(stored?.groupId).toEqual(expect.any(String));
   });
 
-  it("sends an unanswered question to HR, with no FAQ", async () => {
+  it("sends a question nothing answers to HR, with no FAQ, as out of scope", async () => {
     const { deps, recordAsk } = dependencies();
     expect(await runAsk(viewers.employee, "xylophone glacier tuition", deps)).toEqual({
-      kind: "not_answered",
+      kind: "out_of_scope",
     });
     expect(recordAsk.mock.calls[0]![1]).toEqual({
       text: "xylophone glacier tuition",
       outcome: "not_answered",
     });
+  });
+});
+
+describe("a question no FAQ answers", () => {
+  it("shows the related policy sections and asks to clarify, recorded as not answered", async () => {
+    const section = await embeddedSection("Lyrebird", "studio booking needs two days notice");
+    const { deps, recordAsk } = dependencies();
+    const question = "Lyrebird studio booking needs two days notice";
+    const result = await runAsk(viewers.employee, question, deps);
+    if (result.kind !== "clarify") throw new Error(`Expected clarify, got ${result.kind}.`);
+    expect(result.passages).toEqual([
+      {
+        ...section,
+        slug: expect.stringMatching(/^ask-policy-/),
+        title: "Site rules",
+        heading: "Lyrebird",
+        body: "studio booking needs two days notice",
+      },
+    ]);
+    expect(Object.keys(result).sort()).toEqual(["kind", "passages"]);
+    expect(recordAsk.mock.calls[0]![1]).toEqual({ text: question, outcome: "not_answered" });
+  });
+
+  it("never shows a section its policy's current published version no longer has", async () => {
+    const section = await embeddedSection("Magpie", "courtyard bins emptied every friday");
+    await republish(section.policyId, { body: "Something else entirely." });
+    const { deps } = dependencies();
+    const result = await runAsk(
+      viewers.employee,
+      "Magpie courtyard bins emptied every friday",
+      deps,
+    );
+    expect(result).toEqual({ kind: "out_of_scope" });
+  });
+
+  it("leaves no trace of an FAQ only another audience reads", async () => {
+    const hiddenQuestion = "Galah boardroom catering budget?";
+    const hiddenAnswer = "Managers spend up to four hundred.";
+    const hiddenId = await embeddedFaq("galah boardroom catering budget", {
+      question: hiddenQuestion,
+      answer: hiddenAnswer,
+      audiences: ["managers"],
+    });
+    const logged = [
+      vi.spyOn(console, "error"),
+      vi.spyOn(console, "warn"),
+      vi.spyOn(console, "log"),
+      vi.spyOn(console, "info"),
+    ];
+    const { deps, recordAsk } = dependencies({ settings: openBand });
+    const result = await runAsk(viewers.employee, "galah boardroom catering budget", deps);
+    expect(["clarify", "out_of_scope"]).toContain(result.kind);
+    const traces = JSON.stringify([
+      result,
+      recordAsk.mock.calls,
+      ...logged.map((spy) => spy.mock.calls),
+    ]);
+    for (const secret of [hiddenId, hiddenQuestion, hiddenAnswer]) {
+      expect(traces).not.toContain(secret);
+    }
+    expect(recordAsk.mock.calls[0]![1]).toEqual({
+      text: "galah boardroom catering budget",
+      outcome: "not_answered",
+    });
+    // A manager may read it, so the same question finds it.
+    const forManager = await runAsk(viewers.manager, "galah boardroom catering budget", deps);
+    expect(forManager.kind === "possible" ? forManager.answers.map((a) => a.faq.id) : []).toContain(
+      hiddenId,
+    );
+  });
+
+  it("keeps the limit and busy rules for a question no FAQ answers", async () => {
+    const { deps } = dependencies({ dailyLimit: 1 });
+    const fresh = await addMember(root, org, {});
+    const caps = await capsFor(sessionFor(fresh.authUserId));
+    expect((await runAsk(caps, "cockatoo elevator pass", deps)).kind).toBe("out_of_scope");
+    expect(await runAsk(caps, "cockatoo elevator pass again", deps)).toEqual({
+      kind: "limit",
+      limit: 1,
+    });
+  });
+});
+
+describe("an answer HR is reviewing", () => {
+  it("is still shown, flagged, until HR confirms the FAQ", async () => {
+    const section = await publishedSection("Lorikeet bay opens at eight.");
+    const faqId = await embeddedFaq("lorikeet bay opening time", {
+      linkedSections: [{ policyId: section.policyId, sectionId: section.sectionId }],
+    });
+    const shownFor = async () => {
+      const result = await runAsk(
+        viewers.employee,
+        "lorikeet bay opening time",
+        dependencies().deps,
+      );
+      if (result.kind === "answered") return [result.answer];
+      if (result.kind === "possible") return result.answers;
+      throw new Error(`Expected an answer, got ${result.kind}.`);
+    };
+    expect((await shownFor()).find((answer) => answer.faq.id === faqId)?.faq.underReview).toBe(
+      false,
+    );
+
+    await republish(section.policyId, { sectionId: section.sectionId, body: "It opens at nine." });
+    const flagged = (await shownFor()).find((answer) => answer.faq.id === faqId)!;
+    expect(flagged.faq.underReview).toBe(true);
+    expect(flagged.passages.map((passage) => passage.body)).toEqual(["It opens at nine."]);
+
+    await content.confirmFaq(writer, faqId, flagged.faq.version, { requestId: requestId() });
+    expect((await shownFor()).find((answer) => answer.faq.id === faqId)?.faq.underReview).toBe(
+      false,
+    );
   });
 });
 
@@ -380,12 +525,12 @@ describe("what an asker may see and record", () => {
     expect(recordAsk.mock.calls[0]![1]).toMatchObject({ candidateIds: [kept] });
   });
 
-  it("shows an answered FAQ that no longer reads as not answered", async () => {
+  it("shows an answered FAQ that no longer reads as out of scope, recorded as not answered", async () => {
     const faqId = await embeddedFaq("dingo shuttle timetable change");
     unreadable.add(faqId);
     const { deps, recordAsk } = dependencies();
     expect(await runAsk(viewers.employee, "dingo shuttle timetable change", deps)).toEqual({
-      kind: "not_answered",
+      kind: "out_of_scope",
     });
     expect(recordAsk.mock.calls[0]![1]).toEqual({
       text: "dingo shuttle timetable change",
@@ -487,7 +632,7 @@ describe("refusing an ask before it costs anything", () => {
       kind: "busy",
     });
     release();
-    expect((await first).kind).toBe("not_answered");
+    expect((await first).kind).toBe("out_of_scope");
   });
 
   /** An embedder whose query embedding waits until `release` is called. */
@@ -523,7 +668,7 @@ describe("refusing an ask before it costs anything", () => {
     const next = dependencies();
     await vi.waitFor(async () =>
       expect((await runAsk(viewers.colleague, "bilby lift maintenance days", next.deps)).kind).toBe(
-        "not_answered",
+        "out_of_scope",
       ),
     );
     expect(next.recordAsk).toHaveBeenCalledTimes(1);
@@ -547,7 +692,7 @@ describe("refusing an ask before it costs anything", () => {
     await vi.waitFor(
       async () =>
         expect((await runAsk(viewers.manager, "quokka parking permit", next.deps)).kind).toBe(
-          "not_answered",
+          "out_of_scope",
         ),
       { timeout: 5_000, interval: 100 },
     );
@@ -565,9 +710,9 @@ describe("refusing an ask before it costs anything", () => {
     });
     expect(other.recordAsk).not.toHaveBeenCalled();
     stuck.release();
-    expect((await running).kind).toBe("not_answered");
+    expect((await running).kind).toBe("out_of_scope");
     expect((await runAsk(viewers.colleague, "numbat stationery order", other.deps)).kind).toBe(
-      "not_answered",
+      "out_of_scope",
     );
   });
 
@@ -588,7 +733,7 @@ describe("refusing an ask before it costs anything", () => {
     stuck.release();
     await vi.waitFor(async () =>
       expect((await runAsk(viewers.colleague, "dingo bicycle storage", other.deps)).kind).toBe(
-        "not_answered",
+        "out_of_scope",
       ),
     );
   });
