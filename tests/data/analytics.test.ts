@@ -20,12 +20,10 @@ import {
   bandedTotal,
   underFive,
 } from "@/lib/data/internal/analytics/banding";
-import {
-  answerRatePipeline,
-  helpfulPipeline,
-  outcomesPipeline,
-} from "@/lib/data/internal/analytics/pipelines";
+import { helpfulPipeline, outcomesPipeline } from "@/lib/data/internal/analytics/pipelines";
 import { getDatabase } from "@/lib/data/internal/client";
+import { actingUser } from "@/lib/data/internal/privileged/people-service";
+import { createQuestionService } from "@/lib/data/internal/privileged/question-service";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { DataUnavailable, type Capabilities } from "@/lib/data/internal/policy";
@@ -38,11 +36,13 @@ import {
   idFactory,
   sessionFor,
   useAppDatabase,
+  type Org,
 } from "./access/fixtures";
 
 /*
  * HR's question figures against the real container, from synthetic anonymous records written
- * straight into the questions collection: no words, no askers. `now` is fixed on a Wednesday, so
+ * straight into the questions collection (no words, no askers), and once through the question
+ * service itself, to settle after a read. `now` is fixed on a Wednesday, so
  * the window is the twelve weeks from Monday 21 September 2026 to Monday 14 December 2026
  * (excluded).
  */
@@ -57,10 +57,12 @@ let root: Db;
 let hr: Capabilities;
 let employee: Capabilities;
 let newId: () => unknown;
+let org: Org;
+const asActing = (member: { authUserId: string }) => actingUser({ userId: member.authUserId });
 
 beforeAll(async () => {
   ({ db, root } = await useAppDatabase(import.meta.url));
-  const org = await addOrg(root);
+  org = await addOrg(root);
   hr = await capsFor(sessionFor((await addMember(root, org, { role: "hr" })).authUserId));
   employee = await capsFor(sessionFor((await addMember(root, org)).authUserId));
   newId = await idFactory(root);
@@ -72,6 +74,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await root.collection(collections.questions).deleteMany({});
+  await root.collection(collections.questionTexts).deleteMany({});
   // The reads take the time from the clock alone; only Date is faked, so the driver's timers run.
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);
@@ -145,12 +148,13 @@ describe("banding", () => {
   });
 });
 
-describe("questions by week and outcome", () => {
+describe("questions by week, by how they were asked", () => {
   it("bands each cell and each week's total, over the twelve complete weeks only", async () => {
-    // The first week: 7 answered, 3 possible, 5 sent to HR; a later week: 5 not answered.
+    // The first week: 7 answered outright, 3 offered FAQs still to choose from, 5 offered FAQs and
+    // then sent to HR; a later week: 5 not answered.
     await seed({ on: day("2026-09-21"), outcome: "answered" }, 7);
     await seed({ on: day("2026-09-27"), outcome: "possible" }, 3);
-    await seed({ on: day("2026-09-23"), outcome: "sent_to_hr" }, 5);
+    await seed({ on: day("2026-09-23"), outcome: "sent_to_hr", offered: true }, 5);
     await seed({ on: day("2026-11-02"), outcome: "not_answered" }, 5);
     // Outside the window: the week before it, and the current week.
     await seed({ on: day("2026-09-20"), outcome: "answered" }, 9);
@@ -163,31 +167,34 @@ describe("questions by week and outcome", () => {
       weekStart: firstWeek,
       outcomes: {
         answered: { count: 7, countBand: "5_or_more" },
-        possible: { count: null, countBand: "under_5" },
+        offered: { count: 8, countBand: "5_or_more" },
         not_answered: null,
-        sent_to_hr: { count: 5, countBand: "5_or_more" },
       },
-      total: { atLeast: 12 },
+      total: { count: 15 },
     });
     const november = weeks.find((week) => week.weekStart.getTime() === day("2026-11-02").getTime());
     expect(november?.total).toEqual({ count: 5 });
     const empty = weeks.filter((week) => week !== weeks[0] && week !== november);
     expect(empty).toHaveLength(10);
     for (const week of empty) {
-      expect(Object.values(week.outcomes)).toEqual([null, null, null, null]);
+      expect(Object.values(week.outcomes)).toEqual([null, null, null]);
       expect(week.total).toEqual({ count: 0 });
     }
-    // No day, no id: the only date is each week's Monday.
-    expect(JSON.stringify(weeks)).not.toMatch(/2026-09-2[3-7]|"_id"|"id"|faqId|groupId/);
+    // No day, no id, nothing settled later: the only date is each week's Monday.
+    expect(JSON.stringify(weeks)).not.toMatch(
+      /2026-09-2[3-7]|"_id"|"id"|faqId|groupId|possible|sent_to_hr/,
+    );
   });
 
-  it("counts a question once whatever else it holds", async () => {
-    await seed({ on: day("2026-10-06"), outcome: "answered", helpful: true }, 5);
-    await seed({ on: day("2026-10-06"), outcome: "answered", offered: true }, 5);
+  it("hides a week's cell under five and gives its total only as at least the rest", async () => {
+    await seed({ on: day("2026-10-06"), outcome: "answered" }, 6);
+    await seed({ on: day("2026-10-06"), outcome: "possible" }, 2);
     const weeks = await questionOutcomesByWeek(hr);
     const week = weeks.find((row) => row.weekStart.getTime() === day("2026-10-05").getTime());
-    expect(week?.outcomes.answered).toEqual({ count: 10, countBand: "5_or_more" });
-    expect(week?.total).toEqual({ count: 10 });
+    expect(week).toMatchObject({
+      outcomes: { answered: { count: 6 }, offered: underFive, not_answered: null },
+      total: { atLeast: 6 },
+    });
   });
 });
 
@@ -215,45 +222,77 @@ describe("the answer rate", () => {
     expect(await answerRate(hr)).toEqual({ enough: false, reason: "small_weeks" });
   });
 
-  it("splits answered outright from after a choice, as whole percentages, when both are five or more", async () => {
-    await exactWeeks();
-    await seed({ on: day("2026-10-12"), outcome: "answered", offered: true }, 5);
-    // 125 asks: 60 answered outright, 5 after a choice.
-    expect(await answerRate(hr)).toEqual({
-      enough: true,
-      answered: { percent: 52 },
-      split: { outright: { percent: 48 }, afterChoice: { percent: 4 } },
-    });
-  });
-
-  it("shows only the answered rate when a part is under five, so neither part can be subtracted", async () => {
-    // 60 asks, 30 answered: 27 outright and 3 after a choice. Shown apart, 45% of 60 pins the 27,
-    // and the 30 answered in the weekly table gives the hidden 3 by subtraction.
-    for (const [index, start] of analyticsWindow(now).weekStarts.slice(0, 6).entries()) {
-      const afterChoice = index < 3 ? 1 : 0;
-      await seed({ on: start, outcome: "answered" }, 5 - afterChoice);
-      await seed({ on: start, outcome: "answered", offered: true }, afterChoice);
+  it("is the share answered outright, with no split of what was offered", async () => {
+    // 60 asks: 30 answered outright, 5 offered and settled as answered, 25 not answered. The
+    // offered questions are counted as offered whatever came of them, so nothing about a choice
+    // is shown to be subtracted from.
+    for (const start of analyticsWindow(now).weekStarts.slice(0, 5)) {
+      await seed({ on: start, outcome: "answered" }, 6);
       await seed({ on: start, outcome: "not_answered" }, 5);
     }
-    const weeks = await questionOutcomesByWeek(hr);
-    expect(weeks.slice(0, 6).every((week) => week.outcomes.answered?.count === 5)).toBe(true);
-    expect(await answerRate(hr)).toEqual({
-      enough: true,
-      answered: { percent: 50 },
-      split: null,
-    });
+    await seed({ on: firstWeek, outcome: "answered", offered: true }, 5);
+    const rate = await answerRate(hr);
+    expect(rate).toEqual({ enough: true, answeredOutright: { percent: 50 } });
+    expect(Object.keys(rate)).toEqual(["enough", "answeredOutright"]);
   });
 
-  it("counts only answered questions, and shows a part of none as 0%", async () => {
+  it("counts a question answered after a choice, or sent to HR, as offered, never as answered", async () => {
     await exactWeeks();
     await seed({ on: day("2026-10-12"), outcome: "possible" }, 5);
+    await seed({ on: day("2026-10-12"), outcome: "answered", offered: true }, 5);
     await seed({ on: day("2026-10-12"), outcome: "sent_to_hr", offered: true }, 5);
-    // 130 asks, 60 answered outright, none after a choice.
-    expect(await answerRate(hr)).toEqual({
-      enough: true,
-      answered: { percent: 46 },
-      split: { outright: { percent: 46 }, afterChoice: { percent: 0 } },
+    // 135 asks, 60 answered outright.
+    expect(await answerRate(hr)).toEqual({ enough: true, answeredOutright: { percent: 44 } });
+  });
+});
+
+describe("settling after a read", () => {
+  it("leaves a finished week's cells, totals and the rate exactly as they were read", async () => {
+    // Asks recorded by the question service itself, on Wednesday 14 October, then settled.
+    const asked = new Date("2026-10-14T09:00:00Z");
+    const service = createQuestionService({
+      client: (await db.as("questions")).client,
+      database: db.name,
+      now: () => asked,
     });
+    const asker = await addMember(root, org);
+    const candidateIds = [String(newId()), String(newId())];
+    const ask = (outcome: "answered" | "possible" | "not_answered", n: number) =>
+      Promise.all(
+        Array.from({ length: n }, (_, index) =>
+          service.recordAsk(asActing(asker), {
+            text: `How do I claim travel expenses ${outcome} ${index}?`,
+            outcome,
+            ...(outcome === "answered" ? { faqId: candidateIds[0] } : {}),
+            ...(outcome === "possible" ? { candidateIds } : {}),
+          }),
+        ),
+      );
+    await ask("answered", 10);
+    await ask("not_answered", 6);
+    const possible = await ask("possible", 5);
+
+    const weeksBefore = await questionOutcomesByWeek(hr);
+    const rateBefore = await answerRate(hr);
+    const week = weeksBefore.find((row) => row.weekStart.getTime() === day("2026-10-12").getTime());
+    expect(week).toMatchObject({
+      outcomes: { answered: { count: 10 }, offered: { count: 5 }, not_answered: { count: 6 } },
+      total: { count: 21 },
+    });
+    expect(rateBefore).toEqual({ enough: true, answeredOutright: { percent: 48 } });
+
+    // Four chosen and one sent to HR: each moves its record's outcome.
+    for (const { questionId } of possible.slice(0, 4)) {
+      await service.settleAsk(asActing(asker), questionId, "answered", candidateIds[1]);
+    }
+    await service.settleAsk(asActing(asker), possible[4]!.questionId, "sent_to_hr");
+    const outcomes = await root
+      .collection(collections.questions)
+      .distinct("outcome", { _id: { $in: possible.map(({ questionId }) => questionId) as never } });
+    expect(outcomes.sort()).toEqual(["answered", "sent_to_hr"]);
+
+    expect(await questionOutcomesByWeek(hr)).toEqual(weeksBefore);
+    expect(await answerRate(hr)).toEqual(rateBefore);
   });
 });
 
@@ -361,15 +400,12 @@ describe("who may read the figures", () => {
 
 describe("the read time limit", () => {
   it("caps every pipeline with maxTimeMS", async () => {
-    // Enough questions, every weekly cell five or more, so the answer rate runs both its reads.
-    for (const start of analyticsWindow(now).weekStarts) await seed({ on: start }, 5);
     const aggregate = vi.spyOn(questionsPrototype(), "aggregate");
     await questionOutcomesByWeek(hr);
     await answerRate(hr);
     await helpfulnessByFaq(hr, [String(newId())]);
     await unhelpfulFaqIds(hr, [String(newId())]);
-    // The answer rate reads the weekly cells first, to check none is under five.
-    expect(aggregate).toHaveBeenCalledTimes(5);
+    expect(aggregate).toHaveBeenCalledTimes(4);
     for (const call of aggregate.mock.calls) {
       expect(call[1]).toEqual({ maxTimeMS: readTimeLimitMs });
     }
@@ -421,25 +457,19 @@ describe("each pipeline's plan", () => {
     await seed({ on: currentWeek, outcome: "not_answered" }, 100);
   });
 
-  it("counts by week and outcome from askedOn_outcome alone, reading no document", async () => {
-    const plan = await explain(outcomesPipeline(analyticsWindow(now)));
-    const text = JSON.stringify(plan);
-    expect(text).toContain('"indexName":"askedOn_outcome"');
-    expect(text).not.toContain("COLLSCAN");
-    expect(valuesOf(plan, "totalDocsExamined").length).toBeGreaterThan(0);
-    expect(Math.max(...valuesOf(plan, "totalDocsExamined").map(Number))).toBe(0);
-  });
-
-  it("reads the answer rate by askedOn_outcome, no more documents than the window holds", async () => {
+  it("counts by week from askedOn_outcome, no more documents than the window holds", async () => {
+    // How a question was asked needs its offered FAQs, which an index cannot cover (they are an
+    // array), so the window's records are fetched: the index bounds the read to them.
     const window = analyticsWindow(now);
     const inWindow = await root
       .collection(collections.questions)
       .countDocuments({ askedOn: { $gte: window.from, $lt: window.to } });
     expect(inWindow).toBe(300);
-    const plan = await explain(answerRatePipeline(window));
+    const plan = await explain(outcomesPipeline(window));
     const text = JSON.stringify(plan);
     expect(text).toContain('"indexName":"askedOn_outcome"');
     expect(text).not.toContain("COLLSCAN");
+    expect(valuesOf(plan, "totalDocsExamined").length).toBeGreaterThan(0);
     expect(Math.max(...valuesOf(plan, "totalDocsExamined").map(Number))).toBeLessThanOrEqual(
       inWindow * 1.1,
     );

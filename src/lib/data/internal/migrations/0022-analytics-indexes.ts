@@ -8,7 +8,7 @@ export const analyticsIndexesMigration: Migration = {
   id: 22,
   name: "index questions for HR's weekly figures and each FAQ's helpful answers",
   async up(db: Db) {
-    // HR's analytics count questions by week and outcome from the index alone, and each FAQ's yes
+    // HR's analytics read the window's questions by the day asked, and each FAQ's yes
     // and no answers, by the day each was given, from an index holding only the questions that
     // have one.
     await ensureIndexes(db.collection(collections.questions), [

@@ -10,14 +10,9 @@ import {
   type BandedCount,
   type BandedTotal,
 } from "../internal/analytics/banding";
-import {
-  answerRatePipeline,
-  helpfulPipeline,
-  outcomesPipeline,
-} from "../internal/analytics/pipelines";
+import { askedAs, helpfulPipeline, outcomesPipeline } from "../internal/analytics/pipelines";
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
-import { questionOutcomes } from "../internal/migrations/0017-questions";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
 import { smallCellMinimum } from "../internal/privileged/question-service";
 import { ReadRefused } from "./people";
@@ -32,39 +27,30 @@ import { readTimeLimitMs } from "./read-limits";
  * so the page shows the rest without it.
  */
 
-export type QuestionOutcome = (typeof questionOutcomes)[number];
+export type AskedAs = (typeof askedAs)[number];
 
 export type OutcomeWeek = {
   /** Monday 00:00 UTC of the week. */
   weekStart: Date;
-  /** Each outcome's banded count; null when the week had none. */
-  outcomes: Record<QuestionOutcome, BandedCount | null>;
+  /**
+   * Each banded count of how the week's questions were asked: answered outright, offered FAQs to
+   * choose from, or not answered; null when the week had none. What happened after (a choice, a
+   * send to HR) is not counted, as it would change a week's cells after the week was read.
+   */
+  outcomes: Record<AskedAs, BandedCount | null>;
   total: BandedTotal;
 };
 
-/** A whole percentage of the window's questions. */
-export type Share = { percent: number };
-
 /**
- * How many of the window's questions were answered. A rate is a count divided by a total, so it is
- * shown only when neither can be used to work out a hidden cell: the window must hold at least
- * twenty questions (too_few otherwise), and no cell of the weekly table may be under five
- * (small_weeks otherwise), since a rate over the same questions would give away the sum of the
- * hidden cells. The split into answered outright and answered after a choice adds up to the
- * answered rate, so it is shown only when neither part is under five; otherwise split is null.
+ * The share of the window's questions answered outright, as a whole percentage. A rate is a count
+ * divided by a total, so it is shown only when neither can be used to work out a hidden cell: the
+ * window must hold at least twenty questions (too_few otherwise), and no cell of the weekly table
+ * may be under five (small_weeks otherwise). Both are taken from the weekly table itself, so the
+ * rate never says more than the table, and never changes once read.
  */
 export type AnswerRate =
   | { enough: false; reason: "too_few" | "small_weeks" }
-  | {
-      enough: true;
-      answered: Share;
-      split: {
-        /** Answered outright by the FAQ the match was sure of. */
-        outright: Share;
-        /** Answered once the asker chose one of the FAQs offered. */
-        afterChoice: Share;
-      } | null;
-    };
+  | { enough: true; answeredOutright: { percent: number } };
 
 export type Helpfulness = { yes: BandedCount | null; no: BandedCount | null };
 
@@ -88,23 +74,23 @@ function faqIdsOf(value: unknown): ObjectId[] {
   return [...new Set(valid)].slice(0, faqLimit).map((id) => new ObjectId(id));
 }
 
-/** Each week's raw count per outcome, weeks and outcomes in order; read, never returned as is. */
+/** Each week's raw count of each way of asking, in order; read, never returned as is. */
 async function weeklyCells(window: AnalyticsWindow): Promise<number[][]> {
   const rows = await questions()
     .aggregate(outcomesPipeline(window), { maxTimeMS: readTimeLimitMs })
     .toArray();
   const counts = new Map(
-    rows.map((row) => [`${(row._id.week as Date).getTime()} ${row._id.outcome}`, row.count]),
+    rows.map((row) => [`${(row._id.week as Date).getTime()} ${row._id.askedAs}`, row.count]),
   );
   return window.weekStarts.map((weekStart) =>
-    questionOutcomes.map((outcome) => Number(counts.get(`${weekStart.getTime()} ${outcome}`) ?? 0)),
+    askedAs.map((way) => Number(counts.get(`${weekStart.getTime()} ${way}`) ?? 0)),
   );
 }
 
 /** Whether `n` is shown exactly: none at all, or five and more. */
 const exact = (n: number) => n === 0 || n >= smallCellMinimum;
 
-/** Questions asked in each of the last twelve complete weeks, by outcome. */
+/** Questions asked in each of the last twelve complete weeks, by how they were asked. */
 export async function questionOutcomesByWeek(caps: Capabilities): Promise<OutcomeWeek[]> {
   assertHr(caps, "question figures");
   const window = analyticsWindow(new Date());
@@ -115,37 +101,26 @@ export async function questionOutcomesByWeek(caps: Capabilities): Promise<Outcom
       return {
         weekStart,
         outcomes: Object.fromEntries(
-          questionOutcomes.map((outcome, index) => [outcome, banded(cells[index]!)]),
-        ) as Record<QuestionOutcome, BandedCount | null>,
+          askedAs.map((way, index) => [way, banded(cells[index]!)]),
+        ) as Record<AskedAs, BandedCount | null>,
         total: bandedTotal(cells),
       };
     });
   });
 }
 
-/** How many of the window's questions were answered, and how, when that gives nothing away. */
+/** The share of the window's questions answered outright, when that gives nothing away. */
 export async function answerRate(caps: Capabilities): Promise<AnswerRate> {
   assertHr(caps, "question figures");
   const window = analyticsWindow(new Date());
   return readAccessData(async () => {
-    const weeks = await weeklyCells(window);
-    const asks = weeks.flat().reduce((sum, cell) => sum + cell, 0);
+    const cells = (await weeklyCells(window)).flat();
+    const asks = cells.reduce((sum, cell) => sum + cell, 0);
     if (asks < answerRateMinimum) return { enough: false, reason: "too_few" };
-    if (!weeks.flat().every(exact)) return { enough: false, reason: "small_weeks" };
-    const [row] = await questions()
-      .aggregate(answerRatePipeline(window), { maxTimeMS: readTimeLimitMs })
-      .toArray();
-    const outright = Number(row?.outright ?? 0);
-    const afterChoice = Number(row?.afterChoice ?? 0);
-    const share = (count: number): Share => ({ percent: Math.round((count / asks) * 100) });
-    return {
-      enough: true,
-      answered: share(outright + afterChoice),
-      split:
-        exact(outright) && exact(afterChoice)
-          ? { outright: share(outright), afterChoice: share(afterChoice) }
-          : null,
-    };
+    if (!cells.every(exact)) return { enough: false, reason: "small_weeks" };
+    const answered = cells.filter((_, index) => askedAs[index % askedAs.length] === "answered");
+    const outright = answered.reduce((sum, cell) => sum + cell, 0);
+    return { enough: true, answeredOutright: { percent: Math.round((outright / asks) * 100) } };
   });
 }
 

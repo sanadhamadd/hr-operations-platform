@@ -3,8 +3,10 @@ import type { Document, ObjectId } from "mongodb";
 /*
  * The aggregation pipelines behind HR's question figures, kept apart from access/analytics.ts so
  * their explain tests run exactly what the access functions run. Each starts with a $match on an
- * indexed prefix of the questions collection: askedOn_outcome for the weekly figures and the
- * answer rate, faqId_helpful_helpfulOn (partial, only questions with a yes or no) for helpfulness.
+ * indexed prefix of the questions collection: askedOn_outcome for the weekly table and the answer
+ * rate, faqId_helpful_helpfulOn (partial, only questions with a yes or no) for helpfulness. Each
+ * counts what never changes once a week has ended: how a question was asked, and the day a yes or
+ * no was given, so a figure read once and read again later can never be told apart.
  */
 
 /** The window's records: asked on or after `from`, before `to`. */
@@ -12,8 +14,16 @@ const inWindow = (window: { from: Date; to: Date }): Document => ({
   askedOn: { $gte: window.from, $lt: window.to },
 });
 
-/** The pipeline behind questionOutcomesByWeek, with its index named for the explain test. */
+/**
+ * What a question was when it was asked, which nothing done later changes: answered outright,
+ * offered (the match gave FAQs to choose from) or not answered. Settling a possible match moves its
+ * outcome to answered or sent to HR, but it keeps the FAQs it offered, so it stays offered here.
+ */
+export const askedAs = ["answered", "offered", "not_answered"] as const;
+
+/** The pipeline behind the weekly table and the answer rate, with its index named for the explain test. */
 export function outcomesPipeline(window: { from: Date; to: Date }): Document[] {
+  const offered = { $gt: [{ $size: { $ifNull: ["$candidateIds", []] } }, 0] };
   return [
     { $match: inWindow(window) },
     {
@@ -22,27 +32,17 @@ export function outcomesPipeline(window: { from: Date; to: Date }): Document[] {
           week: {
             $dateTrunc: { date: "$askedOn", unit: "week", startOfWeek: "monday", timezone: "UTC" },
           },
-          outcome: "$outcome",
+          askedAs: {
+            $switch: {
+              branches: [
+                { case: offered, then: "offered" },
+                { case: { $eq: ["$outcome", "answered"] }, then: "answered" },
+              ],
+              default: "not_answered",
+            },
+          },
         },
         count: { $sum: 1 },
-      },
-    },
-  ];
-}
-
-/** The pipeline behind answerRate, with its index named for the explain test. */
-export function answerRatePipeline(window: { from: Date; to: Date }): Document[] {
-  // A possible match settled as answered keeps the FAQs it offered; one answered outright has none.
-  const offered = { $gt: [{ $size: { $ifNull: ["$candidateIds", []] } }, 0] };
-  const answered = { $eq: ["$outcome", "answered"] };
-  return [
-    { $match: inWindow(window) },
-    {
-      $group: {
-        _id: null,
-        asks: { $sum: 1 },
-        outright: { $sum: { $cond: [{ $and: [answered, { $not: [offered] }] }, 1, 0] } },
-        afterChoice: { $sum: { $cond: [{ $and: [answered, offered] }, 1, 0] } },
       },
     },
   ];

@@ -742,8 +742,7 @@ export const matrix: Entry[] = [
           rows.length === 12 &&
           rows.every(
             (row) =>
-              Object.keys(row.outcomes).sort().join() ===
-                "answered,not_answered,possible,sent_to_hr" &&
+              Object.keys(row.outcomes).sort().join() === "answered,not_answered,offered" &&
               // The world holds a handful of questions: never an exact count, never a day.
               Object.values(row.outcomes).every(
                 (cell) =>
