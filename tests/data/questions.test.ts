@@ -716,6 +716,128 @@ describe("an answer that changed or went since", () => {
     expect(await stateOf(questionId)).toEqual({ changed: false, gone: true });
   });
 
+  it("never marks a merged answer recorded without citations as changed, only as gone", async () => {
+    const plainly = async (faqId: string) =>
+      (
+        await service.recordAsk(as(asker), {
+          text: fresh("Stale check"),
+          outcome: "answered",
+          faqId,
+        })
+      ).questionId;
+    const [merged, survivor] = [await faq(), await faq()];
+    const mergedQuestion = await plainly(merged.faqId);
+    await content.mergeFaq(writer, merged.faqId, merged.version, survivor.faqId, survivor.version, {
+      reason: "Same question",
+      requestId: reqId(),
+    });
+    expect(await stateOf(mergedQuestion)).toEqual({ changed: false, gone: false });
+
+    const [hidden, managers] = [await faq(), await faq([], { audiences: ["managers"] })];
+    const hiddenQuestion = await plainly(hidden.faqId);
+    await content.mergeFaq(writer, hidden.faqId, hidden.version, managers.faqId, managers.version, {
+      reason: "Managers only now",
+      requestId: reqId(),
+    });
+    expect(await stateOf(hiddenQuestion)).toEqual({ changed: false, gone: true });
+  });
+
+  it("marks an answer whose FAQ HR only confirmed as changed, since its version moved on", async () => {
+    const confirmed = await faq();
+    const questionId = await answered(confirmed.faqId);
+    // As a policy publish leaves an FAQ linking a changed section.
+    const Id = (org.newId() as object).constructor as new (hex: string) => unknown;
+    await root
+      .collection(collections.faqs)
+      .updateOne({ _id: new Id(confirmed.faqId) } as never, { $set: { status: "needs_review" } });
+    await content.confirmFaq(writer, confirmed.faqId, confirmed.version, { requestId: reqId() });
+    expect(await stateOf(questionId)).toEqual({ changed: true, gone: false });
+  });
+
+  describe("with many cited policies", () => {
+    const sectionId = "0123456789abcdef";
+    /** Policies stored as published, with only what the check reads, outside the content service. */
+    async function storedPolicies(count: number) {
+      const made = Array.from({ length: count }, () => ({
+        _id: org.newId(),
+        versionId: org.newId(),
+      }));
+      await root.collection(collections.policies).insertMany(
+        made.map(({ _id, versionId }) => ({
+          _id,
+          slug: `cited-${String(_id)}`,
+          published: { versionId },
+        })) as never,
+        { bypassDocumentValidation: true },
+      );
+      return made;
+    }
+    const sectionOf = (cited: { _id: unknown; versionId: unknown }) => ({
+      kind: "policy_section" as const,
+      policyId: String(cited._id),
+      versionId: String(cited.versionId),
+      sectionId,
+    });
+    async function citing(
+      faqId: string,
+      version: number,
+      cited: { _id: unknown; versionId: unknown }[],
+    ) {
+      const { questionId } = await service.recordAsk(as(asker), {
+        text: fresh("Stale check"),
+        outcome: "answered",
+        faqId,
+        citations: [{ kind: "faq", id: faqId, version }, ...cited.map(sectionOf)],
+      });
+      return questionId;
+    }
+
+    it("reads every one of 201 distinct cited policies, so none is taken as changed", async () => {
+      const { faqId, version } = await faq();
+      const policies = await storedPolicies(201);
+      const [shared, ...rest] = policies;
+      // Eleven answers, each citing the shared policy and up to 19 others: 211 citations, 201 policies.
+      const questionIds: string[] = [];
+      for (let at = 0; at < rest.length; at += 19) {
+        questionIds.push(await citing(faqId, version, [shared!, ...rest.slice(at, at + 19)]));
+      }
+      expect(questionIds).toHaveLength(11);
+      const states = await Promise.all(questionIds.map(stateOf));
+      expect(states.every((state) => !state.changed && !state.gone)).toBe(true);
+
+      // The last policy, read in the second batch, is published again: only its answer changed.
+      await root.collection(collections.policies).updateOne(
+        { _id: rest.at(-1)!._id } as never,
+        {
+          $set: { "published.versionId": org.newId() },
+        },
+        { bypassDocumentValidation: true },
+      );
+      const after = await Promise.all(questionIds.map(stateOf));
+      expect(after.map((state) => state.changed)).toEqual([...Array(10).fill(false), true]);
+    });
+
+    it("takes a policy withdrawn since as a change, and an id that matches no policy as none", async () => {
+      const { faqId, version } = await faq();
+      const [withdrawn, kept] = await storedPolicies(2);
+      const withdrawnQuestion = await citing(faqId, version, [withdrawn!]);
+      const unknownQuestion = await citing(faqId, version, [
+        kept!,
+        { _id: org.newId(), versionId: org.newId() },
+      ]);
+      expect(await stateOf(withdrawnQuestion)).toEqual({ changed: false, gone: false });
+      await root
+        .collection(collections.policies)
+        .updateOne(
+          { _id: withdrawn!._id } as never,
+          { $unset: { published: "" } },
+          { bypassDocumentValidation: true },
+        );
+      expect(await stateOf(withdrawnQuestion)).toEqual({ changed: true, gone: false });
+      expect(await stateOf(unknownQuestion)).toEqual({ changed: false, gone: false });
+    });
+  });
+
   it("is false for questions that were not answered", async () => {
     const { questionId } = await service.recordAsk(as(asker), {
       text: fresh("Stale check"),

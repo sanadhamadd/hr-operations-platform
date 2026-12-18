@@ -14,6 +14,7 @@ import {
 import { questionTextRetentionDays } from "../internal/migrations/0017-questions";
 import { utcDay } from "../internal/privileged/question-service";
 import { banded, type BandedCount } from "../internal/analytics/banding";
+import { staleAnswerPipeline } from "../internal/stale-answers";
 import { readerAudiences } from "./audiences";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
@@ -385,18 +386,7 @@ export async function staleAnswerCounts(
       .toArray();
     const answered = await getDatabase()
       .collection(collections.questions)
-      .aggregate(
-        [
-          { $match: { faqId: { $in: ids }, askedOn: { $gte: since }, outcome: "answered" } },
-          {
-            $group: {
-              _id: { faqId: "$faqId", version: { $arrayElemAt: ["$citations.version", 0] } },
-              count: { $sum: 1 },
-            },
-          },
-        ],
-        { maxTimeMS: readTimeLimitMs },
-      )
+      .aggregate(staleAnswerPipeline(ids, since), { maxTimeMS: readTimeLimitMs })
       .toArray();
     const counts = new Map<string, number>();
     for (const faq of current) {

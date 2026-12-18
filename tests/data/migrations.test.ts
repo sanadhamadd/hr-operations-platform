@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
+import { staleAnswerPipeline } from "@/lib/data/internal/stale-answers";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import {
   applyMigrations,
@@ -903,10 +904,14 @@ describe("migration 21", () => {
       ["groupId", { groupId: 1 }],
     ]);
     const faqId = (await idFactory(db.root))();
-    const plan = await questions
-      .find({ faqId, askedOn: { $gte: new Date("2026-09-19T00:00:00Z") }, outcome: "answered" })
-      .explain("queryPlanner");
-    expect(JSON.stringify(plan.queryPlanner.winningPlan)).toContain('"indexName":"faqId_askedOn"');
+    // The aggregate HR's count runs, as it runs it: its match must use the index, never a scan.
+    const plan = JSON.stringify(
+      await questions
+        .aggregate(staleAnswerPipeline([faqId as never], new Date("2026-09-19T00:00:00Z")))
+        .explain("queryPlanner"),
+    );
+    expect(plan).toContain('"indexName":"faqId_askedOn"');
+    expect(plan).not.toContain("COLLSCAN");
   });
 });
 
