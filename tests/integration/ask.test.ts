@@ -330,10 +330,10 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
     // same here), and this suite reaches the store only through the application, so the stored
     // citations themselves are pinned by the data tests of the question service.
     const mine = (await browser.get("/questions")).body;
-    const item = mine.slice(
-      mine.indexOf(possiblePhrase),
-      mine.indexOf("</li>", mine.indexOf(possiblePhrase)),
-    );
+    // React separates adjacent text with empty comments; they are not part of what is shown.
+    const item = mine
+      .slice(mine.indexOf(possiblePhrase), mine.indexOf("</li>", mine.indexOf(possiblePhrase)))
+      .replace(/<!-- -->/g, "");
     expect(item).toContain("Answered,");
     expect(item).not.toContain("This answer has changed");
     expect(item).not.toContain("no longer available");
