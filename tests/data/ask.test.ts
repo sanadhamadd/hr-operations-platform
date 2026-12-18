@@ -159,6 +159,20 @@ async function embeddedFaq(phrasing: string, change: Partial<FaqInput> = {}) {
   return faqId;
 }
 
+/** A published policy with one section; its id and the section's, to link an FAQ to. */
+async function publishedSection(body: string) {
+  const { policyId } = await content.createPolicy(writer, {
+    slug: `ask-policy-${++sequence}`,
+    title: "Site rules",
+  });
+  const { sectionIds, version } = await content.saveDraft(writer, policyId, 1, {
+    title: "Site rules",
+    sections: [{ heading: "Hours", body }],
+  });
+  const { versionId } = await content.publish(writer, policyId, version, "First");
+  return { policyId, sectionId: sectionIds[0]!, versionId };
+}
+
 /** The steps' dependencies, with the question service's record spied. */
 function dependencies(change: Partial<AskDependencies> = {}) {
   const recordAsk = vi.fn(questions.recordAsk);
@@ -173,7 +187,7 @@ function dependencies(change: Partial<AskDependencies> = {}) {
   return { deps, recordAsk, embedder };
 }
 
-const faqKeys = ["answer", "id", "linkedSections", "question"];
+const faqKeys = ["answer", "id", "question", "version"];
 
 describe("an ask", () => {
   it("answers a confident match, and records it with that FAQ", async () => {
@@ -182,14 +196,15 @@ describe("an ask", () => {
     const result = await runAsk(viewers.employee, "wombat  burrow parking permit renewal", deps);
     expect(result).toEqual({
       kind: "answered",
-      faq: {
-        id: faqId,
-        question: "About wombat?",
-        answer: "See the handbook.",
-        linkedSections: [],
+      answer: {
+        faq: { id: faqId, version: 1, question: "About wombat?", answer: "See the handbook." },
+        passages: [],
+        citations: [{ kind: "faq", id: faqId, version: 1 }],
       },
     });
-    expect(Object.keys((result as { faq: object }).faq).sort()).toEqual(faqKeys);
+    if (result.kind !== "answered") throw new Error(`Expected answered, got ${result.kind}.`);
+    expect(Object.keys(result.answer).sort()).toEqual(["citations", "faq", "passages"]);
+    expect(Object.keys(result.answer.faq).sort()).toEqual(faqKeys);
     expect(recordAsk).toHaveBeenCalledOnce();
     expect(recordAsk.mock.calls[0]![1]).toEqual({
       text: "wombat burrow parking permit renewal",
@@ -198,6 +213,34 @@ describe("an ask", () => {
     });
     // The same model groups an unanswered question by meaning.
     expect(recordAsk.mock.calls[0]![2]).toEqual({ dailyLimit: 1_000, embedder: fake });
+  });
+
+  it("answers with the linked section's current published text, recording only the FAQ's id", async () => {
+    const section = await publishedSection("Visitors sign in at reception.");
+    const faqId = await embeddedFaq("quokka visitor badge signin", {
+      linkedSections: [{ policyId: section.policyId, sectionId: section.sectionId }],
+    });
+    const { deps, recordAsk } = dependencies();
+    const result = await runAsk(viewers.employee, "quokka visitor badge signin", deps);
+    if (result.kind !== "answered") throw new Error(`Expected answered, got ${result.kind}.`);
+    expect(result.answer.passages).toEqual([
+      {
+        ...section,
+        slug: expect.stringMatching(/^ask-policy-/),
+        title: "Site rules",
+        heading: "Hours",
+        body: "Visitors sign in at reception.",
+      },
+    ]);
+    expect(result.answer.citations).toEqual([
+      { kind: "faq", id: faqId, version: 1 },
+      { kind: "policy_section", ...section },
+    ]);
+    expect(recordAsk.mock.calls[0]![1]).toEqual({
+      text: "quokka visitor badge signin",
+      outcome: "answered",
+      faqId,
+    });
   });
 
   it("offers the possible FAQs, records exactly the ids the match gave, and settles a choice", async () => {
@@ -211,7 +254,7 @@ describe("an ask", () => {
 
     const offered = matched.candidates.map((candidate) => candidate.faqId);
     expect(offered).toEqual(expect.arrayContaining([first, second]));
-    expect(result.faqs.map((faq) => faq.id)).toEqual(offered);
+    expect(result.answers.map((answer) => answer.faq.id)).toEqual(offered);
     expect(recordAsk.mock.calls[0]![1]).toEqual({
       text: question,
       outcome: "possible",
@@ -315,15 +358,15 @@ describe("what an asker may see and record", () => {
     const everyone = await embeddedFaq("bandicoot fleet car keys booking");
     const { deps, recordAsk } = dependencies({ settings: openBand });
     const result = await runAsk(viewers.employee, "bandicoot fleet car keys", deps);
-    const shown = result.kind === "possible" ? result.faqs.map((faq) => faq.id) : [];
+    const shown = result.kind === "possible" ? result.answers.map((answer) => answer.faq.id) : [];
     expect(shown).toContain(everyone);
     expect(shown).not.toContain(managersOnly);
     expect(JSON.stringify(recordAsk.mock.calls)).not.toContain(managersOnly);
 
     const forManager = await runAsk(viewers.manager, "bandicoot fleet car keys", deps);
-    expect(forManager.kind === "possible" ? forManager.faqs.map((faq) => faq.id) : []).toContain(
-      managersOnly,
-    );
+    expect(
+      forManager.kind === "possible" ? forManager.answers.map((answer) => answer.faq.id) : [],
+    ).toContain(managersOnly);
   });
 
   it("drops a candidate the asker can no longer read, and records without it", async () => {
@@ -333,7 +376,7 @@ describe("what an asker may see and record", () => {
     const { deps, recordAsk } = dependencies({ settings: openBand });
     const result = await runAsk(viewers.employee, "numbat canteen allergy list", deps);
     if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
-    expect(result.faqs.map((faq) => faq.id)).toEqual([kept]);
+    expect(result.answers.map((answer) => answer.faq.id)).toEqual([kept]);
     expect(recordAsk.mock.calls[0]![1]).toMatchObject({ candidateIds: [kept] });
   });
 
@@ -358,7 +401,7 @@ describe("what an asker may see and record", () => {
     const { deps } = dependencies({ settings: openBand });
     const result = await runAsk(viewers.employee, "koala stairwell fire drill", deps);
     if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
-    expect(result.faqs.map((faq) => faq.id)).toEqual([offered]);
+    expect(result.answers.map((answer) => answer.faq.id)).toEqual([offered]);
     const settle = { questions: () => questions };
     const choose = (caps: Capabilities, faqId: string) =>
       runSettle(caps, { questionId: result.questionId, choice: "answered", faqId }, settle);
@@ -557,17 +600,22 @@ describe("refusing an ask before it costs anything", () => {
     );
   });
 
-  it("makes no network call for a whole ask", async () => {
-    await embeddedFaq("cassowary loading dock hours");
+  it("makes no network call for a whole ask, its cited passages included", async () => {
+    const section = await publishedSection("The dock opens at seven.");
+    await embeddedFaq("cassowary loading dock hours", {
+      linkedSections: [{ policyId: section.policyId, sectionId: section.sectionId }],
+    });
     const fetcher = vi.fn(async () => {
       throw new Error("A fetch was attempted.");
     });
     vi.stubGlobal("fetch", fetcher);
     const requests = [vi.spyOn(http, "request"), vi.spyOn(https, "request")];
     const { deps } = dependencies();
-    expect((await runAsk(viewers.employee, "cassowary loading dock hours", deps)).kind).toBe(
-      "answered",
-    );
+    const result = await runAsk(viewers.employee, "cassowary loading dock hours", deps);
+    if (result.kind !== "answered") throw new Error(`Expected answered, got ${result.kind}.`);
+    expect(result.answer.passages.map((passage) => passage.body)).toEqual([
+      "The dock opens at seven.",
+    ]);
     expect(fetcher).not.toHaveBeenCalled();
     for (const request of requests) expect(request).not.toHaveBeenCalled();
   });

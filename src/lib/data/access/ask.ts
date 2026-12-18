@@ -7,6 +7,7 @@ import { loadLocalEmbedder, type Embedder } from "../internal/embeddings";
 import { askLimitFrom, runAsk, runSettle } from "../internal/ask-runner";
 import { assertCapabilities, type Capabilities } from "../internal/policy";
 import { questionService } from "../internal/privileged/question-service";
+import type { Answer } from "./answers";
 
 /*
  * A member's question to HR's FAQs, for the ask box. It always matches with the frozen bands and
@@ -16,20 +17,14 @@ import { questionService } from "../internal/privileged/question-service";
  * matcher gave this asker in this request. Without the model, or with the limit set wrongly, asking
  * is unavailable and nothing is recorded.
  *
- * A result carries an FAQ's id, question, answer and linked sections, read again through faqs.ts
- * for this asker; never its status, a score, a band, a guard or a group.
+ * A result carries evidence answers from answers.ts, built again for this asker: an FAQ's answer,
+ * the policy passages it cites and the checked citations; never the FAQ's status, a score, a
+ * band, a guard or a group.
  */
 
-export type AskFaq = {
-  id: string;
-  question: string;
-  answer: string;
-  linkedSections: { policyId: string; sectionId: string }[];
-};
-
 export type AskResult =
-  | { kind: "answered"; faq: AskFaq }
-  | { kind: "possible"; questionId: string; faqs: AskFaq[] }
+  | { kind: "answered"; answer: Answer }
+  | { kind: "possible"; questionId: string; answers: Answer[] }
   | { kind: "not_answered" }
   | { kind: "invalid"; reason: "too_short" | "too_long" }
   | { kind: "limit"; limit: number }

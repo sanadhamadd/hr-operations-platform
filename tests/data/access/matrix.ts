@@ -80,7 +80,8 @@ export type Entry = {
     | "retrieval"
     | "matching"
     | "questions"
-    | "ask";
+    | "ask"
+    | "answers";
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -96,6 +97,8 @@ const listingLeaver = [...listing, "leftOn"].sort();
 const membershipKeys = ["accountId", "holdsPeopleManage", "role", "status", "version"];
 const history = ["action", "actor", "after", "at", "before", "id", "requestId", "target"];
 const faqKeys = ["answer", "id", "linkedSections", "question"];
+const answerKeys = ["citations", "faq", "passages"];
+const faqCitationKeys = ["id", "kind", "version"];
 const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
 const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "state"];
 const myQuestionKeys = ["askedOn", "id", "outcome", "text"];
@@ -455,6 +458,13 @@ export const matrix: Entry[] = [
   },
   {
     module: "policies",
+    fn: "getPublishedPolicyById",
+    case: "a policy id with no policy",
+    call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never),
+    expect: everyone(hidden),
+  },
+  {
+    module: "policies",
     fn: "listPolicies",
     case: "every policy, drafts included (none in this world)",
     call: (fn, caps) => fn(caps as never),
@@ -595,9 +605,56 @@ export const matrix: Entry[] = [
     call: (fn, caps, world) => fn(caps as never, world.faqForHrId as never),
     expect: {
       ...everyone(hidden),
-      hr: allow([...faqKeys, "redirectedFrom"].sort()),
-      peopleHr: allow([...faqKeys, "redirectedFrom"].sort()),
+      hr: allow([...faqKeys, "redirectedFrom", "version"].sort()),
+      peopleHr: allow([...faqKeys, "redirectedFrom", "version"].sort()),
     },
+  },
+  // The world's FAQs link no section; tests/data/answers.test.ts checks the passages.
+  {
+    module: "answers",
+    fn: "buildAnswer",
+    case: "the answer of the FAQ for HR alone",
+    call: (fn, caps, world) => fn(caps as never, world.faqForHrId as never),
+    expect: (() => {
+      const answered = allow(answerKeys, (result, world) => {
+        const { faq, citations } = result as {
+          faq: { id: string };
+          citations: { kind: string; id: string }[];
+        };
+        return (
+          faq.id === world.faqForHrId &&
+          citations.length === 1 &&
+          citations[0]?.kind === "faq" &&
+          citations[0].id === world.faqForHrId
+        );
+      });
+      return { ...everyone(hidden), hr: answered, peopleHr: answered };
+    })(),
+  },
+  {
+    module: "answers",
+    fn: "checkCitations",
+    case: "citations of the FAQ for HR alone and the FAQ for everyone, at version 1",
+    call: (fn, caps, world) =>
+      fn(
+        caps as never,
+        [
+          { kind: "faq", id: world.faqForHrId, version: 1 },
+          { kind: "faq", id: world.faqForAllId, version: 1 },
+        ] as never,
+      ),
+    expect: (() => {
+      const kept = (seesHr: boolean) =>
+        allow(faqCitationKeys, (result, world) => {
+          const found = (result as { id: string }[]).map((citation) => citation.id);
+          return (
+            found.includes(world.faqForAllId) &&
+            found.includes(world.faqForHrId) === seesHr &&
+            found.length === (seesHr ? 2 : 1)
+          );
+        });
+      return { ...everyone(kept(false)), hr: kept(true), peopleHr: kept(true) };
+    })(),
   },
   {
     module: "faqs",

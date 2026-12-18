@@ -22,15 +22,12 @@ vi.mock("@/lib/data/access/ask", () => ({
   settleQuestion: (...args: unknown[]) => settleQuestion(...args),
 }));
 
-const policyId = "64b7f0c2a1b2c3d4e5f60720";
+// The answer's passages come built and checked from the data layer: the action reads no policy.
+const policyReads = vi.fn();
 vi.mock("@/lib/data/access/policies", () => ({
-  listPublishedPolicies: async () => [{ id: policyId, slug: "leave" }],
-  getPublishedPolicy: async () => ({
-    id: policyId,
-    slug: "leave",
-    title: "Leave",
-    sections: [{ sectionId: "0123456789abcdef", heading: "Carry-over" }],
-  }),
+  listPublishedPolicies: (...args: unknown[]) => policyReads(...args),
+  getPublishedPolicy: (...args: unknown[]) => policyReads(...args),
+  getPublishedPolicyById: (...args: unknown[]) => policyReads(...args),
 }));
 
 const { askAction, settleAction } = await import("./actions");
@@ -60,20 +57,46 @@ function form(fields: Record<string, string>): FormData {
   return data;
 }
 
-// Each FAQ arrives with fields the browser must never see.
-const faq = (id: string) => ({
-  id,
-  question: `Question ${id}?`,
-  answer: "<b>Twenty-five</b> days.",
-  linkedSections: [{ policyId, sectionId: "0123456789abcdef" }],
-  status: "needs_review",
-  score: 0.91,
+const policyId = "64b7f0c2a1b2c3d4e5f60720";
+const versionId = "64b7f0c2a1b2c3d4e5f60721";
+// Each answer arrives with fields the browser must never see.
+const answer = (id: string) => ({
+  faq: {
+    id,
+    version: 4,
+    question: `Question ${id}?`,
+    answer: "<b>Twenty-five</b> days.",
+    status: "needs_review",
+    score: 0.91,
+  },
+  passages: [
+    {
+      policyId,
+      slug: "leave",
+      title: "Leave",
+      versionId,
+      sectionId: "0123456789abcdef",
+      heading: "Carry-over",
+      body: "Up to five days carry over.",
+    },
+  ],
+  citations: [
+    { kind: "faq", id, version: 4 },
+    { kind: "policy_section", policyId, versionId, sectionId: "0123456789abcdef" },
+  ],
 });
 const shown = (id: string) => ({
   id,
   question: `Question ${id}?`,
   answer: "<b>Twenty-five</b> days.",
-  links: [{ href: "/policies/leave#s-0123456789abcdef", label: "Leave: Carry-over" }],
+  passages: [
+    {
+      title: "Leave",
+      heading: "Carry-over",
+      body: "Up to five days carry over.",
+      href: "/policies/leave#s-0123456789abcdef",
+    },
+  ],
 });
 
 beforeEach(() => {
@@ -81,6 +104,7 @@ beforeEach(() => {
   requestHeaders = sameSite();
   askQuestion.mockReset();
   settleQuestion.mockReset();
+  policyReads.mockReset();
 });
 
 describe("asking", () => {
@@ -103,12 +127,17 @@ describe("asking", () => {
   it.each([
     [
       "answered",
-      { kind: "answered", faq: faq("a"), band: "high" },
+      { kind: "answered", answer: answer("a"), band: "high" },
       { kind: "answered", faq: shown("a") },
     ],
     [
       "possible",
-      { kind: "possible", questionId: "q1", faqs: [faq("a"), faq("b")], loweredBy: ["margin"] },
+      {
+        kind: "possible",
+        questionId: "q1",
+        answers: [answer("a"), answer("b")],
+        loweredBy: ["margin"],
+      },
       { kind: "possible", questionId: "q1", faqs: [shown("a"), shown("b")] },
     ],
     ["not_answered", { kind: "not_answered", groupId: "g1" }, { kind: "not_answered" }],
@@ -120,7 +149,10 @@ describe("asking", () => {
     askQuestion.mockResolvedValue(from);
     const result = await askAction(null, form({ question: "How much leave?" }));
     expect(result).toEqual(expected);
-    expect(JSON.stringify(result)).not.toMatch(/needs_review|score|band|loweredBy|group|count/);
+    expect(JSON.stringify(result)).not.toMatch(
+      /needs_review|score|band|loweredBy|group|count|version|citation|policyId|sectionId|slug/,
+    );
+    expect(policyReads).not.toHaveBeenCalled();
   });
 
   it("shows an ask that failed as unavailable, logging no words of it", async () => {

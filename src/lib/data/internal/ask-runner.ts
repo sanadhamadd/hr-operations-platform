@@ -1,6 +1,6 @@
-import type { AskFaq, AskResult, SettleResult } from "../access/ask";
+import type { AskResult, SettleResult } from "../access/ask";
 import { actingUserFor } from "../access/acting-user";
-import { getFaq } from "../access/faqs";
+import { buildAnswer, type Answer } from "../access/answers";
 import { match, type MatchSettings } from "../access/matching";
 import { grouping as groupingSetting, type Grouping } from "@/lib/matching/grouping";
 
@@ -17,8 +17,9 @@ import { QuestionServiceError, type QuestionService } from "./privileged/questio
  *
  * An ask is refused before it costs anything, in this order: words too short or too long, asking
  * unavailable, another ask of the same member still running here, the day's limit, and too many
- * matches already running in this process; only then is the question embedded and matched. Each FAQ the match names is read again for this asker,
- * and only those that read are shown and recorded.
+ * matches already running in this process; only then is the question embedded and matched. Each
+ * FAQ the match names is built into an evidence answer for this asker, its citations checked, and
+ * only those that build are shown and recorded.
  */
 
 /** The daily limit when ASK_LIMIT_PER_DAY is not set. */
@@ -103,21 +104,16 @@ function wordsOf(text: unknown): string | { reason: "too_short" | "too_long" } {
   return words;
 }
 
-/** The FAQs, read again for the asker, in the order given, without any that no longer read. */
-async function readable(caps: Capabilities, ids: readonly string[]): Promise<AskFaq[]> {
-  const found: AskFaq[] = [];
+/**
+ * The evidence answers for the FAQs, built for the asker, in the order given, without any that no
+ * longer read and without repeats (two merged ids can lead to one FAQ).
+ */
+async function answersFor(caps: Capabilities, ids: readonly string[]): Promise<Answer[]> {
+  const found: Answer[] = [];
   for (const id of ids) {
-    const faq = await getFaq(caps, id);
-    if (!faq || found.some((shown) => shown.id === faq.id)) continue;
-    found.push({
-      id: faq.id,
-      question: faq.question,
-      answer: faq.answer,
-      linkedSections: faq.linkedSections.map(({ policyId, sectionId }) => ({
-        policyId,
-        sectionId,
-      })),
-    });
+    const answer = await buildAnswer(caps, id);
+    if (!answer || found.some((shown) => shown.faq.id === answer.faq.id)) continue;
+    found.push(answer);
   }
   return found;
 }
@@ -172,19 +168,19 @@ export async function runAsk(
       | { outcome: "possible"; candidateIds: string[] }
       | { outcome: "not_answered" } = { outcome: "not_answered" };
     if (found.state === "answered" && found.faqId !== null) {
-      const [faq] = await readable(caps, [found.faqId]);
-      if (faq) {
-        result = { kind: "answered", faq };
-        input = { outcome: "answered", faqId: faq.id };
+      const [answer] = await answersFor(caps, [found.faqId]);
+      if (answer) {
+        result = { kind: "answered", answer };
+        input = { outcome: "answered", faqId: answer.faq.id };
       }
     } else if (found.state === "possible") {
-      const faqs = await readable(
+      const answers = await answersFor(
         caps,
         found.candidates.map((candidate) => candidate.faqId),
       );
-      if (faqs.length > 0) {
-        result = { kind: "possible", questionId: "", faqs };
-        input = { outcome: "possible", candidateIds: faqs.map((faq) => faq.id) };
+      if (answers.length > 0) {
+        result = { kind: "possible", questionId: "", answers };
+        input = { outcome: "possible", candidateIds: answers.map((answer) => answer.faq.id) };
       }
     }
 

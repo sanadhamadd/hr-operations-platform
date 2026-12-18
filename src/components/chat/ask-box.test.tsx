@@ -22,7 +22,14 @@ const faq = (id: string) => ({
   id,
   question: `Question ${id}?`,
   answer: "<b>Twenty-five</b> days.\n\n<script>alert(1)</script>",
-  links: [{ href: "/policies/leave#s-0123456789abcdef", label: "Leave: Carry-over" }],
+  passages: [
+    {
+      title: "Leave",
+      heading: "Carry-over",
+      body: "Up to <i>five</i> days.\n\nAsk your manager first.",
+      href: "/policies/leave#s-0123456789abcdef",
+    },
+  ],
 });
 const render = (result: ChatResult) =>
   renderToStaticMarkup(<AskResult result={result} settle={action} />);
@@ -53,13 +60,22 @@ describe("the ask box", () => {
     expect(html).toContain("HR sees questions grouped, without your name.");
   });
 
-  it("shows an answer as text, with its policy links", () => {
+  it("shows an answer and its cited passages as text, each linked to its section", () => {
     const html = render({ kind: "answered", faq: faq("a") });
     expect(html).toContain("&lt;b&gt;Twenty-five&lt;/b&gt; days.");
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-    expect(html).not.toMatch(/<script|<b>/);
+    expect(html).toContain("Up to &lt;i&gt;five&lt;/i&gt; days.");
+    expect(html).toContain("<p><span>Ask your manager first.</span></p>");
+    expect(html).not.toMatch(/<script|<b>|<i>/);
     expect(html).toContain('href="/policies/leave#s-0123456789abcdef"');
+    expect(html).toContain(">Leave: Carry-over</a></h3>");
     expect(html).not.toContain("Yes, this answers it");
+  });
+
+  it("shows an answer with no cited passage without a passages section", () => {
+    const html = render({ kind: "answered", faq: { ...faq("a"), passages: [] } });
+    expect(html).not.toContain("From the policies");
+    expect(html).not.toContain("<blockquote");
   });
 
   it("offers each possible FAQ with a yes, and one no that sends it to HR", () => {
