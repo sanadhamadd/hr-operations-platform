@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { buildAnswer, checkCitations, type Citation } from "@/lib/data/access/answers";
+import {
+  buildAnswer,
+  checkCitations,
+  relatedPassages,
+  type Citation,
+} from "@/lib/data/access/answers";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db } from "@/lib/data/internal/connection";
 import type { Capabilities } from "@/lib/data/internal/policy";
@@ -121,6 +126,7 @@ describe("an evidence answer", () => {
       version,
       question: expect.stringMatching(/^Question/),
       answer: "Twenty-five days.",
+      underReview: false,
     });
     expect(first?.passages.map((passage) => passage.body)).toEqual([
       "Up to five days carry over.",
@@ -272,6 +278,66 @@ describe("checking citations", () => {
     const forged = Object.freeze({ ...employee });
     await expect(checkCitations(forged, [])).rejects.toThrow(TypeError);
     await expect(buildAnswer(forged, "0".repeat(24))).rejects.toThrow(TypeError);
+    await expect(relatedPassages(forged, [])).rejects.toThrow(TypeError);
+  });
+});
+
+describe("an answer HR is reviewing", () => {
+  it("is flagged while a policy publish has the FAQ under review, and not once HR confirms it", async () => {
+    const policy = await policyWith();
+    const { faqId } = await faqWith({ linkedSections: linksTo(policy, "A") });
+    expect((await buildAnswer(employee, faqId))?.faq.underReview).toBe(false);
+
+    await republish(policy, ["A", "B"]);
+    const flagged = await buildAnswer(employee, faqId);
+    expect(flagged?.faq.underReview).toBe(true);
+    expect(flagged?.passages.map((passage) => passage.body)).toEqual(["Changed text."]);
+
+    await service.confirmFaq(writer, faqId, flagged!.faq.version, { requestId: requestId() });
+    expect((await buildAnswer(employee, faqId))?.faq.underReview).toBe(false);
+  });
+});
+
+describe("related passages", () => {
+  it("quotes named sections from the current published version, checked, at most three", async () => {
+    const policy = await policyWith();
+    const other = await policyWith();
+    const refs = [
+      { policyId: policy.policyId, sectionId: policy.ids.A },
+      { policyId: policy.policyId, sectionId: policy.ids.A },
+      { policyId: other.policyId, sectionId: other.ids.B },
+      { policyId: policy.policyId, sectionId: policy.ids.B },
+    ];
+    const passages = await relatedPassages(employee, refs);
+    expect(passages.map((passage) => [passage.policyId, passage.sectionId])).toEqual([
+      [policy.policyId, policy.ids.A],
+      [other.policyId, other.ids.B],
+    ]);
+    expect(passages[0]?.body).toBe("Up to five days carry over.");
+
+    // Only the first three refs are read, so the fourth never shows; once A is gone, neither does it.
+    const versionId = await republish(policy, ["B"]);
+    expect((await relatedPassages(employee, refs)).map((passage) => passage.sectionId)).toEqual([
+      other.ids.B,
+    ]);
+    const sectionB = await relatedPassages(employee, [refs[3]]);
+    expect(sectionB.map((passage) => [passage.sectionId, passage.versionId])).toEqual([
+      [policy.ids.B, versionId],
+    ]);
+  });
+
+  it("names nothing for an unpublished policy or anything not shaped like a section's ids", async () => {
+    const unpublished = await policyWith(false);
+    expect(
+      await relatedPassages(employee, [
+        { policyId: unpublished.policyId, sectionId: unpublished.ids.A },
+        { policyId: { $ne: null }, sectionId: unpublished.ids.A },
+        { policyId: unpublished.policyId, sectionId: "../x" },
+        null,
+        "section",
+      ]),
+    ).toEqual([]);
+    expect(await relatedPassages(employee, "not a list")).toEqual([]);
   });
 });
 

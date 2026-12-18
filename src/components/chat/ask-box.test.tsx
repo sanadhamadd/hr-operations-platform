@@ -10,7 +10,7 @@ vi.mock("react", async (original) => ({
   useActionState: () => [state.result, () => undefined, state.pending],
 }));
 
-const { AskBox, AskResult, messageFor, retentionNotice } = await import("./ask-box");
+const { AskBox, AskResult, messageFor, retentionNotice, reviewCaution } = await import("./ask-box");
 
 /*
  * What the ask box shows for each result. Answers are text, so markup in an answer is shown as
@@ -22,6 +22,7 @@ const faq = (id: string) => ({
   id,
   question: `Question ${id}?`,
   answer: "<b>Twenty-five</b> days.\n\n<script>alert(1)</script>",
+  underReview: false,
   passages: [
     {
       title: "Leave",
@@ -72,6 +73,31 @@ describe("the ask box", () => {
     expect(html).not.toContain("Yes, this answers it");
   });
 
+  it("cautions above an answer only while HR reviews it", () => {
+    expect(reviewCaution).toBe("This policy changed recently and HR is reviewing this answer.");
+    const reviewed = render({ kind: "answered", faq: { ...faq("a"), underReview: true } });
+    expect(reviewed).toContain(`<p role="note"`);
+    expect(reviewed).toContain(reviewCaution);
+    expect(reviewed.indexOf(reviewCaution)).toBeLessThan(reviewed.indexOf("Twenty-five"));
+    expect(render({ kind: "answered", faq: faq("a") })).not.toContain(reviewCaution);
+    const offered = render({
+      kind: "possible",
+      questionId: "q1",
+      faqs: [{ ...faq("a"), underReview: true }, faq("b")],
+    });
+    expect(offered.match(/HR is reviewing this answer/g)).toHaveLength(1);
+  });
+
+  it("shows related sections as text with their links when no FAQ answered, and asks to rephrase", () => {
+    const html = render({ kind: "clarify", passages: faq("a").passages });
+    expect(html).toContain("your question has gone to HR");
+    expect(html).toContain("try asking in other words");
+    expect(html).toContain('aria-label="Related policy sections"');
+    expect(html).toContain('href="/policies/leave#s-0123456789abcdef"');
+    expect(html).toContain("Up to &lt;i&gt;five&lt;/i&gt; days.");
+    expect(html).not.toMatch(/<i>|<form/);
+  });
+
   it("shows an answer with no cited passage without a passages section", () => {
     const html = render({ kind: "answered", faq: { ...faq("a"), passages: [] } });
     expect(html).not.toContain("From the policies");
@@ -113,7 +139,14 @@ describe("the ask box", () => {
   });
 
   it.each([
-    [{ kind: "not_answered" }, "We couldn't find an answer, so your question has gone to HR."],
+    [
+      { kind: "clarify", passages: [] },
+      "We couldn't find an answer, so your question has gone to HR. These policy sections may help, or try asking in other words.",
+    ],
+    [
+      { kind: "out_of_scope" },
+      "This isn't something the assistant can answer, so your question has gone to HR.",
+    ],
     [{ kind: "settled", choice: "answered" }, "Thanks, we've noted that this answered it."],
     [{ kind: "refused" }, "We couldn't record that."],
     [{ kind: "invalid", reason: "too_short" }, "Please write a few more words."],

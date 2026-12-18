@@ -45,6 +45,14 @@
   font-size: inherit;
 }
 
+.caution {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--color-notice-border);
+  background: var(--color-notice-bg);
+  color: var(--color-notice-text);
+}
+
 .muted {
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);

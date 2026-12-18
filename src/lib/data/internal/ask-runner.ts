@@ -1,6 +1,6 @@
 import type { AskResult, SettleResult } from "../access/ask";
 import { actingUserFor } from "../access/acting-user";
-import { buildAnswer, type Answer } from "../access/answers";
+import { buildAnswer, relatedPassages, type Answer } from "../access/answers";
 import { match, type MatchSettings } from "../access/matching";
 import { grouping as groupingSetting, type Grouping } from "@/lib/matching/grouping";
 
@@ -19,7 +19,9 @@ import { QuestionServiceError, type QuestionService } from "./privileged/questio
  * unavailable, another ask of the same member still running here, the day's limit, and too many
  * matches already running in this process; only then is the question embedded and matched. Each
  * FAQ the match names is built into an evidence answer for this asker, its citations checked, and
- * only those that build are shown and recorded.
+ * only those that build are shown and recorded. A question none answers is recorded as not
+ * answered, so it goes to HR, and the asker sees the related policy sections the same search
+ * found (clarify) or that nothing was found (out_of_scope).
  */
 
 /** The daily limit when ASK_LIMIT_PER_DAY is not set. */
@@ -162,7 +164,7 @@ export async function runAsk(
       stillMatching = ended;
       return { kind: "unavailable" };
     }
-    let result: AskResult = { kind: "not_answered" };
+    let result: AskResult | null = null;
     let input:
       | { outcome: "answered"; faqId: string }
       | { outcome: "possible"; candidateIds: string[] }
@@ -182,6 +184,12 @@ export async function runAsk(
         result = { kind: "possible", questionId: "", answers };
         input = { outcome: "possible", candidateIds: answers.map((answer) => answer.faq.id) };
       }
+    }
+
+    // No FAQ the asker reads: the sections the same search found, each read and checked again.
+    if (!result) {
+      const passages = await relatedPassages(caps, found.sections);
+      result = passages.length > 0 ? { kind: "clarify", passages } : { kind: "out_of_scope" };
     }
 
     const { questionId } = await questions.recordAsk(

@@ -66,6 +66,7 @@ const answer = (id: string) => ({
     version: 4,
     question: `Question ${id}?`,
     answer: "<b>Twenty-five</b> days.",
+    underReview: true,
     status: "needs_review",
     score: 0.91,
   },
@@ -89,6 +90,7 @@ const shown = (id: string) => ({
   id,
   question: `Question ${id}?`,
   answer: "<b>Twenty-five</b> days.",
+  underReview: true,
   passages: [
     {
       title: "Leave",
@@ -118,7 +120,7 @@ describe("asking", () => {
   });
 
   it("checks the session before it reads the question", async () => {
-    askQuestion.mockResolvedValue({ kind: "not_answered" });
+    askQuestion.mockResolvedValue({ kind: "out_of_scope" });
     await askAction(null, form({ question: "How much leave?" }));
     expect(calls).toEqual(["session", "form:question"]);
     expect(askQuestion).toHaveBeenCalledWith(capabilities, "How much leave?");
@@ -140,7 +142,12 @@ describe("asking", () => {
       },
       { kind: "possible", questionId: "q1", faqs: [shown("a"), shown("b")] },
     ],
-    ["not_answered", { kind: "not_answered", groupId: "g1" }, { kind: "not_answered" }],
+    [
+      "clarify",
+      { kind: "clarify", passages: answer("a").passages, groupId: "g1" },
+      { kind: "clarify", passages: shown("a").passages },
+    ],
+    ["out_of_scope", { kind: "out_of_scope", groupId: "g1" }, { kind: "out_of_scope" }],
     ["invalid", { kind: "invalid", reason: "too_long" }, { kind: "invalid", reason: "too_long" }],
     ["limit", { kind: "limit", limit: 30, count: 30 }, { kind: "limit", limit: 30 }],
     ["busy", { kind: "busy" }, { kind: "busy" }],
@@ -153,6 +160,24 @@ describe("asking", () => {
       /needs_review|score|band|loweredBy|group|count|version|citation|policyId|sectionId|slug/,
     );
     expect(policyReads).not.toHaveBeenCalled();
+  });
+
+  it("sends underReview as a plain boolean, true only for true", async () => {
+    for (const [value, expected] of [
+      [true, true],
+      [false, false],
+      ["yes", false],
+      [1, false],
+      [undefined, false],
+    ] as const) {
+      const from = answer("a");
+      askQuestion.mockResolvedValue({
+        kind: "answered",
+        answer: { ...from, faq: { ...from.faq, underReview: value } },
+      });
+      const result = await askAction(null, form({ question: "How much leave?" }));
+      expect(result.kind === "answered" && result.faq.underReview).toBe(expected);
+    }
   });
 
   it("shows an ask that failed as unavailable, logging no words of it", async () => {

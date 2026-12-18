@@ -7,7 +7,7 @@ import { loadLocalEmbedder, type Embedder } from "../internal/embeddings";
 import { askLimitFrom, runAsk, runSettle } from "../internal/ask-runner";
 import { assertCapabilities, type Capabilities } from "../internal/policy";
 import { questionService } from "../internal/privileged/question-service";
-import type { Answer } from "./answers";
+import type { Answer, Passage } from "./answers";
 
 /*
  * A member's question to HR's FAQs, for the ask box. It always matches with the frozen bands and
@@ -18,14 +18,17 @@ import type { Answer } from "./answers";
  * is unavailable and nothing is recorded.
  *
  * A result carries evidence answers from answers.ts, built again for this asker: an FAQ's answer,
- * the policy passages it cites and the checked citations; never the FAQ's status, a score, a
- * band, a guard or a group.
+ * whether HR is reviewing it, the policy passages it cites and the checked citations; never a
+ * score, a band, a guard or a group. A question no FAQ the asker reads answers goes to HR, and
+ * the result is clarify, with the related policy passages the asker may read, or out_of_scope
+ * when there are none. Neither ever names an FAQ.
  */
 
 export type AskResult =
   | { kind: "answered"; answer: Answer }
   | { kind: "possible"; questionId: string; answers: Answer[] }
-  | { kind: "not_answered" }
+  | { kind: "clarify"; passages: Passage[] }
+  | { kind: "out_of_scope" }
   | { kind: "invalid"; reason: "too_short" | "too_long" }
   | { kind: "limit"; limit: number }
   | { kind: "busy" }
