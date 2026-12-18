@@ -18,8 +18,10 @@ answers carry weight: a wrong answer about leave, pay or a disciplinary rule can
 
 Generation stays off. `src/lib/answers/generation.ts` holds a typed setting, `{ enabled: false }`, and an answer
 generator interface whose only implementation generates nothing. The setting is checked when the module loads:
-switched on with no provider, importing the module throws an error that says why. The ask path imports it, so
-from then on the server cannot load the ask path with generation switched on and no provider. No environment variable can switch it on,
+switched on with no provider, importing the module throws an error that says why. The ask path imports it:
+`src/lib/data/internal/ask-runner.ts` imports the module when it loads and hands each evidence answer it builds to
+the disabled generator, whose empty result is not used. So the server cannot load the ask path with generation
+switched on and no provider. No environment variable can switch it on,
 and the module contains no provider package, key, endpoint or network code; a test checks each of these.
 
 ## Gates before it is switched on

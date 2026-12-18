@@ -574,6 +574,15 @@ export const matrix: Entry[] = [
     call: (fn, caps) => fn(caps as never, "a-question" as never, "maybe" as never),
     expect: everyone(allow(["kind"], (result) => (result as { kind: string }).kind === "refused")),
   },
+  // Whether an answer answered it: only the asker of an answered question may say, once; the
+  // question service's own refusals are pinned in tests/data/ask.test.ts.
+  {
+    module: "ask",
+    fn: "markQuestionHelpful",
+    case: "a mark with no yes or no: refused unresolved, refused to every member",
+    call: (fn, caps) => fn(caps as never, "not-a-question" as never, "maybe" as never),
+    expect: everyone(allow(["kind"], (result) => (result as { kind: string }).kind === "refused")),
+  },
   {
     module: "retrieval",
     fn: "hybridSearch",

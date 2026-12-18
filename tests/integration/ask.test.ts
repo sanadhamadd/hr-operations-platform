@@ -266,6 +266,7 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
       },
       { timeout: 60_000, interval: 2_000 },
     );
+    expect(Object.keys(posted.result!).sort()).toEqual(["faq", "kind", "questionId"]);
     const shown = posted.result!.faq as Record<string, unknown>;
     expect(Object.keys(shown).sort()).toEqual([
       "answer",
@@ -318,10 +319,15 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
     expect((await settle({ choice: "answered", faqId: forManagers.id })).result).toEqual({
       kind: "refused",
     });
-    expect((await settle({ choice: "answered", faqId: offered[1]! })).result).toEqual({
-      kind: "settled",
-      choice: "answered",
-    });
+    // A citations field sent with the choice is never read: the server builds the answer again.
+    const forged = JSON.stringify([{ kind: "faq", id: forManagers.id, version: 9 }]);
+    expect(
+      (await settle({ choice: "answered", faqId: offered[1]!, citations: forged })).result,
+    ).toEqual({ kind: "settled", choice: "answered" });
+    // Once a yes settles it, the asker may say whether it answered the question, once.
+    expect(
+      (await post(browser, "markAction", askPage, { questionId, helpful: "yes" })).result,
+    ).toEqual({ kind: "marked", helpful: true });
     expect((await settle({ choice: "sent_to_hr" })).result).toEqual({ kind: "refused" });
 
     const again = await ask(browser, possiblePhrase);
@@ -334,6 +340,51 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
         })
       ).result,
     ).toEqual({ kind: "settled", choice: "sent_to_hr" });
+  });
+
+  it("keeps whether an answer answered it once, refusing a second, a forged id or another member's alike", async () => {
+    const asker = await signedInBrowser(await createTestUser("employee", "ask-helpful"));
+    const other = await signedInBrowser(await createTestUser("employee", "ask-helpful-other"));
+    const answeredFor = async (browser: Browser) => {
+      let posted!: Posted;
+      await vi.waitFor(
+        async () => {
+          posted = await ask(browser, answeredPhrase);
+          expect(posted.result?.kind).toBe("answered");
+        },
+        { timeout: 60_000, interval: 2_000 },
+      );
+      return String(posted.result!.questionId);
+    };
+    const mark = (browser: Browser, questionId: string, helpful: string, origin?: string) =>
+      post(browser, "markAction", askPage, { questionId, helpful }, origin ? { origin } : {});
+
+    const yes = await answeredFor(asker);
+    const no = await answeredFor(asker);
+    const theirs = await answeredFor(other);
+
+    // From another site, before anything is read: the question stays unmarked.
+    expect((await mark(asker, yes, "yes", "https://evil.example")).result).toEqual({
+      kind: "forbidden",
+    });
+    expect((await mark(asker, yes, "yes")).result).toEqual({ kind: "marked", helpful: true });
+    expect((await mark(asker, no, "no")).result).toEqual({ kind: "marked", helpful: false });
+
+    const refusals = [
+      await mark(asker, yes, "no"),
+      await mark(asker, no, "yes"),
+      await mark(asker, randomUUID(), "yes"),
+      await mark(asker, "not-a-question", "yes"),
+      await mark(asker, theirs, "yes"),
+      await mark(asker, yes, "maybe"),
+    ];
+    for (const refused of refusals) {
+      expect(refused.status).toBe(200);
+      expect(refused.result).toEqual({ kind: "refused" });
+    }
+    expectNoInternals(refusals.map((refused) => refused.body).join("\n"));
+    // The other member's question was untouched by the forged mark: its asker may still answer.
+    expect((await mark(other, theirs, "no")).result).toEqual({ kind: "marked", helpful: false });
   });
 
   it("leaves no trace of an FAQ only managers read when an employee asks its question", async () => {
