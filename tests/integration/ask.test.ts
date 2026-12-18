@@ -356,15 +356,26 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
       );
       return String(posted.result!.questionId);
     };
-    const mark = (browser: Browser, questionId: string, helpful: string, origin?: string) =>
-      post(browser, "markAction", askPage, { questionId, helpful }, origin ? { origin } : {});
+    const mark = (
+      browser: Browser,
+      questionId: string,
+      helpful: string,
+      from: { origin?: string; site?: string } = {},
+    ) => post(browser, "markAction", askPage, { questionId, helpful }, from);
 
     const yes = await answeredFor(asker);
     const no = await answeredFor(asker);
     const theirs = await answeredFor(other);
 
-    // From another site, before anything is read: the question stays unmarked.
-    expect((await mark(asker, yes, "yes", "https://evil.example")).result).toEqual({
+    // From another site, before anything is read: the framework refuses another host's Origin,
+    // and the action's own check refuses a cross-site post that names this host.
+    const foreign = await mark(asker, yes, "yes", {
+      origin: "https://evil.example",
+      site: "cross-site",
+    });
+    expect(foreign.status).toBeGreaterThanOrEqual(400);
+    expect(foreign.result).toBeNull();
+    expect((await mark(asker, yes, "yes", { site: "cross-site" })).result).toEqual({
       kind: "forbidden",
     });
     expect((await mark(asker, yes, "yes")).result).toEqual({ kind: "marked", helpful: true });
