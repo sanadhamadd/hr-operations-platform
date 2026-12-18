@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
 import { bandRules, type Bands } from "@/lib/matching/bands";
 import { guardLogicVersion, type GuardName, type Guards } from "@/lib/matching/guards";
@@ -174,9 +175,37 @@ export function settingsHash(
 }
 
 /**
- * Where a run writes its result. Only the dev set writes a report into the repository; a run on
- * any other set, such as the holdout, must name a file outside it, so its one official result is
- * on record and never replaces the dev report.
+ * `path` with every symbolic link in it resolved, through its nearest existing folder when the
+ * file or its folders are not there yet, in lower case: the checkout lives on a case-insensitive
+ * file system, where "/Work/Repo" and "/work/repo" are the same folder.
+ */
+function comparable(path: string): string {
+  let existing = resolve(path);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return join(realpathSync(existing), ...rest).toLowerCase();
+    } catch {
+      const parent = dirname(existing);
+      if (parent === existing) return resolve(path).toLowerCase();
+      rest.unshift(basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+/** Whether `path` is the repository or anything inside it, links and letter case aside. */
+export function insideRepository(path: string, repository: string): boolean {
+  const target = comparable(path);
+  const root = comparable(repository);
+  return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+/**
+ * Where a run writes its result. Only the dev set writes a report into the repository, and only
+ * to its committed report: a file named with EVAL_OUT is always outside it, so a run can never
+ * replace a committed report or leave its result where it could be committed. A run on any
+ * other set, such as the holdout, must name one, so its one official result is on record.
  */
 export function resultPath({
   dev,
@@ -190,16 +219,18 @@ export function resultPath({
   devReport: string;
   repository: string;
 }): string {
-  if (dev) return requested ? resolve(requested) : devReport;
   if (!requested) {
+    if (dev) return devReport;
     throw new Error("A run on a set other than dev needs EVAL_OUT, a file outside the repository.");
   }
-  const path = resolve(requested);
-  const root = resolve(repository);
-  if (path === root || path.startsWith(root + sep)) {
-    throw new Error("A run on a set other than dev must write its result outside the repository.");
+  if (insideRepository(requested, repository)) {
+    throw new Error(
+      dev
+        ? "EVAL_OUT must name a file outside the repository; a dev run writes its committed report without it."
+        : "A run on a set other than dev must write its result outside the repository.",
+    );
   }
-  return path;
+  return resolve(requested);
 }
 
 /**
