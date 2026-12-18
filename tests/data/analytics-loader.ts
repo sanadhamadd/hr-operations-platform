@@ -5,13 +5,15 @@ import { helpfulPipeline, outcomesPipeline } from "@/lib/data/internal/analytics
 import { collections } from "@/lib/data/internal/collections";
 import { createMongoClient, type Db } from "@/lib/data/internal/connection";
 
+import { hostRefusal } from "../analytics/guard";
 import { createTestDatabase } from "./support";
 
 /*
  * What the analytics explain run (tests/analytics) needs from the data layer, which it may not
  * import itself: the pipelines as the application runs them, the window, and a fresh database
  * on the local container with every migration applied. The root URL never leaves this file; the
- * run sees only its host.
+ * run sees only its host. Neither function that connects does so unless that host is this
+ * machine's, whoever calls it.
  */
 
 export { analyticsWindow, collections, helpfulPipeline, outcomesPipeline };
@@ -21,9 +23,16 @@ export function containerHost(): string {
   return new URL(inject("mongoRootUrl")).hostname;
 }
 
-/** The databases on the container now. */
+/** The root URL, only when it names this machine; refused before any connection otherwise. */
+function localRootUrl(): string {
+  const refused = hostRefusal(containerHost());
+  if (refused) throw new Error(`Refused: ${refused}.`);
+  return inject("mongoRootUrl");
+}
+
+/** The databases on the local container now. */
 export async function databaseNames(): Promise<string[]> {
-  const client = createMongoClient(inject("mongoRootUrl"));
+  const client = createMongoClient(localRootUrl());
   try {
     const { databases } = await client.db("admin").admin().listDatabases({ nameOnly: true });
     return databases.map((database) => database.name);
@@ -42,6 +51,8 @@ export type ExplainDatabase = {
 
 /** A fresh database for `fileUrl`, created with every migration, as the data tests make theirs. */
 export async function createExplainDatabase(fileUrl: string): Promise<ExplainDatabase> {
+  // createTestDatabase connects with the same root URL: checked here first.
+  localRootUrl();
   const db = await createTestDatabase(fileUrl);
   const root = await db.as("root");
   const { insertedId } = await root.collection("idSource").insertOne({});
