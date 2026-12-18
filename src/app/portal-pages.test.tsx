@@ -8,7 +8,6 @@ import ChatPage from "@/app/(employee)/chat/page";
 import FormsPage from "@/app/(employee)/forms/page";
 import EmployeeLayout from "@/app/(employee)/layout";
 import RequestsPage from "@/app/(employee)/requests/page";
-import AnalyticsPage from "@/app/admin/analytics/page";
 import InboxPage from "@/app/admin/inbox/page";
 import AdminLayout from "@/app/admin/layout";
 import AdminIndexPage from "@/app/admin/page";
@@ -40,7 +39,6 @@ const employeePages: Record<string, AsyncPage> = {
 const adminPages: Record<string, AsyncPage> = {
   "/admin/inbox": InboxPage,
   "/admin/questions": QuestionsPage,
-  "/admin/analytics": AnalyticsPage,
 };
 
 const pagesByHref = { ...employeePages, ...adminPages };
@@ -52,6 +50,7 @@ const coveredElsewhere = [
   "/policies",
   "/faq",
   "/questions",
+  "/admin/analytics",
 ];
 const allNavItems = [...employeePortal.navigation, ...adminPortal.navigation];
 const navItems = allNavItems.filter((item) => !coveredElsewhere.includes(item.href));
