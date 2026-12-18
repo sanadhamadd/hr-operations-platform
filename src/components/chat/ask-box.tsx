@@ -83,6 +83,7 @@ const messages: Partial<Record<ChatResult["kind"], string>> = {
   out_of_scope: "This isn't something the assistant can answer, so your question has gone to HR.",
   refused: "We couldn't record that.",
   busy: "Your last question is still being answered. Please wait a moment.",
+  crowded: "Many questions are being asked right now. Please try again in a moment.",
   unavailable: "Asking isn't available right now. Please try again later.",
   forbidden: "This request was refused.",
 };

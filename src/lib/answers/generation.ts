@@ -41,7 +41,8 @@ export type Generation = {
   readonly enabled: boolean;
 };
 
-export const generation: Generation = { enabled: false };
+/** Frozen: no module can switch it at run time; a change is an edit here, checked when loaded. */
+export const generation: Generation = Object.freeze({ enabled: false });
 
 /**
  * `value`, refused unless it is exactly `{ enabled: boolean }` and generation is off: with no

@@ -85,22 +85,35 @@ function citationOf(value: unknown): Citation | null {
 
 /**
  * The citations that still hold for the asker: an FAQ the asker reads, not merged, at the version
- * cited; a section in the policy's current published version, at the version cited. The rest are
- * dropped, as are malformed ones and any past the first 50. Each policy is read once.
+ * cited; a section in the policy's current published version, at the version cited. When the
+ * list starts with an FAQ's citation, as an answer's does, a section is kept only if that FAQ
+ * links it now: an answer never cites a section another FAQ links. The rest are dropped, as are
+ * malformed ones and any past the first 50. Each policy is read once.
  */
 export async function checkCitations(caps: Capabilities, citations: unknown): Promise<Citation[]> {
   assertCapabilities(caps);
   if (!Array.isArray(citations)) return [];
   const policies = new Map<string, Promise<PublishedPolicy | null>>();
   const kept: Citation[] = [];
-  for (const value of citations.slice(0, citationLimit)) {
+  /** The sections the list's leading FAQ links, once it holds; null when the list has no FAQ. */
+  let linked: readonly { policyId: string; sectionId: string }[] | null = null;
+  for (const [index, value] of citations.slice(0, citationLimit).entries()) {
     const citation = citationOf(value);
     if (!citation) continue;
     if (citation.kind === "faq") {
       const faq = await getFaq(caps, citation.id);
-      if (faq && faq.redirectedFrom === null && faq.version === citation.version) {
-        kept.push(citation);
-      }
+      const holds = faq && faq.redirectedFrom === null && faq.version === citation.version;
+      if (holds) kept.push(citation);
+      // Only the first entry ties the sections; a lead FAQ that fails ties them to nothing.
+      if (index === 0) linked = holds ? faq.linkedSections : [];
+      continue;
+    }
+    if (
+      linked &&
+      !linked.some(
+        (link) => link.policyId === citation.policyId && link.sectionId === citation.sectionId,
+      )
+    ) {
       continue;
     }
     if (!policies.has(citation.policyId)) {

@@ -251,6 +251,22 @@ describe("checking citations", () => {
     expect(await checkCitations(employee, now.citations)).toEqual(now.citations);
   });
 
+  it("keeps a section only if the FAQ the list leads with links it", async () => {
+    const policy = await policyWith();
+    const both = await faqWith({ linkedSections: linksTo(policy, "A", "B") });
+    const [, sectionA, sectionB] = (await buildAnswer(employee, both.faqId))!.citations;
+    const onlyA = await faqWith({ linkedSections: linksTo(policy, "A") });
+    const lead: Citation = { kind: "faq", id: onlyA.faqId, version: onlyA.version };
+    // B is a real, current section, but this FAQ does not link it: an answer never cites it.
+    expect(await checkCitations(employee, [lead, sectionA, sectionB])).toEqual([lead, sectionA]);
+    // A lead FAQ that no longer holds ties the sections to nothing.
+    expect(
+      await checkCitations(employee, [{ ...lead, version: lead.version + 5 }, sectionA, sectionB]),
+    ).toEqual([]);
+    // A list with no FAQ citation, as related passages are, is checked section by section.
+    expect(await checkCitations(employee, [sectionA, sectionB])).toEqual([sectionA, sectionB]);
+  });
+
   it("keeps only well-formed citations, copied key by key, and at most 50", async () => {
     const policy = await policyWith();
     const { faqId, version } = await faqWith({ linkedSections: linksTo(policy, "A") });

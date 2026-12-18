@@ -3,9 +3,12 @@ import https from "node:https";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { buildAnswer } from "@/lib/data/access/answers";
 import { match, type MatchSettings } from "@/lib/data/access/matching";
 import {
   askLimitFrom,
+  askMatchCap,
+  askMatchCapFrom,
   defaultAskLimit,
   runAsk,
   runHelpful,
@@ -31,6 +34,7 @@ import {
   type QuestionService,
 } from "@/lib/data/internal/privileged/question-service";
 import { bands } from "@/lib/matching/bands";
+import { grouping } from "@/lib/matching/grouping";
 import { guards } from "@/lib/matching/guards";
 
 import {
@@ -56,6 +60,12 @@ vi.mock("@/lib/data/access/faqs", async (original) => {
     getFaq: (caps: Capabilities, id: string) =>
       unreadable.has(id) ? Promise.resolve(null) : actual.getFaq(caps, id),
   };
+});
+
+// Answers as built, watched: a settle refused before it builds anything makes no call here.
+vi.mock("@/lib/data/access/answers", async (original) => {
+  const actual = await original<typeof import("@/lib/data/access/answers")>();
+  return { ...actual, buildAnswer: vi.fn(actual.buildAnswer) };
 });
 
 /*
@@ -117,6 +127,8 @@ const oid = (id: string) => {
   const ObjectIdClass = (org.newId() as object).constructor as new (hex: string) => unknown;
   return new ObjectIdClass(id) as never;
 };
+/** The acting user the question service takes for a viewer. */
+const actingOf = (caps: Capabilities) => actingUser({ userId: caps.authUserId });
 const questionOf = (id: string) =>
   root.collection<Document>(collections.questions).findOne({ _id: id as never });
 
@@ -620,7 +632,7 @@ describe("what a question record cites", () => {
           faqId: first,
           citations: forged,
         } as never,
-        { questions: () => ({ settleAsk }) },
+        { questions: () => ({ settleAsk, offeredFaqIds: questions.offeredFaqIds }) },
       ),
     ).toEqual({ kind: "settled", choice: "answered" });
     const built = result.answers.find((answer) => answer.faq.id === first)!.citations;
@@ -650,7 +662,7 @@ describe("what a question record cites", () => {
       await runSettle(
         viewers.employee,
         { questionId: result.questionId, choice: "answered", faqId: offered },
-        { questions: () => ({ settleAsk }) },
+        { questions: () => ({ settleAsk, offeredFaqIds: questions.offeredFaqIds }) },
       ),
     ).toEqual({ kind: "settled", choice: "answered" });
     expect(settleAsk.mock.calls[0]![4]).toEqual({ embedder: null });
@@ -668,7 +680,7 @@ describe("what a question record cites", () => {
     await runSettle(
       viewers.employee,
       { questionId: result.questionId, choice: "answered", faqId: offered },
-      { questions: () => ({ settleAsk }) },
+      { questions: () => ({ settleAsk, offeredFaqIds: questions.offeredFaqIds }) },
     );
     expect(settleAsk.mock.calls[0]![4]).toEqual({ embedder: null });
     expect(await storedCitations(result.questionId)).toBeUndefined();
@@ -884,13 +896,18 @@ describe("refusing an ask before it costs anything", () => {
     stuck.release();
   });
 
-  it("tells a member to wait while this process runs as many matches as it may", async () => {
+  it("tells a member the box is crowded while this process runs as many matches as it may", async () => {
     const stuck = heldEmbedder();
     const first = dependencies({ embedder: async () => stuck.embedder, matchCap: 1 });
     const running = runAsk(viewers.employee, "numbat stationery order", first.deps);
     await vi.waitFor(() => expect(stuck.started()).toBe(1));
     const other = dependencies({ matchCap: 1 });
+    // Other members' asks fill the cap: crowded, not the per-member busy.
     expect(await runAsk(viewers.colleague, "numbat stationery order", other.deps)).toEqual({
+      kind: "crowded",
+    });
+    // The member whose ask is running is still told their own question is being answered.
+    expect(await runAsk(viewers.employee, "numbat stationery order", other.deps)).toEqual({
       kind: "busy",
     });
     expect(other.recordAsk).not.toHaveBeenCalled();
@@ -913,7 +930,7 @@ describe("refusing an ask before it costs anything", () => {
     );
     const other = dependencies({ matchCap: 1 });
     expect(await runAsk(viewers.colleague, "dingo bicycle storage", other.deps)).toEqual({
-      kind: "busy",
+      kind: "crowded",
     });
     stuck.release();
     await vi.waitFor(async () =>
@@ -948,6 +965,130 @@ describe("refusing an ask before it costs anything", () => {
     ]);
     expect(fetcher).not.toHaveBeenCalled();
     for (const request of requests) expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("settling a possible match safely", () => {
+  /** A possible match of the employee's, with the FAQs it offered. */
+  async function possibleOf(phrasing: string) {
+    await embeddedFaq(phrasing);
+    await embeddedFaq(`${phrasing} form`);
+    const result = await runAsk(
+      viewers.employee,
+      phrasing,
+      dependencies({ settings: openBand }).deps,
+    );
+    if (result.kind !== "possible") throw new Error(`Expected possible, got ${result.kind}.`);
+    return { questionId: result.questionId, offered: result.answers.map((a) => a.faq.id) };
+  }
+  const built = vi.mocked(buildAnswer);
+
+  it("refuses an FAQ that was not offered, another's question and a settled one, building nothing", async () => {
+    const { questionId, offered } = await possibleOf("wombat car park permit");
+    const elsewhere = await embeddedFaq("wombat car park permit renewal fee");
+    expect(offered).not.toContain(elsewhere);
+    const settle = { questions: () => questions };
+    built.mockClear();
+    for (const [caps, faqId] of [
+      [viewers.employee, elsewhere],
+      [viewers.colleague, offered[0]!],
+      [viewers.employee, "0123456789abcdef01234567"],
+    ] as const) {
+      expect(await runSettle(caps, { questionId, choice: "answered", faqId }, settle)).toEqual({
+        kind: "refused",
+      });
+    }
+    expect(
+      await runSettle(viewers.colleague, { questionId, choice: "sent_to_hr" }, settle),
+    ).toEqual({ kind: "refused" });
+    expect(built).not.toHaveBeenCalled();
+    expect(await questionOf(questionId)).toMatchObject({ outcome: "possible" });
+
+    // Settled once, the question is no longer possible: a second settle builds nothing either.
+    expect(
+      await runSettle(
+        viewers.employee,
+        { questionId, choice: "answered", faqId: offered[0] },
+        settle,
+      ),
+    ).toEqual({ kind: "settled", choice: "answered" });
+    built.mockClear();
+    expect(
+      await runSettle(
+        viewers.employee,
+        { questionId, choice: "answered", faqId: offered[1] },
+        settle,
+      ),
+    ).toEqual({ kind: "refused" });
+    expect(built).not.toHaveBeenCalled();
+  });
+
+  it("holds the member while a settle runs, so settles sent together embed once and an ask waits", async () => {
+    const { questionId } = await possibleOf("echidna gym membership");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const embedder = vi.fn(async () => {
+      await held;
+      return fake;
+    });
+    // Grouping by meaning on, so a settle sent to HR waits for the model.
+    const settle = {
+      questions: () => questions,
+      embedder,
+      grouping: { ...grouping, model: fake.model, joinThreshold: 0.9 },
+    };
+    const first = runSettle(viewers.employee, { questionId, choice: "sent_to_hr" }, settle);
+    await vi.waitFor(() => expect(embedder).toHaveBeenCalledTimes(1));
+    expect(await runSettle(viewers.employee, { questionId, choice: "sent_to_hr" }, settle)).toEqual(
+      { kind: "busy" },
+    );
+    expect(await runAsk(viewers.employee, "echidna gym membership", dependencies().deps)).toEqual({
+      kind: "busy",
+    });
+    release();
+    expect(await first).toEqual({ kind: "settled", choice: "sent_to_hr" });
+    expect(embedder).toHaveBeenCalledTimes(1);
+    expect(await questionOf(questionId)).toMatchObject({ outcome: "sent_to_hr" });
+    // Freed once it ends: the member asks again.
+    expect(
+      (await runAsk(viewers.employee, "echidna gym membership", dependencies().deps)).kind,
+    ).not.toBe("busy");
+  });
+
+  it("offers the question's FAQs only to its asker, and only while it is possible", async () => {
+    const { questionId, offered } = await possibleOf("platypus parking garage");
+    expect(await questions.offeredFaqIds(actingOf(viewers.employee), questionId)).toEqual(offered);
+    expect(await questions.offeredFaqIds(actingOf(viewers.colleague), questionId)).toBeNull();
+    expect(await questions.offeredFaqIds(actingOf(viewers.employee), "not-a-uuid")).toBeNull();
+    expect(
+      await questions.offeredFaqIds(
+        actingOf(viewers.employee),
+        "00000000-0000-4000-8000-000000000000",
+      ),
+    ).toBeNull();
+    await questions.settleAsk(actingOf(viewers.employee), questionId, "sent_to_hr");
+    expect(await questions.offeredFaqIds(actingOf(viewers.employee), questionId)).toBeNull();
+  });
+});
+
+describe("the match cap's setting", () => {
+  it("defaults to 4 and takes only a whole number from 1 to 32", () => {
+    expect(askMatchCap).toBe(4);
+    expect(askMatchCapFrom(undefined)).toBe(4);
+    expect(askMatchCapFrom(" ")).toBe(4);
+    expect(askMatchCapFrom("1")).toBe(1);
+    expect(askMatchCapFrom(" 32 ")).toBe(32);
+    for (const wrong of ["0", "33", "-1", "4.5", "1e1", "four", "x"]) {
+      expect(askMatchCapFrom(wrong)).toBeNull();
+    }
+  });
+
+  it("makes asking unavailable when it is set wrongly, before anything runs", async () => {
+    const { deps, recordAsk } = dependencies({ matchCap: null });
+    expect(await runAsk(viewers.employee, "kookaburra office plants", deps)).toEqual({
+      kind: "unavailable",
+    });
+    expect(recordAsk).not.toHaveBeenCalled();
   });
 });
 

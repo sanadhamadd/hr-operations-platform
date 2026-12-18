@@ -521,6 +521,24 @@ describe("reading policies", () => {
     expect(await reads.getPublishedPolicy(employeeCaps, "Not A Slug")).toBeNull();
   });
 
+  it("pass over a policy whose published pointer is null, as if it had none", async () => {
+    // The validator refuses a null pointer; one written past it must still not break the reads.
+    const nullSlug = slug();
+    const nullId = objectId();
+    await root
+      .collection(collections.policies)
+      .insertOne(
+        { _id: nullId, slug: nullSlug, title: "Null pointer", published: null, ...tracked() },
+        { bypassDocumentValidation: true },
+      );
+    const listed = await reads.listPublishedPolicies(employeeCaps);
+    expect(listed.map((policy) => policy.id)).not.toContain(String(nullId));
+    expect(listed.map((policy) => policy.id)).toContain(publishedId);
+    expect(await reads.getPublishedPolicy(employeeCaps, nullSlug)).toBeNull();
+    expect(await reads.getPublishedPolicyById(employeeCaps, String(nullId))).toBeNull();
+    expect((await reads.getPublishedPolicyById(employeeCaps, publishedId))?.number).toBe(1);
+  });
+
   it("show HR every policy with its draft and history", async () => {
     const listed = await reads.listPolicies(hrCaps);
     expect(listed.find((policy) => policy.id === publishedId)).toMatchObject({
