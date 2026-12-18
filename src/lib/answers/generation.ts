@@ -1,10 +1,10 @@
 /*
  * Whether answers are written by a language model. Off: an answer is only stored, published text,
  * the FAQ's answer and the policy passages it cites. There is no provider here, so the only
- * generator is one that generates nothing, and switching generation on fails as soon as this
- * module loads. The setting lives in this file alone: no environment variable can switch it on.
- * The gates generation must pass before it is switched on are in
- * docs/decisions/0003-answer-generation.md.
+ * generator is one that generates nothing. The setting is checked when this module loads, so
+ * importing it with generation switched on throws. The setting lives in this file alone: no
+ * environment variable can switch it on. The gates generation must pass before it is switched on
+ * are in docs/decisions/0003-answer-generation.md.
  */
 
 /** A source an answer cites, by the version it was read at. */
@@ -77,7 +77,8 @@ export function answerGenerator(setting: unknown = generation): AnswerGenerator 
   return disabledGenerator;
 }
 
-// Checked when the module loads, so a server with generation switched on fails at startup.
+// Checked when the module loads: anything that imports this module with generation switched on
+// and no provider fails to load.
 checkedGeneration(generation);
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

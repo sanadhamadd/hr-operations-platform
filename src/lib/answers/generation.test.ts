@@ -1,5 +1,7 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -12,8 +14,8 @@ import {
 } from "./generation";
 
 const folder = join(process.cwd(), "src", "lib", "answers");
-/** Every file of the module that is not a test, with its source. */
-const sources = readdirSync(folder)
+/** Every file of the module that is not a test, in any subfolder, with its source. */
+const sources = readdirSync(folder, { recursive: true, encoding: "utf8" })
   .filter((name) => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name))
   .map((name) => ({ name, source: readFileSync(join(folder, name), "utf8") }));
 
@@ -75,9 +77,23 @@ describe("the generation switch", () => {
     }
   });
 
-  it("checks the setting when the module loads, so a server switched on fails at startup", () => {
+  it("checks the setting when the module loads, so importing it switched on throws", async () => {
     const [own] = sources.filter((file) => file.name === "generation.ts");
-    expect(own?.source).toMatch(/^checkedGeneration\(generation\);$/m);
+    const switchedOn = own!.source.replace(
+      "export const generation: Generation = { enabled: false };",
+      "export const generation: Generation = { enabled: true };",
+    );
+    expect(switchedOn).not.toBe(own!.source);
+    const scratch = mkdtempSync(join(tmpdir(), "generation-"));
+    try {
+      const copy = join(scratch, "generation.ts");
+      writeFileSync(copy, switchedOn);
+      await expect(import(/* @vite-ignore */ pathToFileURL(copy).href)).rejects.toThrow(
+        "Answer generation is switched on, but no provider is configured",
+      );
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   it("is never switched on by an environment variable", async () => {
@@ -104,14 +120,19 @@ describe("the generation module", () => {
   });
 
   it("imports nothing but its own files: no provider package and no network code", () => {
-    for (const { source } of sources) {
+    for (const { name, source } of sources) {
       const imported = [
         ...source.matchAll(/\bfrom\s+["']([^"']+)["']/g),
         ...source.matchAll(/\bimport\s*\(\s*["']([^"']+)["']/g),
         ...source.matchAll(/\bimport\s+["']([^"']+)["']/g),
         ...source.matchAll(/\brequire\s*\(\s*["']([^"']+)["']/g),
       ].map((found) => found[1]!);
-      expect(imported.filter((name) => !name.startsWith("./"))).toEqual([]);
+      const outside = imported.filter(
+        (path) =>
+          !/^\.\.?\//.test(path) ||
+          relative(folder, resolve(folder, dirname(name), path)).startsWith(".."),
+      );
+      expect(outside).toEqual([]);
     }
   });
 
