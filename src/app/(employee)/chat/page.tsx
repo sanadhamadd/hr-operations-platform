@@ -4,7 +4,7 @@ import { AskBox } from "@/components/chat/ask-box";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 
-import { askAction, settleAction } from "./actions";
+import { askAction, markAction, settleAction } from "./actions";
 
 export const metadata: Metadata = { title: "Chat" };
 
@@ -17,7 +17,7 @@ export default async function ChatPage() {
         title="Chat"
         description="Ask a question about HR policies. Answers come from HR's published FAQs; a question they don't answer goes to HR."
       />
-      <AskBox ask={askAction} settle={settleAction} />
+      <AskBox ask={askAction} settle={settleAction} mark={markAction} />
     </>
   );
 }

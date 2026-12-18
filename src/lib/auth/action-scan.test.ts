@@ -86,9 +86,11 @@ export const plainActionNames: readonly string[] = [
   "createPolicyAction",
   "savePolicyDraftAction",
   "discardPolicyDraftAction",
-  // A member's question and their answer to a possible match: their own words, nobody else's.
+  // A member's question, their answer to a possible match and whether an answer answered it:
+  // their own words and their own question, nobody else's.
   "askAction",
   "settleAction",
+  "markAction",
 ];
 
 const dataAccess = /^(?:@\/lib\/data\/access|(?:\.\.\/)+(?:lib\/)?data\/access)(?:\/|$)/;

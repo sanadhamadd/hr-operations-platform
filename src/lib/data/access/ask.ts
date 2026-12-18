@@ -4,7 +4,7 @@ import { bands } from "@/lib/matching/bands";
 import { guards } from "@/lib/matching/guards";
 
 import { loadLocalEmbedder, type Embedder } from "../internal/embeddings";
-import { askLimitFrom, runAsk, runSettle } from "../internal/ask-runner";
+import { askLimitFrom, runAsk, runHelpful, runSettle } from "../internal/ask-runner";
 import { assertCapabilities, type Capabilities } from "../internal/policy";
 import { questionService } from "../internal/privileged/question-service";
 import type { Answer, Passage } from "./answers";
@@ -25,7 +25,7 @@ import type { Answer, Passage } from "./answers";
  */
 
 export type AskResult =
-  | { kind: "answered"; answer: Answer }
+  | { kind: "answered"; questionId: string; answer: Answer }
   | { kind: "possible"; questionId: string; answers: Answer[] }
   | { kind: "clarify"; passages: Passage[] }
   | { kind: "out_of_scope" }
@@ -33,6 +33,9 @@ export type AskResult =
   | { kind: "limit"; limit: number }
   | { kind: "busy" }
   | { kind: "unavailable" };
+
+export type HelpfulResult =
+  { kind: "marked"; helpful: boolean } | { kind: "refused" } | { kind: "unavailable" };
 
 export type SettleResult =
   | { kind: "settled"; choice: "answered" | "sent_to_hr" }
@@ -103,6 +106,19 @@ export async function settleQuestion(
     { questionId, choice, faqId },
     { questions: questionService, embedder: askEmbedder },
   );
+}
+
+/**
+ * The asker's yes or no to "Was this answered?" for a question of theirs that was answered: kept
+ * once, and refused alike for a second answer, another member's question or a forged id.
+ */
+export async function markQuestionHelpful(
+  caps: Capabilities,
+  questionId: unknown,
+  helpful: unknown,
+): Promise<HelpfulResult> {
+  assertCapabilities(caps);
+  return runHelpful(caps, { questionId, helpful }, { questions: questionService });
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
