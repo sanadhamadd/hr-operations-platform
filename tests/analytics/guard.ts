@@ -26,6 +26,31 @@ export function hostRefusal(host: string): string | null {
     : "the container is not on this machine (127.0.0.1, localhost or ::1)";
 }
 
+/**
+ * Why the run must not connect with `url`, or null when it may: its one host must be this
+ * machine's and reached directly. A replica set, or a connection that may discover other members,
+ * could reach a server elsewhere even from a local seed address.
+ */
+export function urlRefusal(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "the root URL cannot be read";
+  }
+  if (parsed.protocol !== "mongodb:") return "the root URL is not a plain mongodb:// URL";
+  const remote = hostRefusal(parsed.hostname);
+  if (remote) return remote;
+  const options = new Map(
+    [...parsed.searchParams].map(([key, value]) => [key.toLowerCase(), value]),
+  );
+  if (options.has("replicaset")) return "the root URL names a replica set";
+  if (options.get("directconnection") !== "true") {
+    return "the root URL does not set directConnection=true";
+  }
+  return null;
+}
+
 /** Why the run must not seed this database, or null when it may. */
 export function refusal({ host, name, before, questions }: GuardInput): string | null {
   const remote = hostRefusal(host);

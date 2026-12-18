@@ -22,7 +22,7 @@ import {
 import { dropTestDatabase, setUpDatabase } from "@/lib/data/internal/setup";
 
 import { rootUrlFromEnvironment } from "./environment";
-import { testDatabaseName } from "./support";
+import { createTestDatabase, testDatabaseName } from "./support";
 
 const file = (name: string) => join(mkdtempSync(join(tmpdir(), "hr-setup-")), name);
 
@@ -272,6 +272,38 @@ describe("data:setup end to end", () => {
       }
     },
   );
+});
+
+describe("a test database whose setup fails partway", () => {
+  it("is dropped with its users and roles, and the setup's own error is thrown", async () => {
+    const root = createMongoClient(rootUrlFromEnvironment());
+    const names = async () =>
+      (await root.db("admin").admin().listDatabases({ nameOnly: true })).databases
+        .map((database) => database.name)
+        .filter((name) => name.startsWith("test_data_setup_partial_"));
+    try {
+      const before = await names();
+      const failing = {
+        id: 1,
+        name: "a migration that fails after writing",
+        async up(db: { collection: (name: string) => { insertOne: (doc: object) => unknown } }) {
+          await db.collection("partial").insertOne({ made: true });
+          throw new Error("planned failure");
+        },
+      };
+      await expect(
+        createTestDatabase(import.meta.url, { tag: "partial", migrations: [failing as never] }),
+      ).rejects.toThrow(/Migration 1 .* failed/);
+      expect(await names()).toEqual(before);
+      const users = await root
+        .db("admin")
+        .collection("system.users")
+        .countDocuments({ db: { $regex: "^test_data_setup_partial_" } });
+      expect(users).toBe(0);
+    } finally {
+      await root.close();
+    }
+  });
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

@@ -324,6 +324,20 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
     expect(
       (await settle({ choice: "answered", faqId: offered[1]!, citations: forged })).result,
     ).toEqual({ kind: "settled", choice: "answered" });
+    // What was kept, as the asker's own page reads it back from the store: answered, with an
+    // answer that has neither changed nor gone, and nothing of the FAQ the forged field named. This
+    // page cannot show which citations were stored (a forged one at a higher version looks the
+    // same here), and this suite reaches the store only through the application, so the stored
+    // citations themselves are pinned by the data tests of the question service.
+    const mine = (await browser.get("/questions")).body;
+    const item = mine.slice(
+      mine.indexOf(possiblePhrase),
+      mine.indexOf("</li>", mine.indexOf(possiblePhrase)),
+    );
+    expect(item).toContain("Answered,");
+    expect(item).not.toContain("This answer has changed");
+    expect(item).not.toContain("no longer available");
+    expect(mine).not.toContain(`${possiblePhrase} as a manager`);
     // Once a yes settles it, the asker may say whether it answered the question, once.
     expect(
       (await post(browser, "markAction", askPage, { questionId, helpful: "yes" })).result,
