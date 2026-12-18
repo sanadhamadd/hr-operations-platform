@@ -1,7 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -86,11 +86,17 @@ describe("the generation switch", () => {
     expect(switchedOn).not.toBe(own!.source);
     const scratch = mkdtempSync(join(tmpdir(), "generation-"));
     try {
-      const copy = join(scratch, "generation.ts");
+      const copy = join(scratch, "generation.mts");
       writeFileSync(copy, switchedOn);
-      await expect(import(/* @vite-ignore */ pathToFileURL(copy).href)).rejects.toThrow(
+      // A fresh Node process loads the switched-on copy as a server would, and must fail to load.
+      const loaded = spawnSync(process.execPath, [copy], { encoding: "utf8" });
+      expect(loaded.status).not.toBe(0);
+      expect(loaded.stderr).toContain(
         "Answer generation is switched on, but no provider is configured",
       );
+      // The unchanged module loads cleanly the same way, so the failure is the check and not Node.
+      writeFileSync(copy, own!.source);
+      expect(spawnSync(process.execPath, [copy], { encoding: "utf8" }).status).toBe(0);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
