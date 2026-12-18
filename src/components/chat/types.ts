@@ -1,11 +1,13 @@
-import type { FaqLink } from "@/components/faq/faq-view";
-
 /*
- * What the ask box's actions return to the browser, and all of it: an FAQ's id, question, answer
- * and policy links, never its status, a score, a band or a group. The action tests pin these keys.
+ * What the ask box's actions return to the browser, and all of it: an FAQ's id, question and
+ * answer, and the policy passages it cites, each with its policy's title, the section's heading
+ * and body, and a link to the section; never a status, a score, a band, a group or a version id.
+ * The action tests pin these keys.
  */
 
-export type ShownFaq = { id: string; question: string; answer: string; links: FaqLink[] };
+export type ShownPassage = { title: string; heading: string; body: string; href: string };
+
+export type ShownFaq = { id: string; question: string; answer: string; passages: ShownPassage[] };
 
 export type ChatResult =
   | { kind: "answered"; faq: ShownFaq }

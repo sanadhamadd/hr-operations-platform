@@ -1,11 +1,11 @@
 "use server";
 
-import { linkedPolicyIds, linksOf } from "@/components/faq/faq-view";
 import type { ChatResult, ShownFaq } from "@/components/chat/types";
+import { sectionAnchor } from "@/components/policies/policy-view";
 import { sameOriginAction } from "@/lib/auth/request-origin";
 import { requireEmployeeAccess } from "@/lib/auth/session";
-import { askQuestion, settleQuestion, type AskFaq } from "@/lib/data/access/ask";
-import { getPublishedPolicy, listPublishedPolicies } from "@/lib/data/access/policies";
+import type { Answer } from "@/lib/data/access/answers";
+import { askQuestion, settleQuestion } from "@/lib/data/access/ask";
 
 /*
  * The ask box's actions. Each, in this order: refuses a post from another site (statement 1),
@@ -14,26 +14,21 @@ import { getPublishedPolicy, listPublishedPolicies } from "@/lib/data/access/pol
  * data layer adds later reaches the browser unnoticed.
  */
 
-type Capabilities = Awaited<ReturnType<typeof requireEmployeeAccess>>["capabilities"];
-
-/** The FAQs as the browser shows them, with links only to published policy sections. */
-async function shown(caps: Capabilities, faqs: readonly AskFaq[]): Promise<ShownFaq[]> {
-  const linked = linkedPolicyIds(faqs);
-  const published = linked.size > 0 ? await listPublishedPolicies(caps) : [];
-  const policies = (
-    await Promise.all(
-      published
-        .filter((policy) => linked.has(policy.id))
-        .map((policy) => getPublishedPolicy(caps, policy.slug)),
-    )
-  ).filter((policy) => policy !== null);
-  return faqs.map((faq) => ({
-    id: faq.id,
-    question: faq.question,
-    answer: faq.answer,
-    links: linksOf(faq, policies).map(({ href, label }) => ({ href, label })),
-  }));
-}
+/**
+ * An evidence answer as the browser shows it. The data layer built it for this asker and checked
+ * its citations, so its passages are from each policy's current published version.
+ */
+const shown = (answer: Answer): ShownFaq => ({
+  id: answer.faq.id,
+  question: answer.faq.question,
+  answer: answer.faq.answer,
+  passages: answer.passages.map((passage) => ({
+    title: passage.title,
+    heading: passage.heading,
+    body: passage.body,
+    href: `/policies/${passage.slug}#${sectionAnchor(passage.sectionId)}`,
+  })),
+});
 
 /** Logs that an action failed, by the error's name alone: never the question's words. */
 const failed = (action: string, error: unknown) =>
@@ -45,15 +40,13 @@ export async function askAction(_previous: unknown, form: FormData): Promise<Cha
   try {
     const result = await askQuestion(capabilities, form.get("question"));
     switch (result.kind) {
-      case "answered": {
-        const [faq] = await shown(capabilities, [result.faq]);
-        return { kind: "answered", faq: faq! };
-      }
+      case "answered":
+        return { kind: "answered", faq: shown(result.answer) };
       case "possible":
         return {
           kind: "possible",
           questionId: result.questionId,
-          faqs: await shown(capabilities, result.faqs),
+          faqs: result.answers.map(shown),
         };
       case "invalid":
         return { kind: "invalid", reason: result.reason };

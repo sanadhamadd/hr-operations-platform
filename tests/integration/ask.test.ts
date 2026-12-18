@@ -108,7 +108,9 @@ const ask = (browser: Browser, question: string) =>
 
 /** What the browser must never be sent about a match. */
 function expectNoInternals(body: string) {
-  expect(body).not.toMatch(/needs_review|"score"|"band"|loweredBy|candidateIds|groupId|"status"/);
+  expect(body).not.toMatch(
+    /needs_review|"score"|"band"|loweredBy|candidateIds|groupId|"status"|"versionId"|"citations"/,
+  );
 }
 
 let employeeBrowser: Browser;
@@ -248,7 +250,7 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
     });
   }, 300_000);
 
-  it("answers a clear question with the FAQ and its policy link, and nothing internal", async () => {
+  it("answers a clear question with the FAQ and its cited passage, and nothing internal", async () => {
     const browser = await signedInBrowser(await createTestUser("employee", "ask-answered"));
     // The vector index catches up with the indexer on its own time.
     let posted!: Posted;
@@ -260,12 +262,14 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
       { timeout: 60_000, interval: 2_000 },
     );
     const shown = posted.result!.faq as Record<string, unknown>;
-    expect(Object.keys(shown).sort()).toEqual(["answer", "id", "links", "question"]);
+    expect(Object.keys(shown).sort()).toEqual(["answer", "id", "passages", "question"]);
     expect(shown.id).toBe(answered.id);
-    expect(shown.links).toEqual([
+    expect(shown.passages).toEqual([
       {
+        title: `Lockers ${topic}`,
+        heading: "Bicycles",
+        body: "Lockers are free.",
         href: `/policies/${policy.slug}#s-${policy.sectionId}`,
-        label: `Lockers ${topic}: Bicycles`,
       },
     ]);
     expectNoInternals(posted.body);
