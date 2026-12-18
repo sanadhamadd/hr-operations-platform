@@ -77,11 +77,19 @@ describe("the generation switch", () => {
     }
   });
 
+  it("keeps the setting frozen, so no module can switch it on at run time", () => {
+    expect(Object.isFrozen(generation)).toBe(true);
+    expect(() => {
+      (generation as { enabled: boolean }).enabled = true;
+    }).toThrow(TypeError);
+    expect(generation.enabled).toBe(false);
+  });
+
   it("checks the setting when the module loads, so importing it switched on throws", async () => {
     const [own] = sources.filter((file) => file.name === "generation.ts");
     const switchedOn = own!.source.replace(
-      "export const generation: Generation = { enabled: false };",
-      "export const generation: Generation = { enabled: true };",
+      "export const generation: Generation = Object.freeze({ enabled: false });",
+      "export const generation: Generation = Object.freeze({ enabled: true });",
     );
     expect(switchedOn).not.toBe(own!.source);
     const scratch = mkdtempSync(join(tmpdir(), "generation-"));

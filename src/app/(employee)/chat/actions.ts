@@ -59,6 +59,7 @@ export async function askAction(_previous: unknown, form: FormData): Promise<Cha
         return { kind: "clarify", passages: result.passages.map(shownPassage) };
       case "out_of_scope":
       case "busy":
+      case "crowded":
       case "unavailable":
         return { kind: result.kind };
     }

@@ -4,7 +4,13 @@ import { bands } from "@/lib/matching/bands";
 import { guards } from "@/lib/matching/guards";
 
 import { loadLocalEmbedder, type Embedder } from "../internal/embeddings";
-import { askLimitFrom, runAsk, runHelpful, runSettle } from "../internal/ask-runner";
+import {
+  askLimitFrom,
+  askMatchCapFrom,
+  runAsk,
+  runHelpful,
+  runSettle,
+} from "../internal/ask-runner";
 import { assertCapabilities, type Capabilities } from "../internal/policy";
 import { questionService } from "../internal/privileged/question-service";
 import type { Answer, Passage } from "./answers";
@@ -32,6 +38,8 @@ export type AskResult =
   | { kind: "invalid"; reason: "too_short" | "too_long" }
   | { kind: "limit"; limit: number }
   | { kind: "busy" }
+  /** Too many questions being matched in this process at once: other members' asks, not theirs. */
+  | { kind: "crowded" }
   | { kind: "unavailable" };
 
 export type HelpfulResult =
@@ -40,6 +48,8 @@ export type HelpfulResult =
 export type SettleResult =
   | { kind: "settled"; choice: "answered" | "sent_to_hr" }
   | { kind: "refused" }
+  /** Another ask or settle of the same member is still running. */
+  | { kind: "busy" }
   | { kind: "unavailable" };
 
 let embedder: Promise<Embedder | null> | undefined;
@@ -79,6 +89,18 @@ function dailyLimit(): number | null {
   return limit;
 }
 
+let capWarned = false;
+
+/** ASK_MATCH_CAP, or null when it is set to anything but a whole number from 1 to 32. */
+function matchCap(): number | null {
+  const cap = askMatchCapFrom(process.env.ASK_MATCH_CAP);
+  if (cap === null && !capWarned) {
+    capWarned = true;
+    console.error("ASK_MATCH_CAP is not a whole number from 1 to 32; asking is unavailable.");
+  }
+  return cap;
+}
+
 /** Matches the viewer's question, records it, and returns what the asker may see. */
 export async function askQuestion(caps: Capabilities, text: unknown): Promise<AskResult> {
   assertCapabilities(caps);
@@ -87,6 +109,7 @@ export async function askQuestion(caps: Capabilities, text: unknown): Promise<As
     settings: { bands, guards },
     questions: questionService,
     dailyLimit: dailyLimit(),
+    matchCap: matchCap(),
   });
 }
 
