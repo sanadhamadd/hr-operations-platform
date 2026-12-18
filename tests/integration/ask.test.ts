@@ -335,7 +335,7 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
       .slice(mine.indexOf(possiblePhrase), mine.indexOf("</li>", mine.indexOf(possiblePhrase)))
       .replace(/<!-- -->/g, "");
     expect(item).toContain("Answered,");
-    expect(item).not.toContain("This answer has changed");
+    expect(item).not.toContain("changed");
     expect(item).not.toContain("no longer available");
     expect(mine).not.toContain(`${possiblePhrase} as a manager`);
     // Once a yes settles it, the asker may say whether it answered the question, once.
