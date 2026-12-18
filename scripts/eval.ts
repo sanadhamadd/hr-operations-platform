@@ -6,6 +6,7 @@
  * only the metrics. The vector retriever reads the committed embeddings cache; with
  * --refresh-embeddings the fetched local model fills it instead. `npm run eval -- --compare`
  * writes tests/eval/reports/comparison.md from the committed dev reports, without a database.
+ * `--retriever answers` runs the answer evaluation, which takes the dev set only.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -49,6 +50,11 @@ try {
   const file = join("tests", "eval", `${retriever}.eval.ts`);
   if (!/^[a-z]+$/.test(retriever) || !existsSync(file)) {
     throw new Error(`There is no ${retriever} retriever to evaluate.`);
+  }
+  if (retriever === "answers" && (args.includes("--holdout") || args.includes("--set"))) {
+    throw new Error(
+      "The answer evaluation runs on the dev set only; it takes no --holdout or --set.",
+    );
   }
   const set = option("--set");
   const out = option("--out");
