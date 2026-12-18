@@ -1,0 +1,27 @@
+.section {
+  margin-block: 2rem;
+  max-width: 56rem;
+}
+
+.note {
+  color: #475467;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 0.5rem;
+  border-bottom: 1px solid #eaecf0;
+}
+
+.table td.figure,
+.table th.figure {
+  text-align: right;
+}
+
+/* Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. */
