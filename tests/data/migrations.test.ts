@@ -199,7 +199,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -218,7 +218,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -235,7 +235,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
     ]);
   });
 });
@@ -280,7 +280,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20],
+      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -337,7 +337,7 @@ describe("migration 13", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [13, 14, 15, 16, 17, 18, 19, 20],
+      applied: [13, 14, 15, 16, 17, 18, 19, 20, 21],
     });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
@@ -831,7 +831,12 @@ describe("migration 20", () => {
       { _id: uuid(4), askedOn: day, outcome: "sent_to_hr", groupId: uuid(90) },
     ];
     await questions.insertMany(before as never);
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [20] });
+    await expect(
+      applyMigrations(
+        db.admin,
+        migrations.filter((migration) => migration.id <= 20),
+      ),
+    ).resolves.toEqual({ applied: [20] });
     expect(await questions.find({}, { sort: { _id: 1 } }).toArray()).toEqual(before);
 
     const faq = { kind: "faq", faqId, version: 3 };
@@ -880,6 +885,23 @@ describe("migration 20", () => {
         questions.insertOne({ _id: uuid(30 + index), ...bad } as never),
       ).rejects.toMatchObject({ code: 121 });
     }
+  });
+});
+
+describe("migration 21", () => {
+  it("indexes questions by FAQ and day, so HR's count of older answers does not scan", async () => {
+    const db = await freshDatabase("question_faq_index", migrations);
+    const questions = db.root.collection(collections.questions);
+    expect((await questions.indexes()).map((index) => [index.name, index.key]).sort()).toEqual([
+      ["_id_", { _id: 1 }],
+      ["faqId_askedOn", { faqId: 1, askedOn: 1 }],
+      ["groupId", { groupId: 1 }],
+    ]);
+    const faqId = (await idFactory(db.root))();
+    const plan = await questions
+      .find({ faqId, askedOn: { $gte: new Date("2026-09-19T00:00:00Z") }, outcome: "answered" })
+      .explain("queryPlanner");
+    expect(JSON.stringify(plan.queryPlanner.winningPlan)).toContain('"indexName":"faqId_askedOn"');
   });
 });
 

@@ -101,7 +101,7 @@ const answerKeys = ["citations", "faq", "passages"];
 const faqCitationKeys = ["id", "kind", "version"];
 const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
 const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "sections", "state"];
-const myQuestionKeys = ["askedOn", "id", "outcome", "text"];
+const myQuestionKeys = ["answerChanged", "answerGone", "askedOn", "id", "outcome", "text"];
 const questionGroupKeys = [
   "count",
   "countBand",
@@ -712,14 +712,33 @@ export const matrix: Entry[] = [
     expect: {
       ...everyone(hidden),
       employee: allow(myQuestionKeys, (result, world) => {
-        const [question] = result as { id: string; outcome: string }[];
+        const [question] = result as {
+          id: string;
+          outcome: string;
+          answerChanged: unknown;
+          answerGone: unknown;
+        }[];
         return (
           (result as unknown[]).length === 1 &&
           question?.id === world.employeeQuestionId &&
-          question.outcome === "not_answered"
+          question.outcome === "not_answered" &&
+          question.answerChanged === false &&
+          question.answerGone === false
         );
       }),
     },
+  },
+  {
+    module: "faqs",
+    fn: "staleAnswerCounts",
+    case: "answers from older versions of the world's FAQs, of which there are none",
+    call: (fn, caps, world) =>
+      fn(caps as never, [world.faqForAllId, world.faqForHrId, world.faqForManagersId] as never),
+    expect: (() => {
+      // HR alone reads the counts; with no answered questions there is no FAQ to count.
+      const none = allow([], (result) => Object.keys(result as object).length === 0);
+      return { ...everyone(refused), ...unresolved, hr: none, peopleHr: none };
+    })(),
   },
   {
     module: "questions",

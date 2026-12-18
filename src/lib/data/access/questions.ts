@@ -1,11 +1,12 @@
 import "server-only";
 
-import type { Document } from "mongodb";
+import type { Document, ObjectId } from "mongodb";
 
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
 import { smallCellMinimum } from "../internal/privileged/question-service";
+import { readerAudiences } from "./audiences";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
 
@@ -23,6 +24,13 @@ export type MyQuestion = {
   /** The UTC day it was asked. */
   askedOn: Date;
   outcome: "answered" | "possible" | "not_answered" | "sent_to_hr";
+  /**
+   * The answer given has changed since: its FAQ was edited or merged, or a policy it cited was
+   * published again. False unless the question was answered.
+   */
+  answerChanged: boolean;
+  /** The FAQ that answered it can no longer be read by the asker. False unless answered. */
+  answerGone: boolean;
 };
 
 export type QuestionGroupListing = {
@@ -64,24 +72,124 @@ export async function myQuestions(caps: Capabilities): Promise<MyQuestion[]> {
     const questions = await collection(collections.questions)
       .find(
         { _id: { $in: texts.map((text) => text._id) } },
-        { projection: { outcome: 1 }, limit: listLimit, maxTimeMS: readTimeLimitMs },
+        {
+          projection: { outcome: 1, faqId: 1, citations: 1 },
+          limit: listLimit,
+          maxTimeMS: readTimeLimitMs,
+        },
       )
       .toArray();
-    const outcomes = new Map(questions.map((question) => [String(question._id), question.outcome]));
+    const byId = new Map(questions.map((question) => [String(question._id), question]));
+    const states = await answerStates(
+      caps,
+      questions.filter((question) => question.outcome === "answered"),
+    );
     return texts.flatMap((text) => {
-      const outcome = outcomes.get(String(text._id));
-      return outcome
-        ? [
-            {
-              id: String(text._id),
-              text: String(text.text),
-              askedOn: text.askedOn as Date,
-              outcome,
-            },
-          ]
-        : [];
+      const question = byId.get(String(text._id));
+      if (!question) return [];
+      const state = states.get(String(question._id)) ?? { changed: false, gone: false };
+      return [
+        {
+          id: String(text._id),
+          text: String(text.text),
+          askedOn: text.askedOn as Date,
+          outcome: question.outcome,
+          answerChanged: state.changed,
+          answerGone: state.gone,
+        },
+      ];
     });
   });
+}
+
+/**
+ * Whether each answered question's answer has changed or gone, from what it recorded and what is
+ * current, read now for the asker. The FAQ is read through the asker's own audience rule: one the
+ * asker can no longer read is gone, and one merged into an FAQ the asker reads has changed. A
+ * newer FAQ version, or a cited policy published again (or no longer published), is a change. The
+ * citations compared are those recorded from the answer the asker was shown, never checked again
+ * here; an answer recorded without citations can only be gone. Gone wins over changed.
+ */
+async function answerStates(
+  caps: Capabilities,
+  answered: readonly Document[],
+): Promise<Map<string, { changed: boolean; gone: boolean }>> {
+  const states = new Map<string, { changed: boolean; gone: boolean }>();
+  if (answered.length === 0) return states;
+  const audiences = readerAudiences(caps);
+  const audience = audiences ? { audiences: { $in: audiences } } : {};
+  const citationsOf = (question: Document): Document[] =>
+    Array.isArray(question.citations) ? question.citations : [];
+  const faqIds = answered.flatMap((question) => (question.faqId ? [question.faqId] : []));
+  const policyIds = answered.flatMap((question) =>
+    citationsOf(question).flatMap((citation) =>
+      citation.kind === "policy_section" ? [citation.policyId] : [],
+    ),
+  );
+
+  const faqs = await collection(collections.faqs)
+    .find(
+      { _id: { $in: faqIds }, ...audience },
+      {
+        projection: { version: 1, status: 1, mergedInto: 1 },
+        limit: listLimit,
+        maxTimeMS: readTimeLimitMs,
+      },
+    )
+    .toArray();
+  const targetIds = faqs.flatMap((faq) => (faq.status === "merged" ? [faq.mergedInto] : []));
+  const targets =
+    targetIds.length === 0
+      ? []
+      : await collection(collections.faqs)
+          .find(
+            {
+              _id: { $in: targetIds },
+              status: { $in: ["active", "needs_review"] },
+              ...audience,
+            },
+            { projection: { _id: 1 }, limit: listLimit, maxTimeMS: readTimeLimitMs },
+          )
+          .toArray();
+  const policies =
+    policyIds.length === 0
+      ? []
+      : await collection(collections.policies)
+          .find(
+            { _id: { $in: policyIds } },
+            {
+              projection: { "published.versionId": 1 },
+              limit: listLimit,
+              maxTimeMS: readTimeLimitMs,
+            },
+          )
+          .toArray();
+
+  const faqById = new Map(faqs.map((faq) => [String(faq._id), faq]));
+  const readableTargets = new Set(targets.map((target) => String(target._id)));
+  const published = new Map(
+    policies.map((policy) => [
+      String(policy._id),
+      policy.published?.versionId as ObjectId | undefined,
+    ]),
+  );
+  for (const question of answered) {
+    const faq = question.faqId ? faqById.get(String(question.faqId)) : undefined;
+    const merged = faq?.status === "merged";
+    const gone = !faq || (merged && !readableTargets.has(String(faq.mergedInto)));
+    const citations = citationsOf(question);
+    const [own, ...sections] = citations;
+    const changed =
+      !gone &&
+      (merged ||
+        (own?.kind === "faq" && Number(faq.version) > Number(own.version)) ||
+        sections.some((citation) => {
+          const current = published.get(String(citation.policyId));
+          return !current || String(current) !== String(citation.versionId);
+        }));
+    states.set(String(question._id), { changed, gone });
+  }
+  return states;
 }
 
 /** HR's list of question groups, most recently joined first, optionally of one state. */

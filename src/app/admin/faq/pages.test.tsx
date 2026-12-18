@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   listFaqsForHr: vi.fn(),
   getFaqForEdit: vi.fn(),
   listFaqVersions: vi.fn(),
+  staleAnswerCounts: vi.fn(),
   listDepartments: vi.fn(),
   listPublishedPolicies: vi.fn(),
   getPublishedPolicy: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock("@/lib/data/access/faqs", () => ({
   listFaqsForHr: mocks.listFaqsForHr,
   getFaqForEdit: mocks.getFaqForEdit,
   listFaqVersions: mocks.listFaqVersions,
+  staleAnswerCounts: mocks.staleAnswerCounts,
 }));
 vi.mock("@/lib/data/access/org", () => ({ listDepartments: mocks.listDepartments }));
 vi.mock("@/lib/data/access/policies", () => ({
@@ -109,6 +111,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.requireHrAccess.mockResolvedValue({ capabilities: caps });
   mocks.listFaqsForHr.mockResolvedValue([]);
+  mocks.staleAnswerCounts.mockResolvedValue({});
   mocks.getFaqForEdit.mockResolvedValue(faq());
   mocks.listFaqVersions.mockResolvedValue([version(3), version(2), version(1)]);
   mocks.listDepartments.mockResolvedValue([{ id: departmentId, code: "PAY", name: "Payroll" }]);
@@ -179,6 +182,47 @@ describe("the FAQ list", () => {
     mocks.listFaqsForHr.mockClear();
     expect(await html(list, { status: "needs_review" })).toContain("Needs review (2)");
     expect(mocks.listFaqsForHr).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("answers from an older version", () => {
+  const listed = (faqId: string, question: string) => ({ ...faq(), id: faqId, question });
+  const [a, b, c] = [
+    "64b7f0c2a1b2c3d4e5f60711",
+    "64b7f0c2a1b2c3d4e5f60712",
+    "64b7f0c2a1b2c3d4e5f60713",
+  ];
+
+  it("shows a count from five up and only under 5 below it, for the FAQs listed", async () => {
+    mocks.listFaqsForHr.mockResolvedValue([
+      listed(a, "Can I <b>carry</b> leave?"),
+      listed(b, "Who signs off travel?"),
+      listed(c, "Where is the handbook?"),
+    ]);
+    mocks.staleAnswerCounts.mockResolvedValue({
+      [a]: { count: null, countBand: "under_5" },
+      [b]: { count: 7, countBand: "5_or_more" },
+    });
+    const markup = await html(list);
+    expect(mocks.staleAnswerCounts).toHaveBeenCalledWith(caps, [a, b, c]);
+    expect(markup).toContain("Answers from an older version</h2>");
+    expect(markup).toContain(`href="/admin/faq/${a}"`);
+    expect(markup).toContain("Can I &lt;b&gt;carry&lt;/b&gt; leave?</a>: under 5");
+    expect(markup).toContain("Who signs off travel?</a>: 7");
+    const section = markup.slice(markup.indexOf('<section aria-labelledby="older-answers"'));
+    expect(section).toContain(`href="/admin/faq/${b}"`);
+    expect(section).not.toContain(`href="/admin/faq/${c}"`);
+    expect(section).not.toContain("Where is the handbook?");
+    expect(markup).not.toMatch(/under 5[^<]*\d/);
+  });
+
+  it("shows no section when there are none, or the count cannot be read", async () => {
+    mocks.listFaqsForHr.mockResolvedValue([listed(a, "Can I carry leave?")]);
+    expect(await html(list)).not.toContain("Answers from an older version");
+    mocks.staleAnswerCounts.mockRejectedValue(new Error("unavailable"));
+    const markup = await html(list);
+    expect(markup).not.toContain("Answers from an older version");
+    expect(markup).toContain(">FAQ</h1>");
   });
 });
 
