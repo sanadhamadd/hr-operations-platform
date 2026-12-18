@@ -37,6 +37,8 @@ import { createTestDatabase, type TestDatabase } from "./support";
 // The evaluation's view of the embeddings: tests/eval reads them through here, since only the
 // data tests may import the data layer's internals.
 export { loadLocalEmbedder, localModel, type Embedder } from "@/lib/data/internal/embeddings";
+// The answer evaluation asks through the ask box's own steps, so it measures what a member sees.
+export { runAsk, type AskDependencies } from "@/lib/data/internal/ask-runner";
 
 export type EvalStore = {
   name: string;
@@ -73,18 +75,33 @@ export async function assertFreshEvalDatabase(name: string, root: Db): Promise<v
 export async function loadEvalStore(
   fileUrl: string,
   set: EvalSet,
-  { embedder }: { embedder?: Embedder } = {},
+  {
+    embedder,
+    links = {},
+  }: {
+    embedder?: Embedder;
+    /**
+     * Section keys each FAQ links to, by FAQ label. Only the answer evaluation gives them, so
+     * every other evaluation loads its FAQs with no links, as before.
+     */
+    links?: Readonly<Record<string, readonly string[]>>;
+  } = {},
 ): Promise<EvalStore> {
   const db = await createTestDatabase(fileUrl, { tag: "eval" });
   try {
-    return await load(db, set, embedder);
+    return await load(db, set, embedder, links);
   } catch (error) {
     await db.drop();
     throw error;
   }
 }
 
-async function load(db: TestDatabase, set: EvalSet, embedder?: Embedder): Promise<EvalStore> {
+async function load(
+  db: TestDatabase,
+  set: EvalSet,
+  embedder: Embedder | undefined,
+  links: Readonly<Record<string, readonly string[]>>,
+): Promise<EvalStore> {
   const root = await db.as("root");
   await assertFreshEvalDatabase(db.name, root);
   await pointApplicationAt(db.name, root);
@@ -114,6 +131,7 @@ async function load(db: TestDatabase, set: EvalSet, embedder?: Embedder): Promis
   const writer = actingUser({ userId: hr.authUserId });
   const keys = new Map<string, string>();
   const audiencesOf = new Map<string, readonly CorpusAudience[]>();
+  const sectionsByKey = new Map<string, { policyId: string; sectionId: string }>();
 
   for (const policy of set.policies) {
     const { policyId, version } = await service.createPolicy(writer, {
@@ -126,8 +144,18 @@ async function load(db: TestDatabase, set: EvalSet, embedder?: Embedder): Promis
     });
     await service.publish(writer, policyId, draft.version, "First version");
     policy.sections.forEach((section, index) => {
-      keys.set(`${policyId}#${draft.sectionIds[index]}`, sectionKey(policy.slug, section.heading));
+      const key = sectionKey(policy.slug, section.heading);
+      keys.set(`${policyId}#${draft.sectionIds[index]}`, key);
+      sectionsByKey.set(key, { policyId, sectionId: draft.sectionIds[index]! });
     });
+  }
+  for (const [label, linked] of Object.entries(links)) {
+    if (!set.faqs.some((faq) => faq.label === label)) {
+      throw new Error(`The links name FAQ ${label}, which the corpus does not have.`);
+    }
+    for (const key of linked) {
+      if (!sectionsByKey.has(key)) throw new Error(`The links name ${key}, which is not loaded.`);
+    }
   }
   let sequence = 0;
   for (const faq of set.faqs) {
@@ -138,7 +166,7 @@ async function load(db: TestDatabase, set: EvalSet, embedder?: Embedder): Promis
         answer: faq.answer,
         audiences: faq.audiences.map((audience) => departments[audience]),
         phrasings: faq.phrasings,
-        linkedSections: [],
+        linkedSections: (links[faq.label] ?? []).map((key) => sectionsByKey.get(key)!),
       },
       { requestId: `eval-load-${++sequence}` },
     );
