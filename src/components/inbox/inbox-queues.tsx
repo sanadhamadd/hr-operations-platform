@@ -35,6 +35,10 @@ function Queue({
 
 const nothingWaiting = <p>Nothing waiting.</p>;
 
+/** The most open groups the groups read returns, and the most FAQs HR's list returns. */
+const groupListLimit = 200;
+const faqListLimit = 500;
+
 const dayFormat = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "long",
@@ -66,30 +70,37 @@ export function OpenQuestions({ groups }: { groups: QuestionGroupListing[] | nul
       ) : groups.length === 0 ? (
         nothingWaiting
       ) : (
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th scope="col">Topic</th>
-              <th scope="col">Opened</th>
-              <th scope="col" className={styles.figure}>
-                Asked
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {newestFirst(groups).map((group) => (
-              <tr key={group.id}>
-                <td>{group.representative ?? "The words are no longer kept."}</td>
-                <td>
-                  <time dateTime={group.createdOn.toISOString().slice(0, 10)}>
-                    {dayFormat.format(group.createdOn)}
-                  </time>
-                </td>
-                <td className={styles.figure}>{figure(group)}</td>
+        <>
+          {groups.length >= groupListLimit ? (
+            <p className={styles.note}>
+              Showing the newest {groupListLimit} open topics; there may be more.
+            </p>
+          ) : null}
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th scope="col">Topic</th>
+                <th scope="col">Opened</th>
+                <th scope="col" className={styles.figure}>
+                  Asked
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {newestFirst(groups).map((group) => (
+                <tr key={group.id}>
+                  <td>{group.representative ?? "The words are no longer kept."}</td>
+                  <td>
+                    <time dateTime={group.createdOn.toISOString().slice(0, 10)}>
+                      {dayFormat.format(group.createdOn)}
+                    </time>
+                  </td>
+                  <td className={styles.figure}>{figure(group)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
       )}
     </Queue>
   );
@@ -128,7 +139,12 @@ export function FaqsToReview({ faqs }: { faqs: FaqItem[] | null }) {
       ) : faqs.length === 0 ? (
         nothingWaiting
       ) : (
-        <FaqList faqs={faqs} />
+        <>
+          {faqs.length >= faqListLimit ? (
+            <p className={styles.note}>Showing the first {faqListLimit}; there may be more.</p>
+          ) : null}
+          <FaqList faqs={faqs} />
+        </>
       )}
     </Queue>
   );

@@ -208,6 +208,30 @@ describe("the HR inbox", () => {
       }
     },
   );
+
+  it.each([
+    [199, false],
+    [200, true],
+  ])("with %i open groups, says whether there may be more: %s", async (n, note) => {
+    mocks.questionGroups.mockResolvedValue(
+      Array.from({ length: n }, (_, index) =>
+        group(`g${index}`, 5, `Topic ${index}`, "2026-12-01T09:00:00Z"),
+      ),
+    );
+    const open = text(section(await render(), "open-questions"));
+    expect(open.includes("Showing the newest 200 open topics; there may be more.")).toBe(note);
+  });
+
+  it.each([
+    [499, false],
+    [500, true],
+  ])("with %i FAQs to review, says whether there may be more: %s", async (n, note) => {
+    mocks.listFaqsForHr.mockImplementation(async (_caps, filter: { status?: string } = {}) =>
+      filter.status ? Array.from({ length: n }, (_, index) => faq(index + 1, "needs_review")) : [],
+    );
+    const review = text(section(await render(), "faqs-to-review"));
+    expect(review.includes("Showing the first 500; there may be more.")).toBe(note);
+  });
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
