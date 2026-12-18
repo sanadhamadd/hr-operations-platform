@@ -13,6 +13,7 @@ import * as peopleModule from "@/lib/data/access/people";
 import * as faqsModule from "@/lib/data/access/faqs";
 import * as policiesModule from "@/lib/data/access/policies";
 import * as questionsModule from "@/lib/data/access/questions";
+import * as answersModule from "@/lib/data/access/answers";
 import * as askModule from "@/lib/data/access/ask";
 import * as matchingModule from "@/lib/data/access/matching";
 import * as retrievalModule from "@/lib/data/access/retrieval";
@@ -58,6 +59,7 @@ const modules: Record<string, Record<string, unknown>> = {
   matching: matchingModule,
   questions: questionsModule,
   ask: askModule,
+  answers: answersModule,
 };
 
 let db: TestDatabase;

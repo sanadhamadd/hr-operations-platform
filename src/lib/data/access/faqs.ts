@@ -31,8 +31,11 @@ export type Faq = {
   linkedSections: LinkedSection[];
 };
 
-/** An FAQ reached through the id of an FAQ that was merged into it. */
-export type ResolvedFaq = Faq & { redirectedFrom: string | null };
+/**
+ * An FAQ as getFaq reads it: with its version, which a citation names, and, when it was reached
+ * through the id of an FAQ merged into it, that id.
+ */
+export type ResolvedFaq = Faq & { version: number; redirectedFrom: string | null };
 
 export type FaqForEdit = Faq & {
   audiences: string[];
@@ -170,6 +173,7 @@ export async function listFaqsForHr(
 /**
  * One FAQ the viewer may read, or null. An id of a merged FAQ leads to the FAQ it was merged into,
  * once, and only when the viewer may read that one; redirectedFrom names the id asked for.
+ * `version` is the FAQ's edit count, so a citation can tell when the FAQ has changed since.
  */
 export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFaq | null> {
   const audience = audienceFilter(caps);
@@ -178,18 +182,25 @@ export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFa
   const row = await readAccessData(() =>
     faqs().findOne(
       { _id, ...audience },
-      { projection: { ...publicFields, status: 1, mergedInto: 1 }, maxTimeMS: readTimeLimitMs },
+      {
+        projection: { ...publicFields, version: 1, status: 1, mergedInto: 1 },
+        maxTimeMS: readTimeLimitMs,
+      },
     ),
   );
   if (!row) return null;
-  if (row.status !== "merged") return { ...toFaq(row), redirectedFrom: null };
+  if (row.status !== "merged") {
+    return { ...toFaq(row), version: Number(row.version), redirectedFrom: null };
+  }
   const target = await readAccessData(() =>
     faqs().findOne(
       { _id: row.mergedInto, ...readable, ...audience },
-      { projection: publicFields, maxTimeMS: readTimeLimitMs },
+      { projection: { ...publicFields, version: 1 }, maxTimeMS: readTimeLimitMs },
     ),
   );
-  return target ? { ...toFaq(target), redirectedFrom: String(row._id) } : null;
+  return target
+    ? { ...toFaq(target), version: Number(target.version), redirectedFrom: String(row._id) }
+    : null;
 }
 
 /** One FAQ with everything HR edits, merged ones included, or null. */

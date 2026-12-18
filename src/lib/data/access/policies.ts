@@ -112,20 +112,8 @@ export async function listPublishedPolicies(caps: Capabilities): Promise<Publish
   return rows.map(summary);
 }
 
-/** The published version of the policy at `slug`, or null when there is none. */
-export async function getPublishedPolicy(
-  caps: Capabilities,
-  slug: string,
-): Promise<PublishedPolicy | null> {
-  assertCapabilities(caps);
-  if (typeof slug !== "string" || !slugShape.test(slug) || slug.length > 80) return null;
-  const policy = await readAccessData(() =>
-    policies().findOne(
-      { slug, published: { $exists: true } },
-      { projection: { slug: 1, title: 1, published: 1 }, maxTimeMS: readTimeLimitMs },
-    ),
-  );
-  if (!policy) return null;
+/** The published version a policy points at, read for `policy`, or null when it is not there. */
+async function publishedVersionOf(policy: Document): Promise<PublishedPolicy | null> {
   const version = await readAccessData(() =>
     versions().findOne(
       { _id: policy.published.versionId, policyId: policy._id },
@@ -140,6 +128,42 @@ export async function getPublishedPolicy(
     changeNote: String(version.changeNote),
     sections: sectionsOf(version.sections),
   };
+}
+
+/** The published version of the policy at `slug`, or null when there is none. */
+export async function getPublishedPolicy(
+  caps: Capabilities,
+  slug: string,
+): Promise<PublishedPolicy | null> {
+  assertCapabilities(caps);
+  if (typeof slug !== "string" || !slugShape.test(slug) || slug.length > 80) return null;
+  const policy = await readAccessData(() =>
+    policies().findOne(
+      { slug, published: { $exists: true } },
+      { projection: { slug: 1, title: 1, published: 1 }, maxTimeMS: readTimeLimitMs },
+    ),
+  );
+  return policy ? publishedVersionOf(policy) : null;
+}
+
+/**
+ * The published version of the policy with id `id`, or null when it has none: the version the
+ * policy points at now, so a passage cited from it is never from a version replaced since.
+ */
+export async function getPublishedPolicyById(
+  caps: Capabilities,
+  id: string,
+): Promise<PublishedPolicy | null> {
+  assertCapabilities(caps);
+  const _id = policyId(id);
+  if (!_id) return null;
+  const policy = await readAccessData(() =>
+    policies().findOne(
+      { _id, published: { $exists: true } },
+      { projection: { slug: 1, title: 1, published: 1 }, maxTimeMS: readTimeLimitMs },
+    ),
+  );
+  return policy ? publishedVersionOf(policy) : null;
 }
 
 /** Every policy, drafts included, for HR's list. */

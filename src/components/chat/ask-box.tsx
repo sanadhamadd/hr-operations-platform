@@ -9,8 +9,8 @@ import styles from "./chat.module.css";
 import type { ChatAction, ChatResult, ShownFaq } from "./types";
 
 /*
- * The ask box: one question, and what came of it. Every answer is rendered as text, never as
- * markup. A possible match offers each FAQ with "Yes, this answers it" and one "No, send to HR";
+ * The ask box: one question, and what came of it. An answer is the FAQ's answer and the policy
+ * passages it cites, each linked to its section; all of it is rendered as text, never as markup. A possible match offers each FAQ with "Yes, this answers it" and one "No, send to HR";
  * the asker's choice is posted with the question's id, and the server keeps it only if that FAQ
  * was offered.
  */
@@ -25,30 +25,38 @@ export const retentionNotice =
 /** The longest question the box takes; the server checks it again. */
 export const questionMaxLength = 300;
 
+/** Text as paragraphs, with single line breaks kept, and never as markup. */
+function Paragraphs({ text }: { text: string }) {
+  return paragraphsOf(text).map((paragraph, index) => (
+    <p key={index}>
+      {paragraph.split("\n").map((line, lineIndex) => (
+        <span key={lineIndex}>
+          {lineIndex > 0 ? <br /> : null}
+          {line}
+        </span>
+      ))}
+    </p>
+  ));
+}
+
 function Answer({ faq }: { faq: ShownFaq }) {
   return (
     <>
       <h2 className={styles.question}>{faq.question}</h2>
-      {paragraphsOf(faq.answer).map((paragraph, index) => (
-        <p key={index}>
-          {paragraph.split("\n").map((line, lineIndex) => (
-            <span key={lineIndex}>
-              {lineIndex > 0 ? <br /> : null}
-              {line}
-            </span>
+      <Paragraphs text={faq.answer} />
+      {faq.passages.length > 0 ? (
+        <section aria-label="From the policies">
+          {faq.passages.map((passage) => (
+            <blockquote key={passage.href} className={styles.passage}>
+              <h3>
+                <Link href={passage.href} prefetch={false}>
+                  {passage.title}: {passage.heading}
+                </Link>
+              </h3>
+              <Paragraphs text={passage.body} />
+            </blockquote>
           ))}
-        </p>
-      ))}
-      {faq.links.length > 0 ? (
-        <ul aria-label="Policy sections">
-          {faq.links.map((link) => (
-            <li key={link.href}>
-              <Link href={link.href} prefetch={false}>
-                {link.label}
-              </Link>
-            </li>
-          ))}
-        </ul>
+        </section>
       ) : null}
     </>
   );
