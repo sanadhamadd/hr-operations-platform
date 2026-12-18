@@ -12,7 +12,8 @@ import {
   staleSections,
 } from "../internal/stale-sections";
 import { questionTextRetentionDays } from "../internal/migrations/0017-questions";
-import { smallCellMinimum, utcDay } from "../internal/privileged/question-service";
+import { utcDay } from "../internal/privileged/question-service";
+import { banded, type BandedCount } from "../internal/analytics/banding";
 import { readerAudiences } from "./audiences";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
@@ -83,7 +84,7 @@ export type FaqListing = {
  * How many recent answers came from an older version of an FAQ: a count only from five up, so a
  * small number cannot point at one person, and "under_5" without a number below that.
  */
-export type StaleAnswerCount = { count: number | null; countBand: "under_5" | "5_or_more" };
+export type StaleAnswerCount = BandedCount;
 
 /** HR's list filters; a value that is not a status or an audience is ignored. */
 export type FaqListFilter = { status?: string; audience?: string };
@@ -408,13 +409,12 @@ export async function staleAnswerCounts(
       const count = stale.reduce((sum, row) => sum + Number(row.count), 0);
       if (count > 0) counts.set(String(faq._id), count);
     }
+    // Only FAQs with at least one older answer are counted, so none is left out as zero.
     return Object.fromEntries(
-      [...counts].map(([id, count]) => [
-        id,
-        count >= smallCellMinimum
-          ? { count, countBand: "5_or_more" as const }
-          : { count: null, countBand: "under_5" as const },
-      ]),
+      [...counts].flatMap(([id, count]) => {
+        const shown = banded(count);
+        return shown ? [[id, shown]] : [];
+      }),
     );
   });
 }
