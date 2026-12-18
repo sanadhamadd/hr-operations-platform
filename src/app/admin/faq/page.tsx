@@ -6,7 +6,7 @@ import { FaqTable } from "@/components/faq/faq-views";
 import { namedAudiences, statusWords } from "@/components/faq/labels";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
-import { listFaqsForHr } from "@/lib/data/access/faqs";
+import { listFaqsForHr, staleAnswerCounts, type StaleAnswerCount } from "@/lib/data/access/faqs";
 import { listDepartments } from "@/lib/data/access/org";
 
 import { departmentOptions, firstValue } from "./shared";
@@ -28,6 +28,12 @@ export default async function FaqListPage({ searchParams }: PageProps<"/admin/fa
       audience && audiences.some((option) => option.value === audience) ? audience : undefined,
   };
   const faqs = await listFaqsForHr(capabilities, filter);
+  // An advisory count: if it cannot be read in time, the list shows without it.
+  const stale: Record<string, StaleAnswerCount> = await staleAnswerCounts(
+    capabilities,
+    faqs.map((faq) => faq.id),
+  ).catch(() => ({}));
+  const staleFaqs = faqs.filter((faq) => Object.hasOwn(stale, faq.id));
   // The review queue: FAQs a policy publish marked, until each is confirmed or edited.
   const waiting =
     filter.status === "needs_review"
@@ -75,6 +81,28 @@ export default async function FaqListPage({ searchParams }: PageProps<"/admin/fa
         <button type="submit">Show</button>
       </form>
       <FaqTable faqs={faqs} departments={departments} />
+      {staleFaqs.length > 0 ? (
+        <section aria-labelledby="older-answers">
+          <h2 id="older-answers">Answers from an older version</h2>
+          <p>
+            Questions answered in the last 90 days from a version of the FAQ that has since changed.
+            Under 5 is shown without a number.
+          </p>
+          <ul>
+            {staleFaqs.map((faq) => {
+              const { count } = stale[faq.id]!;
+              return (
+                <li key={faq.id}>
+                  <Link href={`/admin/faq/${faq.id}`} prefetch={false}>
+                    {faq.question}
+                  </Link>
+                  : {count === null ? "under 5" : count}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
     </>
   );
 }
