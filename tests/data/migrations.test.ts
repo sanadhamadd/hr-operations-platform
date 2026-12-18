@@ -199,7 +199,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -218,7 +218,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -235,7 +235,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
     ]);
   });
 });
@@ -280,7 +280,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15, 16, 17, 18, 19],
+      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -337,7 +337,7 @@ describe("migration 13", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [13, 14, 15, 16, 17, 18, 19],
+      applied: [13, 14, 15, 16, 17, 18, 19, 20],
     });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
@@ -809,6 +809,77 @@ describe("migration 19", () => {
     } as never);
     const plan = await keys.find({ groupId }).explain("queryPlanner");
     expect(JSON.stringify(plan.queryPlanner.winningPlan)).toContain('"indexName":"groupId"');
+  });
+});
+
+describe("migration 20", () => {
+  const day = new Date("2026-12-18T00:00:00Z");
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+  it("keeps every existing question valid, and lets only an answered one keep citations and a helpful flag", async () => {
+    const db = await freshDatabase(
+      "answer_records",
+      migrations.filter((migration) => migration.id < 20),
+    );
+    const newId = await idFactory(db.root);
+    const faqId = newId();
+    const questions = db.root.collection<Document>(collections.questions);
+    const before = [
+      { _id: uuid(1), askedOn: day, outcome: "answered", faqId },
+      { _id: uuid(2), askedOn: day, outcome: "possible", candidateIds: [faqId] },
+      { _id: uuid(3), askedOn: day, outcome: "not_answered", groupId: uuid(90) },
+      { _id: uuid(4), askedOn: day, outcome: "sent_to_hr", groupId: uuid(90) },
+    ];
+    await questions.insertMany(before as never);
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [20] });
+    expect(await questions.find({}, { sort: { _id: 1 } }).toArray()).toEqual(before);
+
+    const faq = { kind: "faq", faqId, version: 3 };
+    const section = (sectionId: string) => ({
+      kind: "policy_section",
+      policyId: newId(),
+      versionId: newId(),
+      sectionId,
+    });
+    const answered = { askedOn: day, outcome: "answered", faqId };
+    const good = [
+      { ...answered, citations: [faq] },
+      { ...answered, citations: [faq, section("0123456789abcdef"), section("fedcba9876543210")] },
+      { ...answered, citations: [faq], helpful: true, helpfulOn: day },
+      { ...answered, helpful: false, helpfulOn: day },
+    ];
+    for (const [index, document] of good.entries()) {
+      await expect(
+        questions.insertOne({ _id: uuid(10 + index), ...document } as never),
+      ).resolves.toBeTruthy();
+    }
+    const many = Array.from({ length: 21 }, (_, index) =>
+      section(index.toString(16).padStart(16, "0")),
+    );
+    for (const [index, bad] of [
+      { ...answered, text: "words" },
+      { ...answered, askedBy: uuid(9) },
+      { ...answered, score: 0.9 },
+      { ...answered, band: "high" },
+      { ...answered, citations: [] },
+      { ...answered, citations: [section("0123456789abcdef")] },
+      { ...answered, citations: [faq, faq] },
+      { ...answered, citations: [faq, { ...section("0123456789abcdef"), text: "quoted" }] },
+      { ...answered, citations: [faq, { ...section("0123456789abcdef"), sectionId: "s1" }] },
+      { ...answered, citations: [{ ...faq, version: 0 }] },
+      { ...answered, citations: [{ ...faq, faqId: "not-an-id" }] },
+      { ...answered, citations: [faq, ...many] },
+      { ...answered, helpful: true },
+      { ...answered, helpfulOn: day },
+      { ...answered, helpful: "yes", helpfulOn: day },
+      { askedOn: day, outcome: "not_answered", citations: [faq] },
+      { askedOn: day, outcome: "sent_to_hr", helpful: true, helpfulOn: day },
+      { askedOn: day, outcome: "possible", candidateIds: [faqId], citations: [faq] },
+    ].entries()) {
+      await expect(
+        questions.insertOne({ _id: uuid(30 + index), ...bad } as never),
+      ).rejects.toMatchObject({ code: 121 });
+    }
   });
 });
 

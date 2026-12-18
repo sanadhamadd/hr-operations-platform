@@ -325,6 +325,221 @@ describe("settling a possible match", () => {
   });
 });
 
+describe("answer records", () => {
+  const faqId = "0123456789abcdef01234571";
+  const other = "0123456789abcdef01234572";
+  const faq = (id = faqId, version = 4) => ({ kind: "faq" as const, id, version });
+  const section = (sectionId: string, policyId = "0123456789abcdef01234581") => ({
+    kind: "policy_section" as const,
+    policyId,
+    versionId: "0123456789abcdef01234591",
+    sectionId,
+  });
+  const cited = [faq(), section("0123456789abcdef"), section("fedcba9876543210")];
+  const stored = (question: Document | null) =>
+    (question?.citations as Document[] | undefined)?.map((citation) =>
+      Object.fromEntries(Object.entries(citation).map(([key, value]) => [key, String(value)])),
+    );
+  const storedCited = [
+    { kind: "faq", faqId, version: "4" },
+    section("0123456789abcdef"),
+    section("fedcba9876543210"),
+  ];
+
+  it("keeps what an answered ask cited, the FAQ first, by id and version", async () => {
+    const { questionId } = await service.recordAsk(as(employee), {
+      text: fresh(),
+      outcome: "answered",
+      faqId,
+      citations: cited,
+    });
+    const question = await questionOf(questionId);
+    expect(stored(question)).toEqual(storedCited);
+    expect(question?.citations[0].version).toBe(4);
+    const plain = await service.recordAsk(as(employee), {
+      text: fresh(),
+      outcome: "answered",
+      faqId,
+    });
+    expect(await questionOf(plain.questionId)).not.toHaveProperty("citations");
+  });
+
+  it("keeps what the chosen FAQ's answer cited when a possible match is settled", async () => {
+    const { questionId } = await service.recordAsk(as(employee), {
+      text: fresh(),
+      outcome: "possible",
+      candidateIds: [other, faqId],
+    });
+    await service.settleAsk(as(employee), questionId, "answered", faqId, { citations: cited });
+    expect(await questionOf(questionId)).toMatchObject({ outcome: "answered" });
+    expect(stored(await questionOf(questionId))).toEqual(storedCited);
+  });
+
+  it("refuses citations that do not start with the answered FAQ's, or are malformed", async () => {
+    const many = Array.from({ length: 21 }, (_, index) =>
+      section(index.toString(16).padStart(16, "0")),
+    );
+    for (const citations of [
+      [],
+      [section("0123456789abcdef")],
+      [faq(other)],
+      [faq(faqId, 0)],
+      [faq(faqId, 1.5)],
+      [{ ...faq(), text: "quoted" }],
+      [faq(), faq()],
+      [faq(), section("0123456789abcdef"), section("0123456789abcdef")],
+      [faq(), { ...section("0123456789abcdef"), heading: "Leave" }],
+      [faq(), section("s1")],
+      [faq(), section("0123456789abcdef", "not-an-id")],
+      [faq(), ...many],
+      "citations",
+    ]) {
+      await expect(
+        service.recordAsk(as(employee), {
+          text: fresh(),
+          outcome: "answered",
+          faqId,
+          citations: citations as never,
+        }),
+      ).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    await expect(
+      service.recordAsk(as(employee), {
+        text: fresh(),
+        outcome: "not_answered",
+        citations: [faq()],
+      }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+
+    const { questionId } = await service.recordAsk(as(employee), {
+      text: fresh(),
+      outcome: "possible",
+      candidateIds: [other, faqId],
+    });
+    await expect(
+      service.settleAsk(as(employee), questionId, "answered", faqId, { citations: [faq(other)] }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(
+      service.settleAsk(as(employee), questionId, "sent_to_hr", undefined, {
+        citations: [faq()],
+      }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    expect(await questionOf(questionId)).toMatchObject({ outcome: "possible" });
+    expect(await questionOf(questionId)).not.toHaveProperty("citations");
+  });
+});
+
+describe("whether an answer helped", () => {
+  const faqId = "0123456789abcdef01234573";
+  const answered = (member = employee) =>
+    service.recordAsk(as(member), { text: fresh(), outcome: "answered", faqId });
+
+  it("keeps the asker's yes or no, with the UTC day and nothing else", async () => {
+    const { questionId } = await answered();
+    await service.markHelpful(as(employee), questionId, false);
+    const question = await questionOf(questionId);
+    expect(question).toMatchObject({ helpful: false, helpfulOn: utcDay(new Date()) });
+    expect(Object.keys(question ?? {}).sort()).toEqual([
+      "_id",
+      "askedOn",
+      "faqId",
+      "helpful",
+      "helpfulOn",
+      "outcome",
+    ]);
+  });
+
+  it("works for a possible match settled as answered", async () => {
+    const { questionId } = await service.recordAsk(as(employee), {
+      text: fresh(),
+      outcome: "possible",
+      candidateIds: [faqId],
+    });
+    await expect(service.markHelpful(as(employee), questionId, true)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await service.settleAsk(as(employee), questionId, "answered", faqId);
+    await service.markHelpful(as(employee), questionId, true);
+    expect(await questionOf(questionId)).toMatchObject({ helpful: true });
+  });
+
+  it("is refused a second time, for another member, and once the words have expired", async () => {
+    const { questionId } = await answered();
+    await expect(service.markHelpful(as(colleague), questionId, true)).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(service.markHelpful(as(hr), questionId, true)).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await service.markHelpful(as(employee), questionId, true);
+    await expect(service.markHelpful(as(employee), questionId, false)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(await questionOf(questionId)).toMatchObject({ helpful: true });
+
+    // Words past their expiry count as gone even before the TTL monitor deletes them.
+    const old = new Date(Date.now() - (questionTextRetentionDays + 1) * dayMs);
+    const expired = await serviceAt(() => old).recordAsk(as(employee), {
+      text: fresh(),
+      outcome: "answered",
+      faqId,
+    });
+    await expect(service.markHelpful(as(employee), expired.questionId, true)).rejects.toMatchObject(
+      { code: "not_found" },
+    );
+    expect(await questionOf(expired.questionId)).not.toHaveProperty("helpful");
+  });
+
+  it("is refused for a question that was not answered", async () => {
+    const unanswered = await service.recordAsk(as(employee), {
+      text: fresh(),
+      outcome: "not_answered",
+    });
+    const sent = await service.recordAsk(as(employee), {
+      text: fresh(),
+      outcome: "possible",
+      candidateIds: [faqId],
+    });
+    await service.settleAsk(as(employee), sent.questionId, "sent_to_hr");
+    for (const { questionId } of [unanswered, sent]) {
+      await expect(service.markHelpful(as(employee), questionId, true)).rejects.toMatchObject({
+        code: "conflict",
+      });
+      expect(await questionOf(questionId)).not.toHaveProperty("helpful");
+    }
+  });
+
+  it("refuses a malformed id or answer", async () => {
+    const { questionId } = await answered();
+    for (const [id, helpful] of [
+      ["not-a-question", true],
+      [questionId, "yes"],
+      [questionId, 1],
+      [questionId, null],
+    ] as const) {
+      await expect(service.markHelpful(as(employee), id, helpful as never)).rejects.toMatchObject({
+        code: "invalid_input",
+      });
+    }
+    await expect(service.markHelpful(as(employee), randomUUID(), true)).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+
+  it("is set once when the asker marks it many times at once", async () => {
+    const { questionId } = await answered();
+    const choices = [true, false, true, false, true, false, true, false];
+    const results = await settled(
+      choices.map((helpful) => service.markHelpful(as(employee), questionId, helpful)),
+    );
+    const codes = results.map(codeOf);
+    expect(codes.filter((code) => code === "ok")).toHaveLength(1);
+    expect(codes.filter((code) => code !== "ok")).toEqual(Array(7).fill("conflict"));
+    const winner = choices[codes.indexOf("ok")];
+    expect(await questionOf(questionId)).toMatchObject({ helpful: winner });
+  });
+});
+
 describe("the daily count", () => {
   it("counts only the asker's own questions of the current UTC day", async () => {
     const member = await addMember(root, org);
