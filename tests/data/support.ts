@@ -83,6 +83,19 @@ function rootUser(rootUrl: string): AuthenticatedUser {
   };
 }
 
+/** Drops `name` with its users and roles, as root: what a failed createTestDatabase made. */
+async function dropMade(rootUrl: string, name: string): Promise<void> {
+  const root = createMongoClient(rootUrl);
+  try {
+    const db = root.db(name);
+    await db.command({ dropAllUsersFromDatabase: 1 });
+    await db.command({ dropAllRolesFromDatabase: 1 });
+    await db.dropDatabase();
+  } finally {
+    await root.close();
+  }
+}
+
 /**
  * Creates a fresh database with the project's roles and users, prepared by the same setup code
  * the application uses, and returns connections as root, the migration user and the app user.
@@ -101,18 +114,25 @@ export async function createTestDatabase(
   const indexerPassword = randomBytes(18).toString("base64url");
   const questionsPassword = randomBytes(18).toString("base64url");
 
-  await setUpDatabase({
-    rootUrl,
-    database: name,
-    appPassword,
-    peopleAdminPassword,
-    provisionerPassword,
-    adminPassword,
-    contentAdminPassword,
-    indexerPassword,
-    questionsPassword,
-    migrations: options.migrations,
-  });
+  try {
+    await setUpDatabase({
+      rootUrl,
+      database: name,
+      appPassword,
+      peopleAdminPassword,
+      provisionerPassword,
+      adminPassword,
+      contentAdminPassword,
+      indexerPassword,
+      questionsPassword,
+      migrations: options.migrations,
+    });
+  } catch (error) {
+    // A setup that failed partway may have made the database, its users or its roles: none of them
+    // is left behind. The setup's own error is the one thrown.
+    await dropMade(rootUrl, name).catch(() => {});
+    throw error;
+  }
 
   const rootClient = createMongoClient(rootUrl);
   const adminClient = createUserClient(rootUrl, name, {

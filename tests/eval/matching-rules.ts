@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
 import { bandRules, type Bands } from "@/lib/matching/bands";
@@ -194,6 +194,34 @@ function comparable(path: string): string {
   }
 }
 
+/**
+ * Why `path` cannot be written safely, or null: the file itself must not be a link, and no folder
+ * on the way to it may be a link that leads nowhere. A link that does not resolve cannot be
+ * compared, and writing through it could create its target anywhere, the repository included.
+ */
+export function linkRefusal(path: string): string | null {
+  const full = resolve(path);
+  const parts = full.split(sep).filter(Boolean);
+  let prefix = full.startsWith(sep) ? sep : "";
+  for (const [index, part] of parts.entries()) {
+    prefix = join(prefix, part);
+    let link: boolean;
+    try {
+      link = lstatSync(prefix).isSymbolicLink();
+    } catch {
+      return null; // Nothing here yet, so nothing below it either.
+    }
+    if (!link) continue;
+    if (index === parts.length - 1) return "the file named is a symbolic link";
+    try {
+      realpathSync(prefix);
+    } catch {
+      return "a folder on the way is a symbolic link that leads nowhere";
+    }
+  }
+  return null;
+}
+
 /** Whether `path` is the repository or anything inside it, links and letter case aside. */
 export function insideRepository(path: string, repository: string): boolean {
   const target = comparable(path);
@@ -223,6 +251,8 @@ export function resultPath({
     if (dev) return devReport;
     throw new Error("A run on a set other than dev needs EVAL_OUT, a file outside the repository.");
   }
+  const refused = linkRefusal(requested);
+  if (refused) throw new Error(`EVAL_OUT is refused: ${refused}.`);
   if (insideRepository(requested, repository)) {
     throw new Error(
       dev

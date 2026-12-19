@@ -126,7 +126,11 @@ function setUpMongo(): Record<string, string> {
  * then a valid manager for every fixture person. It enrols a real TOTP factor and the provisioner
  * trusts it, as for every HR account the tests make.
  */
-async function attachFirstHr(status: SupabaseStatus, provisionerUrl: string) {
+async function attachFirstHr(
+  status: SupabaseStatus,
+  provisionerUrl: string,
+  register: (name: string, remove: () => Promise<void>) => void,
+) {
   const stores = openStores({
     SUPABASE_URL: status.API_URL,
     SUPABASE_SECRET_KEY: status.SECRET_KEY,
@@ -141,6 +145,11 @@ async function attachFirstHr(status: SupabaseStatus, provisionerUrl: string) {
       person: fixtureManager,
       invite: false,
     });
+    // Registered the moment the account exists, so a failure below still removes it.
+    register(
+      "fixture HR account",
+      async () => void (await stores.admin.auth.admin.deleteUser(userId)),
+    );
     await grantPeopleManage(stores, email);
 
     const client = createClient(status.API_URL, status.PUBLISHABLE_KEY, {
@@ -156,7 +165,6 @@ async function attachFirstHr(status: SupabaseStatus, provisionerUrl: string) {
       password,
       factorId: factor.factorId,
       totpSecret: factor.secret,
-      remove: async () => void (await stores.admin.auth.admin.deleteUser(userId)),
     };
   } finally {
     await stores.close();
@@ -220,14 +228,24 @@ export async function undoingOnFailure<T>(undo: Undo, setUp: () => Promise<T>): 
   }
 }
 
-/** Stops the application and waits, at most 10 seconds, for it to exit. */
+/**
+ * Stops the application: asks it to stop and waits up to 10 seconds, then forces it to stop and
+ * waits up to 5 more, so a server that ignores the polite request never outlives the run.
+ */
 async function stopServer(server: ChildProcess): Promise<void> {
-  if (server.exitCode !== null || server.signalCode !== null) return;
-  const exited = new Promise<void>((resolve) => server.once("exit", () => resolve()));
-  server.kill();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, 10_000)))]);
-  clearTimeout(timer);
+  const exited = () => server.exitCode !== null || server.signalCode !== null;
+  if (exited()) return;
+  const exit = new Promise<void>((resolve) => server.once("exit", () => resolve()));
+  const within = async (ms: number) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([exit, new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
+  };
+  server.kill("SIGTERM");
+  await within(10_000);
+  if (exited()) return;
+  server.kill("SIGKILL");
+  await within(5_000);
 }
 
 export default async function setup(project: TestProject) {
@@ -253,8 +271,7 @@ export default async function setup(project: TestProject) {
     const askModelDirectory = existsSync(join(modelRoot, "Xenova", "bge-small-en-v1.5"))
       ? modelRoot
       : "";
-    const fixtureHr = await attachFirstHr(status, provisionerUrl);
-    undo.add("fixture HR account", () => fixtureHr.remove());
+    const fixtureHr = await attachFirstHr(status, provisionerUrl, undo.add);
     // First, so they are as old as possible by the time a stale-proof check runs.
     const agedStores = openStores({
       SUPABASE_URL: status.API_URL,
@@ -263,12 +280,15 @@ export default async function setup(project: TestProject) {
       MONGODB_PROVISIONER_URL: provisionerUrl,
     });
     undo.add("aged-session stores", () => agedStores.close());
-    const aged = await makeAgedSessions(agedStores, {
-      supabaseUrl: status.API_URL,
-      publishableKey: status.PUBLISHABLE_KEY,
-      fixtureManager,
-    });
-    undo.add("aged-session accounts", () => aged.remove());
+    const aged = await makeAgedSessions(
+      agedStores,
+      {
+        supabaseUrl: status.API_URL,
+        publishableKey: status.PUBLISHABLE_KEY,
+        fixtureManager,
+      },
+      undo.add,
+    );
     const port = process.env.INTEGRATION_APP_PORT ?? "3100";
     const appUrl = `http://127.0.0.1:${port}`;
 
