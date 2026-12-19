@@ -241,6 +241,9 @@ it("answers with citations that hold, leaks nothing, refuses what it should, and
     commit: currentCommit(),
     settingsHash: hash,
     metrics,
+    notes: [
+      "citationPrecision and citationRecall are 1 by construction for now: every answer shown cites its FAQ and the sections that FAQ links, built from the store, so they cannot miss until answers are generated.",
+    ],
     gates,
     misses: answerMisses(outcomes),
   };

@@ -194,6 +194,9 @@ export function UnansweredTopics({ groups }: { groups: QuestionGroupListing[] | 
 
 type FaqRow = { id: string; question: string };
 
+/** The most FAQs HR's list returns: a list this long may have stopped short of them all. */
+export const faqListLimit = 500;
+
 /** The FAQs that have a figure, in the FAQ list's order. */
 function rowsWith<T>(faqs: FaqRow[], figures: Record<string, T>): (FaqRow & { figure: T })[] {
   return faqs.flatMap((faq) =>
@@ -229,7 +232,8 @@ export function HelpfulnessTable({
       </p>
       {limited !== null ? (
         <p className={styles.note}>
-          Showing the first {faqs.length} FAQs of {limited}; the rest are not counted here.
+          Showing the first {faqs.length} FAQs of {limited >= faqListLimit ? "at least " : ""}
+          {limited}; the rest are not counted here.
         </p>
       ) : null}
       {helpfulness === null ? (
@@ -280,6 +284,12 @@ export function OlderAnswers({
         Questions answered in the last 90 days from a version of the FAQ that has since changed.{" "}
         {underFiveNote}
       </p>
+      {faqs.length >= faqListLimit ? (
+        <p className={styles.note}>
+          At least {faqListLimit} FAQs: older answers are shown for the first {faqListLimit}; any
+          past them are left out.
+        </p>
+      ) : null}
       {stale === null ? (
         <NotAvailable />
       ) : rows.length === 0 ? (
