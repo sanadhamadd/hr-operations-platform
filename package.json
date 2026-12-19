@@ -28,6 +28,7 @@
     "db:test": "supabase test db",
     "data:start": "node scripts/data-env.mjs && docker compose --env-file .env.data down --volumes --remove-orphans && docker compose --env-file .env.data up --detach --wait --wait-timeout 180",
     "data:setup": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning src/lib/data/internal/run-setup.ts",
+    "data:sweep": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning src/lib/data/internal/run-setup.ts --sweep",
     "data:seed": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/lib/data/internal/seed/run.ts",
     "data:stop": "node scripts/data-env.mjs && docker compose --env-file .env.data down --volumes --remove-orphans",
     "indexer": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/data/internal/indexer/indexer.ts follow",

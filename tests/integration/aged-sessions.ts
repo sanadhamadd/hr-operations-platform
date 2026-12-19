@@ -51,71 +51,68 @@ type Stores = ReturnType<typeof openStores>;
 /**
  * Makes every aged session: a person under the seeded root, an account through the command
  * line's functions, a verified TOTP factor (trusted by the provisioner for an HR member), and the
- * session the enrolment ended with. Returns them and a function that removes the accounts.
+ * session the enrolment ended with. Each account's removal is handed to `register` the moment the
+ * account exists, before anything else can fail, so a throw partway leaves no account behind.
  */
 export async function makeAgedSessions(
   stores: Stores,
   settings: { supabaseUrl: string; publishableKey: string; fixtureManager: string },
-): Promise<{ sessions: Record<AgedSessionKind, AgedSession>; remove: () => Promise<void> }> {
-  const made: { userId: string; peopleManage: boolean }[] = [];
-  const remove = async () => {
+  register: (name: string, remove: () => Promise<void>) => void,
+): Promise<{ sessions: Record<AgedSessionKind, AgedSession> }> {
+  const sessions = {} as Record<AgedSessionKind, AgedSession>;
+  for (const [kind, { role, peopleManage }] of Object.entries(agedSessionKinds) as [
+    AgedSessionKind,
+    (typeof agedSessionKinds)[AgedSessionKind],
+  ][]) {
+    const email = `it.aged-${kind.toLowerCase()}.${randomUUID().slice(0, 8)}@example.com`;
+    await ensurePersonCommand(stores, {
+      employeeNumber: `IT-${randomUUID().slice(0, 8).toUpperCase()}`,
+      email,
+      given: "Aged",
+      family: kind,
+      title: "Test fixture",
+      department: "EXE",
+      location: "DUB",
+      manager: settings.fixtureManager,
+    });
+    const { userId, password = "" } = await provisionAccount(stores, {
+      email,
+      role,
+      invite: false,
+    });
+    let granted = false;
     // By id through the provisioner: by the end of the suite these are the oldest of many
     // accounts, and a lookup by email would page through every one.
-    for (const { userId, peopleManage } of made) {
-      if (peopleManage) await stores.provisioner.revoke(userId);
+    register(`aged ${kind} account`, async () => {
+      if (granted) await stores.provisioner.revoke(userId);
+      await stores.admin.auth.admin.deleteUser(userId);
+    });
+    if (peopleManage) {
+      await grantPeopleManage(stores, email);
+      granted = true;
     }
-    for (const { userId } of made) await stores.admin.auth.admin.deleteUser(userId);
-  };
-  try {
-    const sessions = {} as Record<AgedSessionKind, AgedSession>;
-    for (const [kind, { role, peopleManage }] of Object.entries(agedSessionKinds) as [
-      AgedSessionKind,
-      (typeof agedSessionKinds)[AgedSessionKind],
-    ][]) {
-      const email = `it.aged-${kind.toLowerCase()}.${randomUUID().slice(0, 8)}@example.com`;
-      await ensurePersonCommand(stores, {
-        employeeNumber: `IT-${randomUUID().slice(0, 8).toUpperCase()}`,
-        email,
-        given: "Aged",
-        family: kind,
-        title: "Test fixture",
-        department: "EXE",
-        location: "DUB",
-        manager: settings.fixtureManager,
-      });
-      const { userId, password = "" } = await provisionAccount(stores, {
-        email,
-        role,
-        invite: false,
-      });
-      made.push({ userId, peopleManage });
-      if (peopleManage) await grantPeopleManage(stores, email);
 
-      const client = createClient(settings.supabaseUrl, settings.publishableKey, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-      });
-      const signedIn = await client.auth.signInWithPassword({ email, password });
-      if (signedIn.error)
-        throw new Error(`An aged account could not sign in: ${signedIn.error.message}`);
-      const { factor, session } = await enrolTotp(client);
-      const provedAt = Date.now();
-      if (role === "hr") await stores.provisioner.trustFactors(userId, [factor.factorId]);
-      sessions[kind] = {
-        userId,
-        email,
-        password,
-        factorId: factor.factorId,
-        totpSecret: factor.secret,
-        lastStep: factor.lastStep,
-        session,
-        provedAt,
-      };
-    }
-    return { sessions, remove };
-  } catch (error) {
-    await remove();
-    throw error;
+    const client = createClient(settings.supabaseUrl, settings.publishableKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    const signedIn = await client.auth.signInWithPassword({ email, password });
+    if (signedIn.error)
+      throw new Error(`An aged account could not sign in: ${signedIn.error.message}`);
+    const { factor, session } = await enrolTotp(client);
+    const provedAt = Date.now();
+    if (role === "hr") await stores.provisioner.trustFactors(userId, [factor.factorId]);
+    sessions[kind] = {
+      userId,
+      email,
+      password,
+      factorId: factor.factorId,
+      totpSecret: factor.secret,
+      lastStep: factor.lastStep,
+      session,
+      provedAt,
+    };
   }
+  return { sessions };
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

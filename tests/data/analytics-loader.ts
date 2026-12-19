@@ -5,7 +5,7 @@ import { helpfulPipeline, outcomesPipeline } from "@/lib/data/internal/analytics
 import { collections } from "@/lib/data/internal/collections";
 import { createMongoClient, type Db } from "@/lib/data/internal/connection";
 
-import { hostRefusal } from "../analytics/guard";
+import { urlRefusal } from "../analytics/guard";
 import { createTestDatabase } from "./support";
 
 /*
@@ -23,11 +23,15 @@ export function containerHost(): string {
   return new URL(inject("mongoRootUrl")).hostname;
 }
 
-/** The root URL, only when it names this machine; refused before any connection otherwise. */
+/**
+ * The root URL, only when it names this machine, directly and with no replica set; refused before
+ * any connection otherwise.
+ */
 function localRootUrl(): string {
-  const refused = hostRefusal(containerHost());
+  const url = inject("mongoRootUrl");
+  const refused = urlRefusal(url);
   if (refused) throw new Error(`Refused: ${refused}.`);
-  return inject("mongoRootUrl");
+  return url;
 }
 
 /** The databases on the local container now. */

@@ -143,6 +143,26 @@ if (isEntryPoint) {
     const rootUrl = rootUrlFrom(env);
     assertSetupTarget(rootUrl, env, argument("--allow-remote") >= 0);
 
+    // `npm run data:sweep`: lists the test databases a killed run left on the local container,
+    // and with --drop removes those over a day old. It never drops without --drop, and never
+    // anywhere but this machine, whatever --allow-remote says.
+    if (argument("--sweep") >= 0) {
+      resolveExtensionlessImports();
+      const { sweepTestDatabases } = await import("./setup.ts");
+      const drop = argument("--drop") >= 0;
+      const swept = await sweepTestDatabases(rootUrl, { drop });
+      for (const { name, createdAt, outcome } of swept) {
+        console.log(`${outcome.padEnd(11)} ${name} ${createdAt?.toISOString() ?? "age unknown"}`);
+      }
+      const old = swept.filter((entry) => entry.outcome === "would_drop").length;
+      console.log(
+        drop
+          ? `Dropped ${swept.filter((entry) => entry.outcome === "dropped").length}.`
+          : `Dry run: ${old} would be dropped. Run with --drop to drop them.`,
+      );
+      process.exit(0);
+    }
+
     // The test suites remove their per-run database when they finish; nothing else is dropped.
     if (argument("--drop-test-database") >= 0) {
       resolveExtensionlessImports();

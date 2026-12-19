@@ -3,7 +3,12 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { explainDatabasePattern, hostRefusal, refusal } from "../../../../../tests/analytics/guard";
+import {
+  explainDatabasePattern,
+  hostRefusal,
+  refusal,
+  urlRefusal,
+} from "../../../../../tests/analytics/guard";
 import {
   pipelineShape,
   reportPath,
@@ -150,6 +155,26 @@ describe("the explain run's guard", () => {
       expect(hostRefusal(host), host).toMatch(/not on this machine/);
       expect(refusal({ ...fresh, host }), host).toMatch(/not on this machine/);
     }
+  });
+
+  it("connects only with a direct URL to this machine, never one naming a replica set", () => {
+    const local = "mongodb://root:x@127.0.0.1:27018/?directConnection=true&authSource=admin";
+    expect(urlRefusal(local)).toBeNull();
+    expect(urlRefusal("mongodb://root:x@localhost:27038/?directconnection=true")).toBeNull();
+    const refused: [string, RegExp][] = [
+      ["mongodb://root:x@db.example.com:27017/?directConnection=true", /not on this machine/],
+      [
+        "mongodb://root:x@127.0.0.1:27017,10.0.0.5:27017/?directConnection=true",
+        /not on this machine|cannot be read/,
+      ],
+      ["mongodb+srv://root:x@localhost/?directConnection=true", /not a plain mongodb/],
+      [`${local}&replicaSet=rs0`, /replica set/],
+      [`${local}&ReplicaSet=rs0`, /replica set/],
+      ["mongodb://root:x@127.0.0.1:27018/?authSource=admin", /directConnection=true/],
+      ["mongodb://root:x@127.0.0.1:27018/?directConnection=false", /directConnection=true/],
+      ["not a url", /cannot be read/],
+    ];
+    for (const [url, reason] of refused) expect(urlRefusal(url), url).toMatch(reason);
   });
 
   it("refuses any database but one this run names", () => {

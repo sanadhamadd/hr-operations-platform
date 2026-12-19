@@ -79,6 +79,10 @@ describe("the ask box", () => {
     expect(html).toContain("Up to &lt;i&gt;five&lt;/i&gt; days.");
     expect(html).toContain("<p><span>Ask your manager first.</span></p>");
     // React's own script that replays a submit made before hydration is the only script allowed.
+    // React renders one inline addEventListener("submit", ...) script per page that has a form
+    // with a server action, so exactly 1 is expected here. If a React upgrade changes that script
+    // or how many it emits, check the new markup is still React's replay script, and nothing that
+    // came from the answer, before changing this pattern or count.
     const reactReplay = /<script>addEventListener\("submit",[^<]*<\/script>/g;
     expect(html.match(reactReplay)).toHaveLength(1);
     expect(html.replace(reactReplay, "")).not.toMatch(/<script|<b>|<i>/);

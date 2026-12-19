@@ -3,11 +3,17 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bands } from "@/lib/matching/bands";
 import { guards } from "@/lib/matching/guards";
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { assertFrozen, insideRepository, resultPath, settingsHash } from "./matching-rules";
+import {
+  assertFrozen,
+  insideRepository,
+  linkRefusal,
+  resultPath,
+  settingsHash,
+} from "./matching-rules";
 
 /* The freeze a holdout run checks before it measures anything. */
 
@@ -119,6 +125,53 @@ describe("an output file named inside the repository", () => {
     }
     expect(insideRepository(join(top, "Repo-records", "h.json"), repository)).toBe(false);
     expect(insideRepository(join(outside, "new", "h.json"), repository)).toBe(false);
+  });
+
+  it("refuses a file that is a link, wherever it points, and a dangling link on the way", () => {
+    writeFileSync(join(outside, "real.json"), "{}");
+    const cases: [string, string][] = [
+      // A link outside to a file inside, to a file outside, and to nothing inside or outside.
+      [join(outside, "to-inside.json"), join(repository, "tests", "out.json")],
+      [join(outside, "to-outside.json"), join(outside, "real.json")],
+      [join(outside, "dangling-in.json"), join(repository, "tests", "new", "x.json")],
+      [join(outside, "dangling-out.json"), join(top, "nowhere", "x.json")],
+    ];
+    for (const [link, target] of cases) {
+      symlinkSync(target, link);
+      expect(linkRefusal(link), link).toBe("the file named is a symbolic link");
+      expect(() =>
+        resultPath({ dev: false, requested: link, devReport: devReport(), repository }),
+      ).toThrow(/symbolic link/);
+    }
+    // A folder link that leads nowhere, inside or not, cannot be compared: refused.
+    symlinkSync(join(repository, "not-yet"), join(outside, "dangling-folder"));
+    const through = join(outside, "dangling-folder", "out.json");
+    expect(linkRefusal(through)).toBe("a folder on the way is a symbolic link that leads nowhere");
+    expect(() =>
+      resultPath({ dev: true, requested: through, devReport: devReport(), repository }),
+    ).toThrow(/leads nowhere/);
+  });
+
+  it("allows a plain file outside, a new one, and one through a folder link that resolves outside", () => {
+    symlinkSync(outside, join(top, "records-link"));
+    for (const requested of [
+      join(outside, "plain.json"),
+      join(outside, "new", "deep", "h.json"),
+      join(top, "records-link", "h.json"),
+    ]) {
+      expect(linkRefusal(requested), requested).toBeNull();
+      expect(resultPath({ dev: false, requested, devReport: devReport(), repository })).toBe(
+        requested,
+      );
+    }
+  });
+
+  it("refuses a case-only spelling of the repository", () => {
+    const requested = join(top, "rEPO", "tests", "h.json");
+    expect(linkRefusal(requested)).toBeNull();
+    expect(() => resultPath({ dev: false, requested, devReport: devReport(), repository })).toThrow(
+      /outside the repository/,
+    );
   });
 });
 
