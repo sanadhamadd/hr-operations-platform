@@ -53,10 +53,12 @@ describe("my questions", () => {
     expect(markup).not.toMatch(/changed|no longer available/);
   });
 
-  it("says when an answer has changed, with a way to ask again", async () => {
+  // A newer version may carry no new words, as when HR only confirms an FAQ, so it is a "may".
+  it("says when an answer may have changed, with a way to ask again", async () => {
     mocks.myQuestions.mockResolvedValue([question({ answerChanged: true })]);
     const markup = await html();
-    expect(markup).toContain('This answer has changed: <a href="/chat">ask again</a>.');
+    expect(markup).toContain('This answer may have changed: <a href="/chat">ask again</a>.');
+    expect(markup).not.toContain("This answer has changed");
     expect(markup).not.toContain("no longer available");
   });
 
@@ -64,7 +66,7 @@ describe("my questions", () => {
     mocks.myQuestions.mockResolvedValue([question({ answerGone: true, answerChanged: true })]);
     const markup = await html();
     expect(markup).toContain("This answer is no longer available.");
-    expect(markup).not.toContain("has changed");
+    expect(markup).not.toContain("changed");
   });
 });
 

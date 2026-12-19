@@ -64,6 +64,10 @@ On dev they land at 0.8371 and 0.8385, almost together, so scores alone place fe
 question contrasting two things, or an FAQ needing review). Answered precision is 96.43% on dev, with wrong FAQs
 at 0.97%; the holdout decides whether the high band stays.
 
+The frozen settings hash moved once before any holdout run, from `96032360...` to `fc6f94b3...`: the answers
+work changed `matching.ts` only by adding the cited `sections` to its result, which no band, guard or score
+reads, and the dev metrics stayed identical. The first holdout record names both hashes.
+
 ## Question groups (dev)
 
 Questions no FAQ answers, and those an asker sends to HR, are grouped for HR by their exact words (case, spacing,

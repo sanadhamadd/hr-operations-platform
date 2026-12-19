@@ -26,7 +26,9 @@ import { QuestionServiceError, type QuestionService } from "./privileged/questio
  *
  * What a question record cites comes only from an answer built here, in the same request: the
  * answer shown when the ask is answered, and the chosen FAQ built again when a possible match is
- * settled as answered. Nothing the browser sends is ever recorded as a citation.
+ * settled as answered. Nothing the browser sends is ever recorded as a citation. A settle first
+ * reads which FAQs the question offered its asker, and refuses any other before it builds or
+ * embeds anything; it holds the member as an ask does.
  *
  * Every answer built is handed to the answer generator. Importing the generation module checks its
  * setting, so with generation switched on and no provider this module, and the ask path with it,
@@ -60,8 +62,11 @@ export type AskDependencies = {
   timeLimitMs?: number;
   /** How long a timed-out match may still hold its member and slot; askHoldCeilingMs unless set. */
   holdCeilingMs?: number;
-  /** How many matches may run at once in this process; askMatchCap unless a test sets it. */
-  matchCap?: number;
+  /**
+   * How many matches may run at once in this process: ASK_MATCH_CAP's value, askMatchCap when
+   * unset; null when it is set wrongly, and asking is then unavailable.
+   */
+  matchCap?: number | null;
 };
 
 /** How long a question's embedding and match may take before the ask is given up. */
@@ -75,10 +80,19 @@ export const askTimeLimitMs = 10_000;
 export const askHoldCeilingMs = 60_000;
 
 /**
- * Matches that may run at once in this process, timed-out ones still running included: each
- * embeds on the server's CPU, so more at once only make every ask slower.
+ * Matches that may run at once in this process when ASK_MATCH_CAP is not set, timed-out ones still
+ * running included: each embeds on the server's CPU, so more at once only make every ask slower.
  */
 export const askMatchCap = 4;
+const highestMatchCap = 32;
+
+/** The match cap `value` sets: the default when unset, null when it is anything but 1-32. */
+export function askMatchCapFrom(value: string | undefined): number | null {
+  if (value === undefined || value.trim() === "") return askMatchCap;
+  if (!/^\d+$/.test(value.trim())) return null;
+  const cap = Number(value.trim());
+  return cap >= 1 && cap <= highestMatchCap ? cap : null;
+}
 
 /** `work`'s result, or null once `limitMs` has passed; a late failure is then ignored. */
 async function within<T>(work: Promise<T>, limitMs: number): Promise<T | null> {
@@ -176,6 +190,8 @@ export async function runAsk(
   if (typeof words !== "string") return { kind: "invalid", reason: words.reason };
   const limit = dependencies.dailyLimit;
   if (limit === null) return { kind: "unavailable" };
+  const cap = dependencies.matchCap === undefined ? askMatchCap : dependencies.matchCap;
+  if (cap === null) return { kind: "unavailable" };
   const embedder = await dependencies.embedder();
   if (!embedder) return { kind: "unavailable" };
 
@@ -192,7 +208,8 @@ export async function runAsk(
     if ((await questions.asksToday(acting)) >= limit) return { kind: "limit", limit };
 
     // The slot is checked and taken with no await between, so two asks cannot both take the last.
-    if (matching >= (dependencies.matchCap ?? askMatchCap)) return { kind: "busy" };
+    // A full cap is other members' asks, not this member's: it reads as crowded, not busy.
+    if (matching >= cap) return { kind: "crowded" };
     matching += 1;
     const work = Promise.resolve().then(() => match(caps, words, embedder, dependencies.settings));
     // The slot is freed only when the match itself ends, even past the time limit, or at the
@@ -271,7 +288,7 @@ export async function runSettle(
   caps: Capabilities,
   input: { questionId: unknown; choice: unknown; faqId?: unknown },
   dependencies: {
-    questions: () => Pick<QuestionService, "settleAsk">;
+    questions: () => Pick<QuestionService, "settleAsk" | "offeredFaqIds">;
     /** The model, to group a question sent to HR by meaning; without it, by its words. */
     embedder?: () => Promise<Embedder | null>;
     /** The question service's grouping setting; grouping.ts's unless a test sets its own. */
@@ -284,7 +301,20 @@ export async function runSettle(
     return { kind: "refused" };
   }
   if (choice === "answered" && typeof faqId !== "string") return { kind: "refused" };
+  // A settle holds the member as an ask does: with another of their asks or settles running here,
+  // it waits, so a question is never embedded twice by settles sent at once.
+  const member = caps.authUserId;
+  if (running.has(member)) return { kind: "busy" };
+  running.add(member);
   try {
+    const service = dependencies.questions();
+    const acting = actingUserFor(caps);
+    // The question must be the asker's, still possible, and offer the FAQ chosen, before anything
+    // is built or embedded. Every other case is refused alike; settleAsk checks again.
+    const offered = await service.offeredFaqIds(acting, questionId);
+    if (!offered || (choice === "answered" && !offered.includes(faqId as string))) {
+      return { kind: "refused" };
+    }
     // The model is only for grouping by meaning: with that off it is never waited for, and a load
     // that takes too long leaves the question grouped by its words, as the question service does
     // with a slow embed or search.
@@ -302,15 +332,13 @@ export async function runSettle(
     // longer builds, or now leads to another FAQ (merged since), is settled without citations.
     const chosen = choice === "answered" ? await buildAnswer(caps, faqId as string) : null;
     const citations = chosen && chosen.faq.id === faqId ? chosen.citations : undefined;
-    await dependencies
-      .questions()
-      .settleAsk(
-        actingUserFor(caps),
-        questionId,
-        choice,
-        choice === "answered" ? (faqId as string) : undefined,
-        citations ? { embedder, citations } : { embedder },
-      );
+    await service.settleAsk(
+      acting,
+      questionId,
+      choice,
+      choice === "answered" ? (faqId as string) : undefined,
+      citations ? { embedder, citations } : { embedder },
+    );
     return { kind: "settled", choice };
   } catch (error) {
     if (error instanceof QuestionServiceError) {
@@ -318,6 +346,8 @@ export async function runSettle(
     }
     if (error instanceof DataUnavailable) return { kind: "unavailable" };
     throw error;
+  } finally {
+    running.delete(member);
   }
 }
 

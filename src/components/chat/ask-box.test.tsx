@@ -241,4 +241,14 @@ describe("the ask box", () => {
   });
 });
 
+describe("a full ask box", () => {
+  it("tells the asker plainly that many questions are being asked, with no detail", () => {
+    const message = "Many questions are being asked right now. Please try again in a moment.";
+    expect(messageFor({ kind: "crowded" })).toBe(message);
+    const html = render({ kind: "crowded" });
+    expect(html).toContain(message);
+    expect(html).not.toContain("still being answered");
+  });
+});
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

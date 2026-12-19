@@ -117,6 +117,13 @@ export type QuestionService = {
   resolveGroup(user: ActingUser, groupId: string, options: { requestId: string }): Promise<void>;
   /** How many questions the acting user has asked on the current UTC day. A number, nothing else. */
   asksToday(user: ActingUser): Promise<number>;
+  /**
+   * The FAQ ids a possible match offered the acting user, best first: only for a question of
+   * theirs, still possible, whose words are still kept; null for any other, alike, so the answer
+   * says nothing about whose question an id is. Reads only, so a settle can refuse an FAQ that was
+   * not offered before it builds anything; settleAsk still checks again in its transaction.
+   */
+  offeredFaqIds(user: ActingUser, questionId: string): Promise<string[] | null>;
 };
 
 const dayMs = 86_400_000;
@@ -735,6 +742,24 @@ export function createQuestionService({
           after: { state: "resolved" },
           requestId,
         });
+      });
+    },
+
+    async offeredFaqIds(user, questionId) {
+      if (typeof questionId !== "string" || !uuidPattern.test(questionId)) return null;
+      return transact(async (tx) => {
+        const { authUserId } = await loadMember(tx, user);
+        const words = await tx.questionTexts.findOne(
+          { _id: questionId, askedBy: authUserId, expiresAt: { $gt: now() } },
+          { projection: { _id: 1 } },
+        );
+        if (!words) return null;
+        const question = await tx.questions.findOne(
+          { _id: questionId },
+          { projection: { outcome: 1, candidateIds: 1 } },
+        );
+        if (question?.outcome !== "possible") return null;
+        return ((question.candidateIds ?? []) as unknown[]).map(String);
       });
     },
 

@@ -29,6 +29,7 @@ export type ChatResult =
   | { kind: "invalid"; reason: "too_short" | "too_long" }
   | { kind: "limit"; limit: number }
   | { kind: "busy" }
+  | { kind: "crowded" }
   | { kind: "unavailable" }
   | { kind: "forbidden" };
 

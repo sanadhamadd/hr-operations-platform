@@ -2,8 +2,8 @@
   "set": "answers-dev",
   "setVersion": "3a885a03dab1",
   "model": "bge-small-en-v1.5-q8@ea104dacec62",
-  "commit": "11452490e4",
-  "settingsHash": "ad89ca60df96f640b09be9facd0bbbf23632cb649223157a53dcaff5f3a537d6",
+  "commit": "1c02252d6e",
+  "settingsHash": "0b10f45c568d014c632df780fb314a9645cab259dc44be66c6a70d67d3c7abf3",
   "metrics": {
     "cases": 51,
     "byExpect": {
@@ -25,6 +25,9 @@
     "pinnedOutOfScope": true,
     "unansweredCorrect": 0.5
   },
+  "notes": [
+    "citationPrecision and citationRecall are 1 by construction for now: every answer shown cites its FAQ and the sections that FAQ links, built from the store, so they cannot miss until answers are generated."
+  ],
   "gates": {
     "unsupportedCitations": {
       "value": 0,

@@ -6,7 +6,7 @@ import { requireEmployeeAccess } from "@/lib/auth/session";
 import { myQuestions, type MyQuestion } from "@/lib/data/access/questions";
 
 export const metadata: Metadata = { title: "My questions" };
-// Read on every request, so an answer that changed since is shown as changed now.
+// Read on every request, so an answer that may have changed since is shown so now.
 export const dynamic = "force-dynamic";
 
 const outcomeWords: Record<MyQuestion["outcome"], string> = {
@@ -23,13 +23,16 @@ const dayFormat = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
-/** What has happened to the answer since, if anything: no FAQ's words or id, only the fact. */
+/**
+ * What has happened to the answer since, if anything: no FAQ's words or id, only the fact. A newer
+ * version may carry no new words, as when HR confirms an FAQ, so a change is only a "may".
+ */
 function answerNote(question: MyQuestion) {
   if (question.answerGone) return <p>This answer is no longer available.</p>;
   if (question.answerChanged) {
     return (
       <p>
-        This answer has changed: <Link href="/chat">ask again</Link>.
+        This answer may have changed: <Link href="/chat">ask again</Link>.
       </p>
     );
   }

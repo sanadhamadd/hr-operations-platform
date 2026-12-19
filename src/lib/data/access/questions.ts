@@ -25,8 +25,9 @@ export type MyQuestion = {
   askedOn: Date;
   outcome: "answered" | "possible" | "not_answered" | "sent_to_hr";
   /**
-   * The answer given has changed since: its FAQ was edited or merged, or a policy it cited was
-   * published again. False unless the question was answered.
+   * The answer given may have changed since: its FAQ has a newer version or was merged, or a
+   * policy it cited was published again or withdrawn. A newer version may carry no new words, as
+   * when HR confirms an FAQ a policy change flagged. False unless the question was answered.
    */
   answerChanged: boolean;
   /** The FAQ that answered it can no longer be read by the asker. False unless answered. */
@@ -47,6 +48,8 @@ export type QuestionGroupListing = {
 };
 
 const listLimit = 200;
+/** How many ids one lookup names, so no lookup's limit can leave any of them out. */
+const lookupBatch = 200;
 /** The most members read to find words for groups whose representative's have expired. */
 const memberLimit = 1_000;
 const states = ["open", "resolved"];
@@ -102,13 +105,29 @@ export async function myQuestions(caps: Capabilities): Promise<MyQuestion[]> {
   });
 }
 
+/** The ids given, each once, compared as strings; the first value of each is kept. */
+function distinct<T>(ids: readonly T[]): T[] {
+  const seen = new Map<string, T>();
+  for (const id of ids) if (!seen.has(String(id))) seen.set(String(id), id);
+  return [...seen.values()];
+}
+
+/** `ids` in batches of lookupBatch, so each read can return every one it names. */
+function batches<T>(ids: readonly T[]): T[][] {
+  const out: T[][] = [];
+  for (let at = 0; at < ids.length; at += lookupBatch) out.push(ids.slice(at, at + lookupBatch));
+  return out;
+}
+
 /**
- * Whether each answered question's answer has changed or gone, from what it recorded and what is
- * current, read now for the asker. The FAQ is read through the asker's own audience rule: one the
- * asker can no longer read is gone, and one merged into an FAQ the asker reads has changed. A
- * newer FAQ version, or a cited policy published again (or no longer published), is a change. The
- * citations compared are those recorded from the answer the asker was shown, never checked again
- * here; an answer recorded without citations can only be gone. Gone wins over changed.
+ * Whether each answered question's answer may have changed or is gone, from what it recorded and
+ * what is current, read now for the asker. The FAQ is read through the asker's own audience rule:
+ * one the asker can no longer read is gone, as is one merged into an FAQ the asker cannot read. A
+ * newer FAQ version, a merge since, or a cited policy published again (or no longer published) is
+ * a change. The citations compared are those recorded from the answer the asker was shown, never
+ * checked again here. An answer recorded without citations has nothing to compare, and a question
+ * keeps only the day it was asked, so it can only be gone, never changed. A cited policy id that
+ * matches no policy is unknown, not a change. Gone wins over changed.
  */
 async function answerStates(
   caps: Capabilities,
@@ -120,10 +139,12 @@ async function answerStates(
   const audience = audiences ? { audiences: { $in: audiences } } : {};
   const citationsOf = (question: Document): Document[] =>
     Array.isArray(question.citations) ? question.citations : [];
-  const faqIds = answered.flatMap((question) => (question.faqId ? [question.faqId] : []));
-  const policyIds = answered.flatMap((question) =>
-    citationsOf(question).flatMap((citation) =>
-      citation.kind === "policy_section" ? [citation.policyId] : [],
+  const faqIds = distinct(answered.flatMap((question) => (question.faqId ? [question.faqId] : [])));
+  const policyIds = distinct(
+    answered.flatMap((question) =>
+      citationsOf(question).flatMap((citation) =>
+        citation.kind === "policy_section" ? [citation.policyId] : [],
+      ),
     ),
   );
 
@@ -137,7 +158,9 @@ async function answerStates(
       },
     )
     .toArray();
-  const targetIds = faqs.flatMap((faq) => (faq.status === "merged" ? [faq.mergedInto] : []));
+  const targetIds = distinct(
+    faqs.flatMap((faq) => (faq.status === "merged" ? [faq.mergedInto] : [])),
+  );
   const targets =
     targetIds.length === 0
       ? []
@@ -151,26 +174,29 @@ async function answerStates(
             { projection: { _id: 1 }, limit: listLimit, maxTimeMS: readTimeLimitMs },
           )
           .toArray();
-  const policies =
-    policyIds.length === 0
-      ? []
-      : await collection(collections.policies)
-          .find(
-            { _id: { $in: policyIds } },
-            {
-              projection: { "published.versionId": 1 },
-              limit: listLimit,
-              maxTimeMS: readTimeLimitMs,
-            },
-          )
-          .toArray();
+  const policies: Document[] = [];
+  for (const batch of batches(policyIds)) {
+    policies.push(
+      ...(await collection(collections.policies)
+        .find(
+          { _id: { $in: batch } },
+          {
+            projection: { "published.versionId": 1 },
+            limit: lookupBatch,
+            maxTimeMS: readTimeLimitMs,
+          },
+        )
+        .toArray()),
+    );
+  }
 
   const faqById = new Map(faqs.map((faq) => [String(faq._id), faq]));
   const readableTargets = new Set(targets.map((target) => String(target._id)));
+  // A policy read with no published version was withdrawn; one not read at all is unknown.
   const published = new Map(
     policies.map((policy) => [
       String(policy._id),
-      policy.published?.versionId as ObjectId | undefined,
+      (policy.published?.versionId as ObjectId | undefined) ?? null,
     ]),
   );
   for (const question of answered) {
@@ -181,10 +207,13 @@ async function answerStates(
     const [own, ...sections] = citations;
     const changed =
       !gone &&
+      citations.length > 0 &&
       (merged ||
         (own?.kind === "faq" && Number(faq.version) > Number(own.version)) ||
         sections.some((citation) => {
-          const current = published.get(String(citation.policyId));
+          const key = String(citation.policyId);
+          if (!published.has(key)) return false;
+          const current = published.get(key);
           return !current || String(current) !== String(citation.versionId);
         }));
     states.set(String(question._id), { changed, gone });
