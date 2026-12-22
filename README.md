@@ -13,8 +13,10 @@ forms, request tracking, human review, knowledge management and workflow automat
 HR staff in control of what employees are told.
 
 **Status: under active development.** The current implementation provides the application
-foundation: <!-- profile-status:start -->invitation-only sign-in with role-based access, database migrations, an audited people service, and per-viewer access rules checked by a permission test suite<!-- profile-status:end -->. Every portal page is still a clearly labelled placeholder. The HR assistant, forms,
-approvals, request tracking, analytics and hosted deployment are planned and not implemented yet.
+foundation: <!-- profile-status:start -->invitation-only sign-in with role-based access, database migrations, an audited people service, and per-viewer access rules checked by a permission test suite<!-- profile-status:end -->. On top of it, the policy assistant works locally: employees ask in plain language and get
+HR's published answers with the policy sections they cite, and questions it cannot answer go to
+HR. Forms, approvals, request tracking, notifications and hosted deployment are planned and not
+implemented yet; their pages are clearly labelled placeholders.
 
 All demonstration content refers to Larkspur Works, a fictional organization, and uses synthetic
 data only.
@@ -26,13 +28,13 @@ https://github.com/user-attachments/assets/fd79ea2b-7536-4b6d-b059-20dcc641d17b
 A 1:35 narrated explainer of how the platform is designed to work: why repeated questions cost HR
 hours, how questions with the same meaning are matched to one answer, why HR data lives in MongoDB
 while PostgreSQL only serves sign-in, and how forms and requests move through their approvals. The
-assistant, forms and automations it shows are planned and not implemented yet; the status table
+forms, requests and automations it shows are planned and not implemented yet; the status table
 below says what exists today. Everything shown is synthetic example data.
 
 ## Planned product experience
 
-The platform is designed around two connected workspaces. Everything in this section describes
-intended functionality, not features that work today.
+The platform is designed around two connected workspaces. This section describes
+the intended product, not only what works today; the status table below separates the two.
 
 **Employee workspace**
 
@@ -61,42 +63,50 @@ flag it, and HR can correct it and notify the employees affected.
 
 ## Current development status
 
-| Area                                      | Status                                                                                           |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Next.js, React and TypeScript foundation  | Implemented                                                                                      |
-| Employee and HR administration portals    | Implemented as navigable layouts; every page is a placeholder                                    |
-| Shared navigation, UI components, tokens  | Implemented, with light and dark themes                                                          |
-| Invitation-only sign-in                   | Implemented and tested against local Supabase services                                           |
-| Role-based access (employee, HR admin)    | Implemented on the server and in PostgreSQL, tested locally                                      |
-| Account provisioning                      | Command-line tool for local, synthetic accounts; no administration interface yet                 |
-| Authorization model for future HR data    | Tested experimentally with pgTAP on a temporary synthetic schema; not yet applied to real tables |
-| Unit, database and integration tests, CI  | Implemented                                                                                      |
-| HR data model (forms, requests, policies) | Planned                                                                                          |
-| AI policy assistant with citations        | Planned                                                                                          |
-| Digital forms and approvals               | Planned                                                                                          |
-| Request tracking and notifications        | Planned                                                                                          |
-| People management and analytics           | Planned                                                                                          |
-| External workflow automation              | Planned                                                                                          |
-| Hosted deployment                         | Planned; everything currently runs locally                                                       |
+| Area                                     | Status                                                                                                                                                                                                    |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Next.js, React and TypeScript foundation | Implemented                                                                                                                                                                                               |
+| Employee and HR administration portals   | Implemented; Forms, My Requests and the HR Questions page are still placeholders                                                                                                                          |
+| Shared navigation, UI components, tokens | Implemented, with light and dark themes                                                                                                                                                                   |
+| Invitation-only sign-in                  | Implemented and tested against local Supabase services                                                                                                                                                    |
+| Role-based access (employee, HR admin)   | Implemented on the server and in PostgreSQL, tested locally                                                                                                                                               |
+| Account provisioning                     | Invitations and account status in the HR administration portal; a command-line tool creates local, synthetic accounts                                                                                     |
+| Authorization model for future HR data   | Tested experimentally with pgTAP on a temporary synthetic schema; not yet applied to real tables                                                                                                          |
+| Unit, database and integration tests, CI | Implemented                                                                                                                                                                                               |
+| HR data in MongoDB                       | People, policies, FAQs and questions implemented with versioned migrations; forms and requests planned                                                                                                    |
+| AI policy assistant with citations       | Implemented locally: vector search over local embeddings finds HR's published answers and the policy sections they cite. [No language model writes answers yet](docs/decisions/0003-answer-generation.md) |
+| Policy and FAQ management                | Implemented, with version history                                                                                                                                                                         |
+| HR inbox and question analytics          | Implemented for open questions, FAQs to review and answers marked unhelpful                                                                                                                               |
+| Retrieval evaluation                     | Measured on a labelled development set: vector search 96.25% recall@5, keyword search 86.67%. The [holdout run is still to come](docs/decisions/0002-retrieval.md)                                        |
+| Digital forms and approvals              | Planned                                                                                                                                                                                                   |
+| Request tracking and notifications       | Planned                                                                                                                                                                                                   |
+| People management                        | Implemented in the HR administration portal, with audited changes                                                                                                                                         |
+| External workflow automation             | Planned                                                                                                                                                                                                   |
+| Hosted deployment                        | Planned; everything currently runs locally                                                                                                                                                                |
 
 ### Routes
 
-| Route                | Access                      | Status                                  |
-| -------------------- | --------------------------- | --------------------------------------- |
-| `/`                  | Public                      | Portal selection                        |
-| `/login`             | Public                      | Email and password sign-in              |
-| `/auth/set-password` | Invited user with a session | Choose a password after an invitation   |
-| `/access-denied`     | Signed-in user              | Explains why access was refused         |
-| `/chat`              | Active employee or HR admin | Placeholder                             |
-| `/forms`             | Active employee or HR admin | Placeholder                             |
-| `/requests`          | Active employee or HR admin | Placeholder                             |
-| `/admin`             | Active HR administrator     | Redirects to `/admin/inbox`             |
-| `/admin/inbox`       | Active HR administrator     | Placeholder                             |
-| `/admin/people`      | Active HR administrator     | Placeholder                             |
-| `/admin/questions`   | Active HR administrator     | Placeholder                             |
-| `/admin/analytics`   | Active HR administrator     | Placeholder                             |
-| `/api/session`       | Active employee or HR admin | The caller's own role and status (JSON) |
-| `/api/admin/access`  | Active HR administrator     | Confirms HR access (JSON)               |
+| Route                | Access                      | Status                                               |
+| -------------------- | --------------------------- | ---------------------------------------------------- |
+| `/`                  | Public                      | Portal selection                                     |
+| `/login`             | Public                      | Email and password sign-in                           |
+| `/auth/set-password` | Invited user with a session | Choose a password after an invitation                |
+| `/access-denied`     | Signed-in user              | Explains why access was refused                      |
+| `/chat`              | Active employee or HR admin | Ask a policy question                                |
+| `/questions`         | Active employee or HR admin | The caller's own questions                           |
+| `/faq`               | Active employee or HR admin | Published FAQs                                       |
+| `/policies`          | Active employee or HR admin | Published policies                                   |
+| `/forms`             | Active employee or HR admin | Placeholder                                          |
+| `/requests`          | Active employee or HR admin | Placeholder                                          |
+| `/admin`             | Active HR administrator     | Redirects to `/admin/inbox`                          |
+| `/admin/inbox`       | Active HR administrator     | Open questions, FAQs to review and unhelpful answers |
+| `/admin/people`      | Active HR administrator     | People management                                    |
+| `/admin/policies`    | Active HR administrator     | Policy management                                    |
+| `/admin/faq`         | Active HR administrator     | FAQ management                                       |
+| `/admin/questions`   | Active HR administrator     | Placeholder                                          |
+| `/admin/analytics`   | Active HR administrator     | Question analytics                                   |
+| `/api/session`       | Active employee or HR admin | The caller's own role and status (JSON)              |
+| `/api/admin/access`  | Active HR administrator     | Confirms HR access (JSON)                            |
 
 Visitors without a session are redirected to `/login`; API routes answer `401`. Signed-in users
 without access to a page are redirected to `/access-denied`; API routes answer `403`.
@@ -104,17 +114,18 @@ without access to a page are redirected to `/access-denied`; API routes answer `
 ## Technical approach
 
 **In use today:** Next.js (App Router) with React and TypeScript, CSS modules with design tokens,
-Supabase Auth and PostgreSQL run locally through the pinned Supabase CLI, SQL migrations, pgTAP
-database tests, Vitest, ESLint, Prettier and GitHub Actions.
+MongoDB for memberships and HR data with versioned migrations, MongoDB vector search over
+embeddings from a local model (`bge-small-en-v1.5`), Supabase Auth and PostgreSQL run locally
+through the pinned Supabase CLI for sign-in, SQL migrations, pgTAP database tests, Vitest, ESLint,
+Prettier and GitHub Actions. The reasoning is recorded in the decisions on
+[MongoDB](docs/decisions/0001-mongodb-for-hr-data.md) and
+[retrieval](docs/decisions/0002-retrieval.md).
 
-**Under consideration:** source-grounded AI generation over a curated policy knowledge base, with
-evaluation of answer quality and citations, and possibly n8n for selected external automations.
-These are candidate directions. No AI model, retrieval pipeline or automation service is integrated
-or chosen yet.
+**Deliberately not used yet:** answers written by a language model. The assistant shows only text HR
+has published; the [decision record](docs/decisions/0003-answer-generation.md) lists what must hold
+before generation is added and turned on.
 
-**Decided, not yet implemented:** memberships and HR data will move to MongoDB, with Supabase Auth
-kept for sign-in. The reasoning, the options considered and what replaces each PostgreSQL guarantee
-are in [Decisions](docs/decisions/0001-mongodb-for-hr-data.md).
+**Under consideration:** n8n for selected external automations.
 
 The engineering goals behind the project are secure authentication and authorization, careful
 data modelling with transactional workflows, reliable automation, testable code and a
@@ -152,18 +163,14 @@ clear, accessible interface.
 The next milestones build on the current foundation. Their order and scope may change as the
 project develops.
 
-1. **HR data model:** the MongoDB data model for memberships, policies, forms, requests and review
-   items, with authorization enforced and tested as described in the
-   [decision record](docs/decisions/0001-mongodb-for-hr-data.md).
-2. **Policy knowledge and assistant:** a curated policy and FAQ knowledge base with source-grounded
-   answers, citations, a clear response when no policy applies, and an evaluation set to measure
-   answer quality.
-3. **Forms and approvals:** digital forms with access rules, submission and an HR approval
+1. **Assistant evaluation:** the holdout run for retrieval and matching.
+2. **Forms and approvals:** digital forms with access rules, submission and an HR approval
    workflow.
-4. **Tracking, review and notifications:** employee request tracking, the HR inbox for flagged
-   answers and pending requests, and notifications for decisions and corrections.
-5. **Administration and analytics:** people management in the interface and operational reporting.
-6. **Deployment:** a hosted demonstration environment with synthetic data.
+3. **Tracking and notifications:** employee request tracking, pending requests in the HR inbox, and
+   notifications for decisions and corrections.
+4. **Question review:** HR's question history, correcting an answer and telling the employee who
+   asked.
+5. **Deployment:** a hosted demonstration environment with synthetic data.
 
 ## Project structure
 
@@ -307,16 +314,15 @@ the application and runs the integration tests against `next start`.
 
 ## Current limitations
 
-- All employee and HR portal pages are placeholders. There is no AI assistant, policy content,
-  form, request, approval, notification, people-management screen or analytics yet.
-- The only application data is account memberships. The HR data model has not been built; the
-  broader authorization approach has been tested only on a temporary synthetic schema.
-- Accounts are managed with a command-line tool, not through the interface.
+- There are no forms, requests, approvals or notifications yet; the Forms, My Requests and HR
+  Questions pages are placeholders.
+- The assistant's matching has been measured only on the development set, not yet on the holdout.
+- The assistant returns text HR has published. It does not write or summarise answers.
 - Enrolment codes are issued but not yet accepted: the page that takes one comes next. Only an HR
   account the command line created as hr, which holds its first code, may set a first password
   before enrolling. An HR account created before codes existed, with no authenticator, now has to
   enrol first.
-- No AI model, retrieval system or external automation is integrated.
+- No external automation is integrated.
 - The application runs only locally. There is no hosted deployment.
 - Before HR members use a hosted project, review its Auth rate limits: sign-in, link verification
   and token refresh (pinned locally in `supabase/config.toml` well above the test suite's needs,
