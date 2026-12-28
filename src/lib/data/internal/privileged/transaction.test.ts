@@ -10,6 +10,7 @@ import {
   nearestQuestionVectors,
   provisionerContext,
   questionContext,
+  requestContext,
   transactionContext,
 } from "./transaction";
 
@@ -219,6 +220,42 @@ describe("the transaction context", () => {
     expect(pipeline[1]).toEqual({ $project: { _id: 1, score: { $meta: "vectorSearchScore" } } });
     // The search has a time limit of its own, the part of the grouping's limit that is left.
     expect(options).toEqual({ maxTimeMS: 1_500 });
+  });
+
+  it("gives the request service drafts to change, counts to raise, and forms only to read", async () => {
+    const { db, calls } = fakeDatabase();
+    const tx = requestContext(db, session);
+    expect(Object.keys(tx).sort()).toEqual(
+      ["dailyCounts", "formVersions", "forms", "memberships", "people", "requestDrafts"].sort(),
+    );
+    const read = ["countDocuments", "findMany", "findOne"];
+    for (const name of ["forms", "formVersions", "memberships", "people"] as const) {
+      expect(Object.keys(tx[name]).sort()).toEqual(read);
+    }
+    expect(Object.keys(tx.requestDrafts).sort()).toEqual(
+      ["deleteOne", "findOne", "insertOne", "updateOne"].sort(),
+    );
+    expect(Object.keys(tx.dailyCounts).sort()).toEqual(["findOne", "updateOne"]);
+    for (const handle of Object.values(tx)) expect(Object.isFrozen(handle)).toBe(true);
+    await tx.requestDrafts.deleteOne({ _id: "d1" });
+    await tx.dailyCounts.updateOne({ _id: "k" }, { $inc: { count: 1 } }, {
+      session: { id: "other" },
+    } as never);
+    expect(calls).toEqual([
+      { collection: "requestDrafts", method: "deleteOne", options: { session } },
+      {
+        collection: "dailyCounts",
+        method: "updateOne",
+        options: expect.objectContaining({ session }),
+      },
+    ]);
+  });
+
+  it("lets only the request service open a request transaction", () => {
+    const callers = applicationFiles
+      .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
+      .filter((file) => readFileSync(join(root, file), "utf8").includes("inRequestTransaction"));
+    expect(callers).toEqual(["src/lib/data/internal/privileged/request-service.ts"]);
   });
 
   it("lets only the content service open a content transaction", () => {

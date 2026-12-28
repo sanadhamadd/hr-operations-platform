@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Capabilities } from "../internal/policy";
-import { readerAudiences } from "./audiences";
+import { formAudiences, readerAudiences } from "./audiences";
 
 vi.mock("server-only", () => ({}));
 
@@ -38,6 +38,35 @@ describe("the audiences a viewer reads", () => {
       departmentId: "d".repeat(24),
     } as never as Capabilities;
     expect(() => readerAudiences(forged)).toThrow("Resolved capabilities are required.");
+  });
+});
+
+describe("the form audiences a viewer belongs to", () => {
+  it("are everyone's and their department's for an employee", () => {
+    expect(formAudiences(viewer("employee"))).toEqual(["all", "d".repeat(24)]);
+  });
+
+  it("add the managers' audience for a manager", () => {
+    expect(formAudiences(viewer("manager"))).toEqual(["all", "d".repeat(24), "managers"]);
+  });
+
+  it("are HR's own audience for HR, never every audience or the managers'", () => {
+    expect(formAudiences(viewer("hr"))).toEqual(["all", "d".repeat(24), "hr"]);
+  });
+
+  it("match the FAQ audiences for everyone but HR, so a form link shows only where it opens", () => {
+    for (const role of ["employee", "manager"] as const) {
+      expect(formAudiences(viewer(role))).toEqual(readerAudiences(viewer(role)));
+    }
+  });
+
+  it("are refused for an object that was not resolved", () => {
+    const forged = {
+      role: "hr",
+      isHr: true,
+      departmentId: "d".repeat(24),
+    } as never as Capabilities;
+    expect(() => formAudiences(forged)).toThrow("Resolved capabilities are required.");
   });
 });
 
