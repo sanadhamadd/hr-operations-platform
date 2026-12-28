@@ -63,6 +63,16 @@ export const appRole: RoleSpec = {
       collections.questions,
       collections.questionTexts,
       collections.questionGroups,
+      // Forms, and requests with their outline, answers, decisions and notes: the access modules
+      // decide who sees which. A person's drafts are read only through the request service, and
+      // the daily counts and the request outbox are not readable.
+      collections.forms,
+      collections.formVersions,
+      collections.requests,
+      collections.requestRecords,
+      collections.requestAnswers,
+      collections.requestDecisions,
+      collections.requestNotes,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
@@ -88,6 +98,8 @@ export const contentAdminRole: RoleSpec = {
     { collection: collections.auditEvents, actions: ["insert"] },
     { collection: collections.memberships, actions: ["find"] },
     { collection: collections.people, actions: ["find"] },
+    // To check that a form an FAQ links to exists and takes requests; it never writes a form.
+    { collection: collections.forms, actions: ["find"] },
   ],
 };
 
@@ -110,6 +122,71 @@ export const questionsRole: RoleSpec = {
     { collection: collections.auditEvents, actions: ["insert"] },
     { collection: collections.memberships, actions: ["find"] },
     { collection: collections.people, actions: ["find"] },
+  ],
+};
+
+/**
+ * The writer of drafts and requests, used only by the request service. It reads the acting user's
+ * membership and person, and the requester's, to check them inside each transaction. A submitted
+ * request's outline, answers, decisions and notes are inserted and never changed or removed, so no
+ * outcome can be rewritten and one outcome per step holds in the database. It removes only drafts,
+ * when they are submitted or discarded. It touches the organisation guards, but cannot create
+ * them, and it cannot write forms.
+ */
+export const requestsRole: RoleSpec = {
+  name: "hrRequests",
+  grants: [
+    { collection: collections.forms, actions: ["find"] },
+    { collection: collections.formVersions, actions: ["find"] },
+    { collection: collections.requestDrafts, actions: ["find", "insert", "update", "remove"] },
+    { collection: collections.requestRecords, actions: ["find", "insert"] },
+    { collection: collections.requestAnswers, actions: ["find", "insert"] },
+    { collection: collections.requestDecisions, actions: ["find", "insert"] },
+    { collection: collections.requestNotes, actions: ["find", "insert"] },
+    { collection: collections.requests, actions: ["find", "insert", "update"] },
+    { collection: collections.dailyCounts, actions: ["find", "insert", "update"] },
+    { collection: collections.requestEvents, actions: ["find", "insert"] },
+    { collection: collections.auditEvents, actions: ["insert"] },
+    { collection: collections.memberships, actions: ["find"] },
+    { collection: collections.people, actions: ["find"] },
+    { collection: collections.orgGuards, actions: ["find", "update"] },
+  ],
+};
+
+/**
+ * The form publisher, a command-line tool: the only writer of forms, so a form's chain and
+ * audiences can't be changed by anything the web application holds. Versions are only ever
+ * inserted. It appends audit events, and reads departments only to refuse an audience that names
+ * one that doesn't exist.
+ */
+export const formPublisherRole: RoleSpec = {
+  name: "hrFormPublisher",
+  grants: [
+    { collection: collections.forms, actions: ["find", "insert", "update"] },
+    { collection: collections.formVersions, actions: ["find", "insert"] },
+    { collection: collections.auditEvents, actions: ["insert"] },
+    { collection: collections.departments, actions: ["find"] },
+  ],
+};
+
+/**
+ * The retention command, run from the command line: it dates the answers and notes of ended
+ * requests, and a leaver's, so the TTL index deletes them, and removes leftover drafts. It reads
+ * requests, their outlines and decisions, people and memberships to decide which. Its code writes
+ * only the expiry date; the database can't limit an update to one field, so a test holds that. It
+ * inserts nothing and cannot touch a decision, an outline or a request.
+ */
+export const retentionRole: RoleSpec = {
+  name: "hrRetention",
+  grants: [
+    { collection: collections.requestAnswers, actions: ["find", "update"] },
+    { collection: collections.requestNotes, actions: ["find", "update"] },
+    { collection: collections.requestDrafts, actions: ["find", "remove"] },
+    { collection: collections.requests, actions: ["find"] },
+    { collection: collections.requestRecords, actions: ["find"] },
+    { collection: collections.requestDecisions, actions: ["find"] },
+    { collection: collections.people, actions: ["find"] },
+    { collection: collections.memberships, actions: ["find"] },
   ],
 };
 
@@ -228,6 +305,9 @@ export const roleSpecs: readonly RoleSpec[] = [
   contentAdminRole,
   indexerRole,
   questionsRole,
+  requestsRole,
+  formPublisherRole,
+  retentionRole,
 ];
 
 /** The privileges a role spec grants in `database`, in MongoDB's own format, sorted. */

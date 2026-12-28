@@ -3,10 +3,10 @@
  * the custom roles and their users and applies the migrations, and is safe to run again.
  *
  * The users' passwords live in .env.data beside the root password: generated on the first run,
- * never in .env or .env.local, which Next.js loads into the application. Only the three
- * connection strings the application needs are written to .env.local. The provisioner's and the
- * indexer's connection strings go into .env.data with the passwords, since only the command line
- * and the indexer process use them. Nothing secret is printed.
+ * never in .env or .env.local, which Next.js loads into the application. Only the connection
+ * strings the application needs are written to .env.local. The provisioner's, the indexer's, the
+ * form publisher's and the retention command's go into .env.data with the passwords, since only
+ * the command line and the indexer process use them. Nothing secret is printed.
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,6 +25,9 @@ export const passwordKeys = {
   contentAdminPassword: "MONGODB_CONTENT_ADMIN_PASSWORD",
   indexerPassword: "MONGODB_INDEXER_PASSWORD",
   questionsPassword: "MONGODB_QUESTIONS_PASSWORD",
+  requestsPassword: "MONGODB_REQUESTS_PASSWORD",
+  formsPassword: "MONGODB_FORMS_PASSWORD",
+  retentionPassword: "MONGODB_RETENTION_PASSWORD",
 } as const;
 
 type Passwords = Record<keyof typeof passwordKeys, string>;
@@ -78,6 +81,7 @@ export function appConnection(database: string, passwords: Passwords, port: stri
     peopleAdminUrl: localUrl(database, port, "hr-people-admin", passwords.peopleAdminPassword),
     contentAdminUrl: localUrl(database, port, "hr-content-admin", passwords.contentAdminPassword),
     questionsUrl: localUrl(database, port, "hr-questions", passwords.questionsPassword),
+    requestsUrl: localUrl(database, port, "hr-requests", passwords.requestsPassword),
     database,
   };
 }
@@ -92,9 +96,17 @@ export function indexerConnection(database: string, passwords: Passwords, port: 
   return localUrl(database, port, "hr-indexer", passwords.indexerPassword);
 }
 
+/** The command-line connection strings for forms and retention, which never go to the application. */
+export function commandConnections(database: string, passwords: Passwords, port: string) {
+  return {
+    formsUrl: localUrl(database, port, "hr-forms", passwords.formsPassword),
+    retentionUrl: localUrl(database, port, "hr-retention", passwords.retentionPassword),
+  };
+}
+
 /**
- * Sets MONGODB_URL, MONGODB_PEOPLE_ADMIN_URL, MONGODB_CONTENT_ADMIN_URL and MONGODB_QUESTIONS_URL in
- * an env file, keeping every other line.
+ * Sets MONGODB_URL, MONGODB_PEOPLE_ADMIN_URL, MONGODB_CONTENT_ADMIN_URL, MONGODB_QUESTIONS_URL and
+ * MONGODB_REQUESTS_URL in an env file, keeping every other line.
  */
 export function writeAppUrls(file: string, connection: ReturnType<typeof appConnection>): void {
   setLines(file, {
@@ -102,6 +114,7 @@ export function writeAppUrls(file: string, connection: ReturnType<typeof appConn
     MONGODB_PEOPLE_ADMIN_URL: connection.peopleAdminUrl,
     MONGODB_CONTENT_ADMIN_URL: connection.contentAdminUrl,
     MONGODB_QUESTIONS_URL: connection.questionsUrl,
+    MONGODB_REQUESTS_URL: connection.requestsUrl,
     MONGODB_DATABASE: connection.database,
   });
 }
@@ -114,6 +127,17 @@ export function writeProvisionerUrl(file: string, url: string): void {
 /** Sets MONGODB_INDEXER_URL in .env.data, keeping every other line. */
 export function writeIndexerUrl(file: string, url: string): void {
   setLines(file, { MONGODB_INDEXER_URL: url });
+}
+
+/** Sets MONGODB_FORMS_URL and MONGODB_RETENTION_URL in .env.data, keeping every other line. */
+export function writeCommandUrls(
+  file: string,
+  connections: ReturnType<typeof commandConnections>,
+): void {
+  setLines(file, {
+    MONGODB_FORMS_URL: connections.formsUrl,
+    MONGODB_RETENTION_URL: connections.retentionUrl,
+  });
 }
 
 function setLines(file: string, lines: Record<string, string>): void {
@@ -182,6 +206,9 @@ if (isEntryPoint) {
           contentAdminPassword: secret(),
           indexerPassword: secret(),
           questionsPassword: secret(),
+          requestsPassword: secret(),
+          formsPassword: secret(),
+          retentionPassword: secret(),
         }
       : passwordsIn(join(process.cwd(), ".env.data"));
 
@@ -193,17 +220,21 @@ if (isEntryPoint) {
 
     const provisionerUrl = provisionerConnection(database, passwords, port);
     const indexerUrl = indexerConnection(database, passwords, port);
+    const commands = commandConnections(database, passwords, port);
     // A test suite's settings file (owner-only, temporary) also carries the provisioner's URL, for
     // its fixtures; the suite never passes it to the application, whose client refuses it. A
     // developer's goes to .env.data alone, never to .env.local.
     if (generateInto) {
-      writeFileSync(generateInto, JSON.stringify({ ...connection, provisionerUrl, indexerUrl }), {
-        mode: 0o600,
-      });
+      writeFileSync(
+        generateInto,
+        JSON.stringify({ ...connection, provisionerUrl, indexerUrl, ...commands }),
+        { mode: 0o600 },
+      );
     } else {
       writeAppUrls(join(process.cwd(), ".env.local"), connection);
       writeProvisionerUrl(join(process.cwd(), ".env.data"), provisionerUrl);
       writeIndexerUrl(join(process.cwd(), ".env.data"), indexerUrl);
+      writeCommandUrls(join(process.cwd(), ".env.data"), commands);
     }
     console.log(
       `Set up ${database}: roles and users up to date, ` +

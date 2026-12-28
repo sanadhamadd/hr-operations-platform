@@ -284,6 +284,47 @@ const accessSpellings: [file: string, specifier: string][] = [
 ];
 
 describe("data access boundary", () => {
+  // The form and request collections are read only through these access modules. The files that
+  // define the collections may name them too; each later writer adds its own entry with its task.
+  const requestCollectionNames = [
+    "forms",
+    "formVersions",
+    "requestDrafts",
+    "requestRecords",
+    "requestAnswers",
+    "requestDecisions",
+    "requestNotes",
+    "requests",
+    "dailyCounts",
+    "requestEvents",
+  ];
+  const mayNameRequestCollections = [
+    "src/lib/data/access/forms.ts",
+    "src/lib/data/access/requests.ts",
+    "src/lib/data/internal/collections.ts",
+    "src/lib/data/internal/migrations/0023-forms-and-requests.ts",
+    "src/lib/data/internal/security/roles.ts",
+  ];
+  const namesRequestCollection = (source: string) =>
+    requestCollectionNames.some((name) =>
+      new RegExp(`collections\\.${name}\\b|["'\`]${name}["'\`]`).test(source),
+    );
+
+  it("lets only the form and request access modules name the form and request collections", () => {
+    const naming = scannedFiles
+      .filter((path) => path.startsWith("src/") && !/\.test\.tsx?$/.test(path))
+      .filter((path) => namesRequestCollection(readFileSync(join(root, path), "utf8")));
+    expect(naming.filter((path) => !mayNameRequestCollections.includes(path))).toEqual([]);
+    // The scan sees the names where they are defined, so it is not blind.
+    expect(naming).toContain("src/lib/data/internal/collections.ts");
+  });
+
+  it("would catch another module naming a request collection (fixture)", () => {
+    expect(namesRequestCollection("db.collection(collections.requestAnswers)")).toBe(true);
+    expect(namesRequestCollection('db.collection("requestNotes")')).toBe(true);
+    expect(namesRequestCollection("const requestsCount = 1;")).toBe(false);
+  });
+
   it("scans the application, test, script and configuration files", () => {
     expect(scannedFiles.length).toBeGreaterThan(40);
     expect(scannedFiles).toContain("src/lib/data/internal/connection.ts");
