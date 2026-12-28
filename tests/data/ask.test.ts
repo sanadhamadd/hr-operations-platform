@@ -150,29 +150,54 @@ async function embeddedFaq(phrasing: string, change: Partial<FaqInput> = {}) {
   return faqId;
 }
 
-/** Builds and embeds a source's chunks, and waits until vector search can find them. */
+/** How many chunks the readiness search may return; the file stays well under it. */
+const searchReach = 1_000;
+
+/**
+ * Builds and embeds a source's chunks, and waits until vector search can find every one of them.
+ *
+ * The indexer writes each chunk's vector with its own update, and the search index catches up with
+ * those writes over time, so one chunk being searchable says nothing about the others: an FAQ's
+ * answer chunk can be found while its phrasing chunk, the one an ask matches, is not yet. The wait
+ * compares the chunks the database holds with a vector against those an exact search returns, by id.
+ */
 async function embedded(kind: "faq" | "policy", sourceId: string) {
   await indexer.rebuild(kind, oid(sourceId));
   await indexer.embed({ sourceId: oid(sourceId) });
+  const chunks = root.collection(collections.knowledgeChunks);
+  const wanted = (
+    await chunks
+      .find({ sourceId: oid(sourceId), embeddingModel: fake.model }, { projection: { _id: 1 } })
+      .toArray()
+  )
+    .map((chunk) => String(chunk._id))
+    .sort();
+  expect(wanted.length).toBeGreaterThan(0);
+  // Every chunk must be within the search's reach, or the comparison below could never hold.
+  expect(await chunks.countDocuments({ embeddingModel: fake.model })).toBeLessThanOrEqual(
+    searchReach,
+  );
   await vi.waitFor(
     async () => {
-      const found = await root
-        .collection(collections.knowledgeChunks)
+      const found = await chunks
         .aggregate([
           {
             $vectorSearch: {
               index: chunkVectorIndexName,
               path: "embedding",
               queryVector: await fake.embedQuery("anything"),
-              numCandidates: 1_000,
-              limit: 1_000,
+              // An exact search scores every chunk, so whether a chunk is returned depends only on
+              // whether the index holds it, never on an approximate search's recall.
+              exact: true,
+              limit: searchReach,
               filter: { embeddingModel: { $eq: fake.model } },
             },
           },
-          { $project: { sourceId: 1 } },
+          { $match: { sourceId: oid(sourceId) } },
+          { $project: { _id: 1 } },
         ])
         .toArray();
-      expect(found.map((chunk) => String(chunk.sourceId))).toContain(sourceId);
+      expect(found.map((chunk) => String(chunk._id)).sort()).toEqual(wanted);
     },
     { timeout: 60_000, interval: 250 },
   );
