@@ -11,6 +11,9 @@ import {
   provisionerRole,
   privilegesFor,
   questionsRole,
+  requestsRole,
+  formPublisherRole,
+  retentionRole,
   roleSpecs,
 } from "@/lib/data/internal/security/roles";
 import { userNames } from "@/lib/data/internal/setup";
@@ -72,6 +75,15 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("questions", ["find"]),
       on("questionTexts", ["find"]),
       on("questionGroups", ["find"]),
+      // Read through the form and request access modules. Drafts, daily counts and the request
+      // outbox are not readable.
+      on("forms", ["find"]),
+      on("formVersions", ["find"]),
+      on("requests", ["find"]),
+      on("requestRecords", ["find"]),
+      on("requestAnswers", ["find"]),
+      on("requestDecisions", ["find"]),
+      on("requestNotes", ["find"]),
     ],
     hrPeopleAdmin: [
       on("auditEvents", ["insert"]),
@@ -162,6 +174,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("faqs", ["find", "insert", "update"]),
       // Insert and read only: FAQ history is never rewritten.
       on("faqVersions", ["find", "insert"]),
+      // Read only: to check a form an FAQ links to; never written here.
+      on("forms", ["find"]),
       on("memberships", ["find"]),
       on("people", ["find"]),
       on("policies", ["find", "insert", "update"]),
@@ -189,6 +203,42 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("questionTexts", ["find", "insert"]),
       on("questionVectors", ["find", "insert"]),
       on("questions", ["find", "insert", "update"]),
+    ],
+    // A submitted request's outline, answers, decisions and notes are inserted and never changed
+    // or removed; only drafts are removed.
+    hrRequests: [
+      on("auditEvents", ["insert"]),
+      on("dailyCounts", ["find", "insert", "update"]),
+      on("formVersions", ["find"]),
+      on("forms", ["find"]),
+      on("memberships", ["find"]),
+      on("orgGuards", ["find", "update"]),
+      on("people", ["find"]),
+      on("requestAnswers", ["find", "insert"]),
+      on("requestDecisions", ["find", "insert"]),
+      on("requestDrafts", ["find", "insert", "remove", "update"]),
+      on("requestEvents", ["find", "insert"]),
+      on("requestNotes", ["find", "insert"]),
+      on("requestRecords", ["find", "insert"]),
+      on("requests", ["find", "insert", "update"]),
+    ],
+    // The only writer of forms; versions are inserted and never changed. Departments are read only.
+    hrFormPublisher: [
+      on("auditEvents", ["insert"]),
+      on("departments", ["find"]),
+      on("formVersions", ["find", "insert"]),
+      on("forms", ["find", "insert", "update"]),
+    ],
+    // Dates answers and notes for the TTL and removes leftover drafts; inserts nothing.
+    hrRetention: [
+      on("memberships", ["find"]),
+      on("people", ["find"]),
+      on("requestAnswers", ["find", "update"]),
+      on("requestDecisions", ["find"]),
+      on("requestDrafts", ["find", "remove"]),
+      on("requestNotes", ["find", "update"]),
+      on("requestRecords", ["find"]),
+      on("requests", ["find"]),
     ],
   };
 }
@@ -261,6 +311,9 @@ describe("custom roles", () => {
         userNames.contentAdmin,
         userNames.indexer,
         userNames.questions,
+        userNames.requests,
+        userNames.forms,
+        userNames.retention,
       ],
     });
     const roles = Object.fromEntries(
@@ -275,6 +328,9 @@ describe("custom roles", () => {
       [userNames.contentAdmin]: [{ role: contentAdminRole.name, db: db.name }],
       [userNames.indexer]: [{ role: indexerRole.name, db: db.name }],
       [userNames.questions]: [{ role: questionsRole.name, db: db.name }],
+      [userNames.requests]: [{ role: requestsRole.name, db: db.name }],
+      [userNames.forms]: [{ role: formPublisherRole.name, db: db.name }],
+      [userNames.retention]: [{ role: retentionRole.name, db: db.name }],
     });
   });
 

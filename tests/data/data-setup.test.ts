@@ -55,6 +55,9 @@ describe("data:setup's passwords", () => {
       contentAdminPassword: "c1",
       indexerPassword: "x1",
       questionsPassword: "q1",
+      requestsPassword: "r1",
+      formsPassword: "f1",
+      retentionPassword: "t1",
     };
 
     writeAppUrls(path, appConnection("hr_operations", passwords, "27018"));
@@ -65,6 +68,7 @@ describe("data:setup's passwords", () => {
     expect(text).toMatch(/^MONGODB_PEOPLE_ADMIN_URL=mongodb:\/\/hr-people-admin:p1@/m);
     expect(text).toMatch(/^MONGODB_CONTENT_ADMIN_URL=mongodb:\/\/hr-content-admin:c1@/m);
     expect(text).toMatch(/^MONGODB_QUESTIONS_URL=mongodb:\/\/hr-questions:q1@/m);
+    expect(text).toMatch(/^MONGODB_REQUESTS_URL=mongodb:\/\/hr-requests:r1@/m);
     expect(text).not.toContain("MONGODB_URL=old");
     // The migration user's password is never written where the application reads it.
     expect(text).not.toContain("m1");
@@ -74,6 +78,11 @@ describe("data:setup's passwords", () => {
     // Nor the indexer's, which only the indexer process uses.
     expect(text).not.toContain("x1");
     expect(text).not.toContain("INDEXER");
+    // Nor the form publisher's or the retention command's, which only the command line uses.
+    expect(text).not.toContain("f1");
+    expect(text).not.toContain("t1");
+    expect(text).not.toContain("FORMS");
+    expect(text).not.toContain("RETENTION");
     expect(text).not.toMatch(/PASSWORD=/);
   });
 
@@ -151,6 +160,9 @@ describe("data:setup end to end", () => {
       contentAdminPassword: "c",
       indexerPassword: "x",
       questionsPassword: "q",
+      requestsPassword: "r",
+      formsPassword: "f",
+      retentionPassword: "t",
     };
     await expect(setUpDatabase(withoutProvisioner as never)).rejects.toThrow(/provisionerPassword/);
     await expect(setUpDatabase({ ...withoutProvisioner, provisionerPassword: "" })).rejects.toThrow(
@@ -168,6 +180,9 @@ describe("data:setup end to end", () => {
       provisionerPassword: "v",
       indexerPassword: "x",
       questionsPassword: "q",
+      requestsPassword: "r",
+      formsPassword: "f",
+      retentionPassword: "t",
     };
     await expect(setUpDatabase(options as never)).rejects.toThrow(/contentAdminPassword/);
     await expect(setUpDatabase({ ...options, contentAdminPassword: "" })).rejects.toThrow(
@@ -185,6 +200,9 @@ describe("data:setup end to end", () => {
       provisionerPassword: "v",
       contentAdminPassword: "c",
       questionsPassword: "q",
+      requestsPassword: "r",
+      formsPassword: "f",
+      retentionPassword: "t",
     };
     await expect(setUpDatabase(options as never)).rejects.toThrow(/indexerPassword/);
     await expect(setUpDatabase({ ...options, indexerPassword: "" })).rejects.toThrow(
@@ -202,11 +220,34 @@ describe("data:setup end to end", () => {
       provisionerPassword: "v",
       contentAdminPassword: "c",
       indexerPassword: "x",
+      requestsPassword: "r",
+      formsPassword: "f",
+      retentionPassword: "t",
     };
     await expect(setUpDatabase(options as never)).rejects.toThrow(/questionsPassword/);
     await expect(setUpDatabase({ ...options, questionsPassword: "" })).rejects.toThrow(
       /questionsPassword/,
     );
+  });
+
+  it("refuses to set up without the request, form or retention user's password", async () => {
+    const options = {
+      rootUrl: "mongodb://unused",
+      database: "hr_operations",
+      appPassword: "a",
+      peopleAdminPassword: "p",
+      adminPassword: "m",
+      provisionerPassword: "v",
+      contentAdminPassword: "c",
+      indexerPassword: "x",
+      questionsPassword: "q",
+      requestsPassword: "r",
+      formsPassword: "f",
+      retentionPassword: "t",
+    };
+    for (const key of ["requestsPassword", "formsPassword", "retentionPassword"] as const) {
+      await expect(setUpDatabase({ ...options, [key]: "" })).rejects.toThrow(new RegExp(key));
+    }
   });
 
   it(
@@ -252,6 +293,12 @@ describe("data:setup end to end", () => {
         expect(data).toMatch(/^MONGODB_INDEXER_URL=mongodb:\/\/hr-indexer:/m);
         expect(local).not.toContain("INDEXER");
         expect(local).not.toContain("hr-indexer");
+        expect(local).toMatch(/^MONGODB_REQUESTS_URL=mongodb:\/\/hr-requests:/m);
+        expect(data).toMatch(/^MONGODB_FORMS_URL=mongodb:\/\/hr-forms:/m);
+        expect(data).toMatch(/^MONGODB_RETENTION_URL=mongodb:\/\/hr-retention:/m);
+        for (const secretOnly of ["FORMS", "hr-forms", "RETENTION", "hr-retention"]) {
+          expect(local).not.toContain(secretOnly);
+        }
 
         // The written connection string signs in as the provisioner, and as nobody else.
         const provisioner = createMongoClient(url!);

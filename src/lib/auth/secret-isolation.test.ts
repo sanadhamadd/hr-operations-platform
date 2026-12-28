@@ -147,6 +147,29 @@ describe("privileged credential isolation", () => {
     );
   });
 
+  it("lets nothing but setup name the request user's connection string yet", () => {
+    // run-setup.ts writes it into .env.local for the server; the request service, its one reader,
+    // adds itself here when it is built.
+    const readers = allFiles.filter((path) =>
+      readFileSync(path, "utf8").includes("MONGODB_REQUESTS_URL"),
+    );
+    expect(readers).toEqual([join("src", "lib", "data", "internal", "run-setup.ts")]);
+  });
+
+  it("keeps the form publisher's and retention command's connection strings to setup", () => {
+    // run-setup.ts writes them into .env.data for the command line; the application's client names
+    // them only to refuse them. Each command adds itself here when it is built.
+    for (const name of ["MONGODB_FORMS_URL", "MONGODB_RETENTION_URL"]) {
+      const readers = allFiles.filter((path) => readFileSync(path, "utf8").includes(name));
+      expect(readers.sort()).toEqual(
+        [
+          join("src", "lib", "data", "internal", "client.ts"),
+          join("src", "lib", "data", "internal", "run-setup.ts"),
+        ].sort(),
+      );
+    }
+  });
+
   const peopleServiceModule = "src/lib/data/internal/privileged/people-service";
   const peopleChangesModule = "src/lib/data/access/people-changes";
   /** Files outside the data layer's internals that load `module`. */

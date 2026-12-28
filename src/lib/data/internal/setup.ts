@@ -12,6 +12,9 @@ import {
   peopleAdminRole,
   provisionerRole,
   questionsRole,
+  requestsRole,
+  formPublisherRole,
+  retentionRole,
   roleSpecs,
 } from "./security/roles";
 
@@ -23,6 +26,9 @@ export const userNames = {
   contentAdmin: "hr-content-admin",
   indexer: "hr-indexer",
   questions: "hr-questions",
+  requests: "hr-requests",
+  forms: "hr-forms",
+  retention: "hr-retention",
 } as const;
 
 export type SetupOptions = {
@@ -40,6 +46,12 @@ export type SetupOptions = {
   indexerPassword: string;
   /** The question service's password, for questions asked and their groups. */
   questionsPassword: string;
+  /** The request service's password, for drafts and requests. */
+  requestsPassword: string;
+  /** The form publisher command's password, the only writer of forms. */
+  formsPassword: string;
+  /** The retention command's password, which dates answers and notes for deletion. */
+  retentionPassword: string;
   migrations?: readonly Migration[];
 };
 
@@ -51,6 +63,9 @@ const passwordFields = [
   "contentAdminPassword",
   "indexerPassword",
   "questionsPassword",
+  "requestsPassword",
+  "formsPassword",
+  "retentionPassword",
 ] as const;
 
 /** The databases the test suites create for one run, the only ones dropTestDatabase removes. */
@@ -117,6 +132,13 @@ export async function setUpDatabase(options: SetupOptions): Promise<{ applied: n
         name: userNames.questions,
         role: questionsRole.name,
         password: options.questionsPassword,
+      },
+      { name: userNames.requests, role: requestsRole.name, password: options.requestsPassword },
+      { name: userNames.forms, role: formPublisherRole.name, password: options.formsPassword },
+      {
+        name: userNames.retention,
+        role: retentionRole.name,
+        password: options.retentionPassword,
       },
     ]);
   } finally {
