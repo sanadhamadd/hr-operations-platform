@@ -20,6 +20,7 @@ import { openKeyGroupIndexMigration } from "./0019-open-key-group-index";
 import { answerRecordsMigration } from "./0020-answer-records";
 import { questionFaqIndexMigration } from "./0021-question-faq-index";
 import { analyticsIndexesMigration } from "./0022-analytics-indexes";
+import { formsAndRequestsMigration } from "./0023-forms-and-requests";
 import type { Migration } from "./types";
 
 export {
@@ -56,6 +57,7 @@ export const migrations: readonly Migration[] = [
   answerRecordsMigration,
   questionFaqIndexMigration,
   analyticsIndexesMigration,
+  formsAndRequestsMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
