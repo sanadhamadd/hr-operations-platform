@@ -158,16 +158,28 @@ export type QuestionTx = {
   auditEvents: Pick<Handle, "insertOne">;
 };
 
-/** The request service's context: drafts and daily counts to write, forms and members to read. */
+/**
+ * The request service's context: drafts and daily counts to write, forms and members to read, and
+ * a request's parts, its audit event and its outbox events to insert. The parts are insert-only,
+ * as the role is; the guards are touched, never read or created.
+ */
 export type RequestTx = {
   memberships: ReadHandle;
   people: ReadHandle;
   forms: ReadHandle;
   formVersions: ReadHandle;
-  requestDrafts: Pick<Handle, "findOne" | "insertOne" | "updateOne"> & {
+  requestDrafts: Pick<Handle, "findOne" | "findMany" | "insertOne" | "updateOne"> & {
     deleteOne(filter: Filter<StoredDocument>): Promise<{ deletedCount: number }>;
   };
   dailyCounts: Pick<Handle, "findOne" | "updateOne">;
+  requests: Pick<Handle, "findOne" | "insertOne">;
+  requestRecords: Pick<Handle, "insertOne">;
+  requestAnswers: Pick<Handle, "insertOne">;
+  requestDecisions: Pick<Handle, "insertOne">;
+  requestNotes: Pick<Handle, "insertOne">;
+  requestEvents: Pick<Handle, "insertOne">;
+  auditEvents: Pick<Handle, "insertOne">;
+  touchGuards(names: readonly OrgGuardId[]): Promise<void>;
 };
 
 function bind(
@@ -229,15 +241,36 @@ function readOnly(handle: Handle): ReadHandle {
   });
 }
 
+/** Advances the named guards in this session, as every guarded transaction does; never creates one. */
+function guardToucher(db: Db, session: ClientSession, assertOpen: () => void) {
+  const guards = db.collection<{ _id: string; version: number; updatedAt: Date }>(
+    collections.orgGuards,
+  );
+  return async (names: readonly OrgGuardId[]) => {
+    for (const name of names) {
+      assertOpen();
+      if (!(orgGuardIds as readonly string[]).includes(name)) {
+        throw new Error(`Unknown organisation guard: ${name}.`);
+      }
+      const { matchedCount } = await guards.updateOne(
+        { _id: name },
+        { $inc: { version: 1 }, $set: { updatedAt: new Date() } },
+        { session },
+      );
+      if (matchedCount === 0) {
+        throw new Error(`Organisation guard ${name} is missing; it is created by migration.`);
+      }
+    }
+  };
+}
+
 /** Builds the transaction context for one attempt. Exported for the shape tests only. */
 export function transactionContext(
   db: Db,
   session: ClientSession,
   assertOpen: () => void = () => {},
 ): PeopleTx {
-  const guards = db.collection<{ _id: string; version: number; updatedAt: Date }>(
-    collections.orgGuards,
-  );
+  const touchGuards = guardToucher(db, session, assertOpen);
   const expiryUses = db.collection<{ _id: string; usedAt: Date }>(collections.passwordExpiryUses);
 
   return Object.freeze({
@@ -256,22 +289,7 @@ export function transactionContext(
         { session },
       );
     },
-    async touchGuards(names: readonly OrgGuardId[]) {
-      for (const name of names) {
-        assertOpen();
-        if (!(orgGuardIds as readonly string[]).includes(name)) {
-          throw new Error(`Unknown organisation guard: ${name}.`);
-        }
-        const { matchedCount } = await guards.updateOne(
-          { _id: name },
-          { $inc: { version: 1 }, $set: { updatedAt: new Date() } },
-          { session },
-        );
-        if (matchedCount === 0) {
-          throw new Error(`Organisation guard ${name} is missing; it is created by migration.`);
-        }
-      }
-    },
+    touchGuards,
   });
 }
 
@@ -371,6 +389,8 @@ export function requestContext(
   const handle = (name: string) => bind(collection(name), session, assertOpen);
   const drafts = handle(collections.requestDrafts);
   const daily = handle(collections.dailyCounts);
+  const requests = handle(collections.requests);
+  const insertOnly = (name: string) => Object.freeze({ insertOne: handle(name).insertOne });
   return Object.freeze({
     memberships: readOnly(handle(collections.memberships)),
     people: readOnly(handle(collections.people)),
@@ -378,6 +398,7 @@ export function requestContext(
     formVersions: readOnly(handle(collections.formVersions)),
     requestDrafts: Object.freeze({
       findOne: drafts.findOne,
+      findMany: drafts.findMany,
       insertOne: drafts.insertOne,
       updateOne: drafts.updateOne,
       async deleteOne(filter: Filter<StoredDocument>) {
@@ -389,6 +410,14 @@ export function requestContext(
       },
     }),
     dailyCounts: Object.freeze({ findOne: daily.findOne, updateOne: daily.updateOne }),
+    requests: Object.freeze({ findOne: requests.findOne, insertOne: requests.insertOne }),
+    requestRecords: insertOnly(collections.requestRecords),
+    requestAnswers: insertOnly(collections.requestAnswers),
+    requestDecisions: insertOnly(collections.requestDecisions),
+    requestNotes: insertOnly(collections.requestNotes),
+    requestEvents: insertOnly(collections.requestEvents),
+    auditEvents: insertOnly(collections.auditEvents),
+    touchGuards: guardToucher(db, session, assertOpen),
   });
 }
 
