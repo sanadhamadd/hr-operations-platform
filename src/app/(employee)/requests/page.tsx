@@ -1,13 +1,25 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
+import styles from "@/components/forms/forms.module.css";
+import { dayFormat, stateLine } from "@/components/forms/words";
 import { PageHeader } from "@/components/ui/page-header";
-import { PlaceholderNotice } from "@/components/ui/placeholder-notice";
 import { requireEmployeeAccess } from "@/lib/auth/session";
+import { listMyRequests } from "@/lib/data/access/requests";
 
 export const metadata: Metadata = { title: "My Requests" };
 
-export default async function RequestsPage() {
-  await requireEmployeeAccess();
+/*
+ * The member's own requests, newest first, a page at a time. The cursor is passed to the data
+ * layer as it came: it checks it, and a cursor that isn't one of its own reads as the first page.
+ */
+export default async function RequestsPage({ searchParams }: PageProps<"/requests">) {
+  const { capabilities } = await requireEmployeeAccess();
+  const { after } = await searchParams;
+  const { requests, next } = await listMyRequests(
+    capabilities,
+    typeof after === "string" ? after : undefined,
+  );
 
   return (
     <>
@@ -15,13 +27,34 @@ export default async function RequestsPage() {
         title="My Requests"
         description="Track the forms you have submitted and the decisions made on them."
       />
-      <PlaceholderNotice
-        plannedCapabilities={[
-          "Status of each submitted request",
-          "Decisions and comments from the HR team",
-          "Notifications when a request changes status",
-        ]}
-      />
+      {requests.length === 0 ? (
+        <p>
+          {after ? "There are no more requests." : "You haven't submitted any requests yet."}{" "}
+          <Link href="/forms" prefetch={false}>
+            Find a form
+          </Link>
+        </p>
+      ) : (
+        <ul className={styles.list}>
+          {requests.map((request) => (
+            <li key={request.id}>
+              <Link href={`/requests/${request.id}`} prefetch={false}>
+                {request.formTitle}
+              </Link>
+              <span className={styles.meta}>
+                Submitted {dayFormat.format(request.submittedAt)}. {stateLine(request)}.
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {next ? (
+        <p>
+          <Link href={`/requests?after=${encodeURIComponent(next)}`} prefetch={false}>
+            Older requests
+          </Link>
+        </p>
+      ) : null}
     </>
   );
 }

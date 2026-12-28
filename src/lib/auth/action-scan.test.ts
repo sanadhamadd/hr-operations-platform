@@ -91,6 +91,9 @@ export const plainActionNames: readonly string[] = [
   "askAction",
   "settleAction",
   "markAction",
+  // A member's own draft: saving, discarding and submitting it change nothing about anyone else.
+  "saveDraftAction",
+  "discardDraftAction",
 ];
 
 const dataAccess = /^(?:@\/lib\/data\/access|(?:\.\.\/)+(?:lib\/)?data\/access)(?:\/|$)/;

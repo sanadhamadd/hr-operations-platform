@@ -1,0 +1,140 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+const real = vi.hoisted(() => ({ caps: new WeakSet<object>() }));
+
+vi.mock("../internal/policy", () => {
+  class DataUnavailable extends Error {}
+  return {
+    DataUnavailable,
+    assertCapabilities(caps: object) {
+      if (!real.caps.has(caps)) throw new TypeError("Not capabilities.");
+    },
+  };
+});
+
+vi.mock("./acting-user", () => ({
+  actingUserFor: (caps: { authUserId: string }) => ({ authUserId: caps.authUserId }),
+}));
+
+const service = vi.hoisted(() => ({
+  myDraft: vi.fn(),
+  myDrafts: vi.fn(),
+  saveDraft: vi.fn(),
+  discardDraft: vi.fn(),
+  submit: vi.fn(),
+}));
+vi.mock("../internal/privileged/request-service", () => {
+  class RequestServiceError extends Error {
+    constructor(
+      readonly code: string,
+      message: string,
+      readonly problems?: Record<string, string>,
+    ) {
+      super(message);
+    }
+  }
+  return { RequestServiceError, requestService: () => service };
+});
+
+const changes = await import("./request-changes");
+const { RequestServiceError } = await import("../internal/privileged/request-service");
+const { DataUnavailable } = await import("../internal/policy");
+
+const authUserId = "00000000-0000-4000-8000-0000000000a1";
+const user = { authUserId };
+const member = () => {
+  const caps = { authUserId, role: "employee" };
+  real.caps.add(caps);
+  return caps as never;
+};
+const formId = "64b7f0c2a1b2c3d4e5f60710";
+const formVersionId = "64b7f0c2a1b2c3d4e5f60711";
+const submitKey = "a".repeat(32);
+
+beforeEach(() => {
+  for (const fn of Object.values(service)) fn.mockReset().mockResolvedValue(null);
+});
+
+/*
+ * A member's own drafts, through the request service. Any member may call each one: the service
+ * decides, in its transaction, which forms they may use and which drafts are theirs. So these
+ * tests check that each call passes the acting member and its input through once, refuses forged
+ * capabilities before reaching the service, and maps the service's refusals.
+ */
+describe("request changes", () => {
+  it("pass the acting member and the input to the service, once each", async () => {
+    const caps = member();
+    await changes.myDraft(caps, formId);
+    await changes.myDrafts(caps);
+    const input = { formId, formVersionId, values: { reason: "Family" }, version: null };
+    await changes.saveDraft(caps, input);
+    await changes.discardDraft(caps, formId, 3);
+    await changes.submitDraft(caps, { formId, submitKey, version: 3 }, { requestId: "r-1" });
+    expect(service.myDraft).toHaveBeenCalledExactlyOnceWith(user, formId);
+    expect(service.myDrafts).toHaveBeenCalledExactlyOnceWith(user);
+    expect(service.saveDraft).toHaveBeenCalledExactlyOnceWith(user, input);
+    expect(service.discardDraft).toHaveBeenCalledExactlyOnceWith(user, formId, 3);
+    expect(service.submit).toHaveBeenCalledExactlyOnceWith(
+      user,
+      { formId, submitKey, version: 3 },
+      { requestId: "r-1" },
+    );
+  });
+
+  it("answer what the service answers", async () => {
+    const listing = [{ formId, slug: "leave", title: "Leave", version: 2, usable: false }];
+    service.myDrafts.mockResolvedValue(listing);
+    service.submit.mockResolvedValue({ requestId: "00000000-0000-4000-8000-000000000001" });
+    expect(await changes.myDrafts(member())).toBe(listing);
+    expect(
+      await changes.submitDraft(member(), { formId, submitKey, version: 1 }, { requestId: "r" }),
+    ).toEqual({ requestId: "00000000-0000-4000-8000-000000000001" });
+  });
+
+  it("refuse forged capabilities before reaching the service", async () => {
+    const forged = { authUserId, role: "hr" } as never;
+    await expect(changes.myDraft(forged, formId)).rejects.toThrow(TypeError);
+    await expect(changes.myDrafts(forged)).rejects.toThrow(TypeError);
+    await expect(
+      changes.saveDraft(forged, { formId, formVersionId, values: {}, version: null }),
+    ).rejects.toThrow(TypeError);
+    await expect(changes.discardDraft(forged, formId, 1)).rejects.toThrow(TypeError);
+    await expect(
+      changes.submitDraft(forged, { formId, submitKey, version: 1 }, { requestId: "r" }),
+    ).rejects.toThrow(TypeError);
+    for (const fn of Object.values(service)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("pass on the service's refusal with its code and field problems", async () => {
+    service.saveDraft.mockRejectedValue(
+      new RequestServiceError("invalid_input", "Some answers aren't accepted.", {
+        reason: "markup",
+      }),
+    );
+    const refused = await changes
+      .saveDraft(member(), { formId, formVersionId, values: {}, version: 1 })
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(changes.RequestChangeRefused);
+    expect(refused).toMatchObject({ code: "invalid_input", problems: { reason: "markup" } });
+
+    service.submit.mockRejectedValue(new RequestServiceError("form_changed", "The form changed."));
+    await expect(
+      changes.submitDraft(member(), { formId, submitKey, version: 1 }, { requestId: "r" }),
+    ).rejects.toMatchObject({ code: "form_changed" });
+  });
+
+  it("map an unreachable store to unavailable, and pass other errors on", async () => {
+    service.myDrafts.mockRejectedValue(new DataUnavailable());
+    await expect(changes.myDrafts(member())).rejects.toMatchObject({
+      name: "RequestChangeRefused",
+      code: "unavailable",
+    });
+    const bug = new RangeError("a bug");
+    service.discardDraft.mockRejectedValue(bug);
+    await expect(changes.discardDraft(member(), formId, 1)).rejects.toBe(bug);
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

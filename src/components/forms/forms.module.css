@@ -1,0 +1,88 @@
+.form {
+  display: grid;
+  gap: 1.25rem;
+  max-width: 36rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.field input,
+.field select,
+.field textarea {
+  font: inherit;
+  padding: 0.4rem 0.5rem;
+}
+
+.range {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.required,
+.help {
+  color: #475467;
+  font-size: 0.9rem;
+}
+
+.error {
+  color: #b42318;
+  font-size: 0.9rem;
+}
+
+.message,
+.notice {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #b42318;
+  background: #fef3f2;
+}
+
+.notice {
+  border-left-color: #b54708;
+  background: #fffaeb;
+}
+
+.status {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #067647;
+  background: #ecfdf3;
+}
+
+.actions {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+}
+
+.list {
+  display: grid;
+  gap: 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.list li {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.meta {
+  color: #475467;
+  font-size: 0.9rem;
+}
+
+.answers {
+  display: grid;
+  grid-template-columns: minmax(8rem, 14rem) 1fr;
+  gap: 0.5rem 1rem;
+}
+
+.answers dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+/* Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. */
