@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { formLinkText } from "@/components/chat/types";
 import { FaqView, linkedPolicyIds } from "@/components/faq/faq-view";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import { getFaq } from "@/lib/data/access/faqs";
@@ -14,7 +15,8 @@ export const dynamic = "force-dynamic";
 /**
  * One FAQ. An FAQ the viewer may not read, or that does not exist, is not found, so its existence
  * is not told. The id of an FAQ merged into another leads to that one, once: the FAQ it leads to
- * is never itself merged.
+ * is never itself merged. The form it suggests is shown only when the viewer may use it, as the
+ * read decides, and its link is built here.
  */
 export default async function FaqEntryPage({ params }: PageProps<"/faq/[id]">) {
   const { capabilities } = await requireEmployeeAccess();
@@ -41,6 +43,13 @@ export default async function FaqEntryPage({ params }: PageProps<"/faq/[id]">) {
         </Link>
       </p>
       <FaqView faq={faq} policies={policies} />
+      {faq.form ? (
+        <p>
+          <Link href={`/forms/${faq.form.slug}`} prefetch={false}>
+            {formLinkText(faq.form.title)}
+          </Link>
+        </p>
+      ) : null}
     </>
   );
 }

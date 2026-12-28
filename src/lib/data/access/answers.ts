@@ -2,7 +2,7 @@ import "server-only";
 
 import { sectionIdPattern } from "../internal/migrations/0010-policies";
 import { assertCapabilities, type Capabilities } from "../internal/policy";
-import { getFaq } from "./faqs";
+import { getFaq, type FormLink } from "./faqs";
 import { getPublishedPolicyById, type PublishedPolicy } from "./policies";
 
 /*
@@ -37,6 +37,8 @@ export type Passage = {
 export type Answer = {
   /** underReview: a policy publish flagged the FAQ for HR to review, so its answer may be out of date. */
   faq: { id: string; version: number; question: string; answer: string; underReview: boolean };
+  /** The form the FAQ suggests, read for this asker with the FAQ: active and in their audiences. */
+  form: FormLink | null;
   passages: Passage[];
   /** The FAQ's citation first, then one per passage, in the same order. */
   citations: Citation[];
@@ -207,6 +209,7 @@ export async function buildAnswer(caps: Capabilities, faqId: string): Promise<An
       answer: faq.answer,
       underReview: faq.underReview === true,
     },
+    form: faq.form,
     passages: checked,
     citations: [own, ...checked.map(citationFor)],
   };

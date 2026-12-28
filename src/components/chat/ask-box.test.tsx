@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChatResult } from "./types";
+import { formLinkText, type ChatResult, type ShownForm } from "./types";
 
 // The form state is set by each test, so a result can be rendered without posting anything.
 // `queue` gives the next forms their own states, in render order; the rest get `result`.
@@ -41,6 +41,7 @@ const faq = (id: string) => ({
       href: "/policies/leave#s-0123456789abcdef",
     },
   ],
+  form: null as ShownForm | null,
 });
 const render = (result: ChatResult) =>
   renderToStaticMarkup(<AskResult result={result} settle={action} mark={action} />);
@@ -139,6 +140,21 @@ describe("the ask box", () => {
     expect(render({ kind: "possible", questionId: "q1", faqs: [faq("a")] })).not.toContain(
       "Was this answered?",
     );
+  });
+
+  it("links the form an answer suggests, as text, and nothing when there is none", () => {
+    expect(formLinkText("Request leave")).toBe("Fill in the form: Request leave");
+    const linked = render({
+      kind: "answered",
+      questionId: "q0",
+      faq: { ...faq("a"), form: { title: "Request <b>leave</b>", href: "/forms/leave-request" } },
+    });
+    expect(linked).toContain('href="/forms/leave-request"');
+    expect(linked).toContain("Fill in the form: Request &lt;b&gt;leave&lt;/b&gt;");
+    expect(linked.indexOf("Fill in the form")).toBeGreaterThan(linked.indexOf("Twenty-five"));
+    const plain = render({ kind: "answered", questionId: "q0", faq: faq("a") });
+    expect(plain).not.toContain("Fill in the form");
+    expect(plain).not.toContain("/forms/");
   });
 
   it("cautions above an answer only while HR reviews it", () => {

@@ -271,12 +271,14 @@ describe("an ask", () => {
           answer: "See the handbook.",
           underReview: false,
         },
+        // The FAQ links no form.
+        form: null,
         passages: [],
         citations: [{ kind: "faq", id: faqId, version: 1 }],
       },
     });
     if (result.kind !== "answered") throw new Error(`Expected answered, got ${result.kind}.`);
-    expect(Object.keys(result.answer).sort()).toEqual(["citations", "faq", "passages"]);
+    expect(Object.keys(result.answer).sort()).toEqual(["citations", "faq", "form", "passages"]);
     expect(Object.keys(result.answer.faq).sort()).toEqual(faqKeys);
     expect(recordAsk).toHaveBeenCalledOnce();
     expect(recordAsk.mock.calls[0]![1]).toEqual({

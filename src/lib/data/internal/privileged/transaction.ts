@@ -133,6 +133,8 @@ export type ContentTx = {
   policyVersions: AppendHandle;
   faqs: Handle;
   faqVersions: AppendHandle;
+  /** Read only, to check that an FAQ's linked form is an active form. */
+  forms: Pick<Handle, "findOne">;
   auditEvents: Pick<Handle, "insertOne">;
   contentEvents: Pick<Handle, "insertOne">;
 };
@@ -337,6 +339,7 @@ export function contentContext(
     policyVersions: appendOnly(collections.policyVersions),
     faqs: handle(collections.faqs),
     faqVersions: appendOnly(collections.faqVersions),
+    forms: Object.freeze({ findOne: handle(collections.forms).findOne }),
     auditEvents: Object.freeze({ insertOne: handle(collections.auditEvents).insertOne }),
     contentEvents: Object.freeze({ insertOne: handle(collections.contentEvents).insertOne }),
   });

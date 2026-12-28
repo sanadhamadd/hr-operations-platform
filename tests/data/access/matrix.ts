@@ -110,7 +110,7 @@ const listingLeaver = [...listing, "leftOn"].sort();
 const membershipKeys = ["accountId", "holdsPeopleManage", "role", "status", "version"];
 const history = ["action", "actor", "after", "at", "before", "id", "requestId", "target"];
 const faqKeys = ["answer", "id", "linkedSections", "question"];
-const answerKeys = ["citations", "faq", "passages"];
+const answerKeys = ["citations", "faq", "form", "passages"];
 const faqCitationKeys = ["id", "kind", "version"];
 const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
 const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "sections", "state"];
@@ -640,8 +640,8 @@ export const matrix: Entry[] = [
     call: (fn, caps, world) => fn(caps as never, world.faqForHrId as never),
     expect: {
       ...everyone(hidden),
-      hr: allow([...faqKeys, "redirectedFrom", "underReview", "version"].sort()),
-      peopleHr: allow([...faqKeys, "redirectedFrom", "underReview", "version"].sort()),
+      hr: allow([...faqKeys, "form", "redirectedFrom", "underReview", "version"].sort()),
+      peopleHr: allow([...faqKeys, "form", "redirectedFrom", "underReview", "version"].sort()),
     },
   },
   // The world's FAQs link no section; tests/data/answers.test.ts checks the passages.
