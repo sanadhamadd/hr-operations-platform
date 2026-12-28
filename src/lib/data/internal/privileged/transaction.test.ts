@@ -254,7 +254,7 @@ describe("the transaction context", () => {
       expect(Object.keys(tx[name]).sort()).toEqual(read);
     }
     expect(Object.keys(tx.requestDrafts).sort()).toEqual(
-      ["deleteOne", "findOne", "insertOne", "updateOne"].sort(),
+      ["deleteOne", "findMany", "findOne", "insertOne", "updateOne"].sort(),
     );
     expect(Object.keys(tx.dailyCounts).sort()).toEqual(["findOne", "updateOne"]);
     expect(Object.isFrozen(tx)).toBe(true);

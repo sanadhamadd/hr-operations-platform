@@ -314,6 +314,121 @@ describe("submitting a draft", () => {
   });
 });
 
+describe("what the page needs to submit", () => {
+  it("gives the owner the submit key on create and with their draft, and a new key for a new draft", async () => {
+    const service = serviceAt({ at: start });
+    const member = await addReport();
+    const form = await publish();
+    const created = await service.saveDraft(as(member), {
+      ...form,
+      formVersionId: form.versionId,
+      values: {},
+      version: null,
+    });
+    expect(created.submitKey).toMatch(/^[0-9a-f]{32}$/);
+    const again = await service.saveDraft(as(member), {
+      ...form,
+      formVersionId: form.versionId,
+      values: complete,
+      version: 1,
+    });
+    // A later save keeps the key and doesn't repeat it.
+    expect(again).toEqual({ draftId: created.draftId, version: 2 });
+    expect(await service.myDraft(as(member), form.formId)).toMatchObject({
+      submitKey: created.submitKey,
+      version: 2,
+    });
+    // The key from myDraft is the one submit takes.
+    const mine = (await service.myDraft(as(member), form.formId))!;
+    await service.submit(
+      as(member),
+      { formId: form.formId, submitKey: mine.submitKey, version: mine.version },
+      http,
+    );
+    // A new draft of the same form gets a key of its own.
+    const next = await service.saveDraft(as(member), {
+      ...form,
+      formVersionId: form.versionId,
+      values: {},
+      version: null,
+    });
+    expect(next.submitKey).not.toBe(created.submitKey);
+    // Nobody else reads the owner's key.
+    expect(await service.myDraft(as(await addReport()), form.formId)).toBeNull();
+  });
+
+  it("lists the member's live drafts, newest first, marking those of forms they can no longer use", async () => {
+    const clock = { at: start };
+    const service = serviceAt(clock);
+    const member = await addReport();
+    const [usable, retired, moved, expired] = await Promise.all([
+      publish(),
+      publish(),
+      publish(),
+      publish(),
+    ]);
+    await draftFor(service, member, expired, {});
+    clock.at = new Date(start.getTime() + 60_000);
+    await draftFor(service, member, retired, {});
+    clock.at = new Date(start.getTime() + 120_000);
+    await draftFor(service, member, moved, {});
+    clock.at = new Date(start.getTime() + 180_000);
+    await draftFor(service, member, usable, {});
+    await service.saveDraft(as(member), {
+      ...usable,
+      formVersionId: usable.versionId,
+      values: complete,
+      version: 1,
+    });
+    await root
+      .collection(collections.forms)
+      .updateOne({ _id: idOf(retired.formId) } as Document, { $set: { status: "retired" } });
+    await root
+      .collection(collections.formVersions)
+      .updateOne({ _id: idOf(moved.versionId) } as Document, { $set: { audiences: ["managers"] } });
+    // Past the first draft's lifetime but not the others'.
+    await root
+      .collection(collections.requestDrafts)
+      .updateOne({ ownerId: member.authUserId, formId: idOf(expired.formId) } as Document, {
+        $set: { expiresAt: new Date(clock.at.getTime() - 1) },
+      });
+    const slugOf = (form: Published) => `form-${form.formId}`;
+    expect(await service.myDrafts(as(member))).toEqual([
+      {
+        formId: usable.formId,
+        slug: slugOf(usable),
+        title: leaveRequest.title,
+        version: 2,
+        usable: true,
+      },
+      {
+        formId: moved.formId,
+        slug: slugOf(moved),
+        title: leaveRequest.title,
+        version: 1,
+        usable: false,
+      },
+      {
+        formId: retired.formId,
+        slug: slugOf(retired),
+        title: leaveRequest.title,
+        version: 1,
+        usable: false,
+      },
+    ]);
+    // An unusable draft is still discarded from the list.
+    await service.discardDraft(as(member), retired.formId, 1);
+    expect((await service.myDrafts(as(member))).map((draft) => draft.formId)).toEqual([
+      usable.formId,
+      moved.formId,
+    ]);
+    // Another member sees none of them, and a disabled member can't list.
+    expect(await service.myDrafts(as(await addReport()))).toEqual([]);
+    const disabled = await addReport({ status: "disabled" });
+    await refused(service.myDrafts(as(disabled)), "not_authorized");
+  });
+});
+
 describe("one request per draft", () => {
   it("answers the same id to 10 concurrent submits of one draft, writing one of each, over 20 rounds", async () => {
     const service = serviceAt({ at: start });

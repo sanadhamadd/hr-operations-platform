@@ -168,7 +168,7 @@ export type RequestTx = {
   people: ReadHandle;
   forms: ReadHandle;
   formVersions: ReadHandle;
-  requestDrafts: Pick<Handle, "findOne" | "insertOne" | "updateOne"> & {
+  requestDrafts: Pick<Handle, "findOne" | "findMany" | "insertOne" | "updateOne"> & {
     deleteOne(filter: Filter<StoredDocument>): Promise<{ deletedCount: number }>;
   };
   dailyCounts: Pick<Handle, "findOne" | "updateOne">;
@@ -398,6 +398,7 @@ export function requestContext(
     formVersions: readOnly(handle(collections.formVersions)),
     requestDrafts: Object.freeze({
       findOne: drafts.findOne,
+      findMany: drafts.findMany,
       insertOne: drafts.insertOne,
       updateOne: drafts.updateOne,
       async deleteOne(filter: Filter<StoredDocument>) {

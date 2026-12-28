@@ -52,6 +52,8 @@ const fail = (
 export type Draft = {
   draftId: string;
   formId: string;
+  /** The key the page submits the draft with. The owner's alone; a new draft gets a new one. */
+  submitKey: string;
   /** The form version the values were last saved on. */
   formVersionId: string;
   /**
@@ -65,20 +67,36 @@ export type Draft = {
   updatedAt: Date;
 };
 
+/** One of the member's live drafts, as their drafts list shows it. */
+export type DraftListing = {
+  formId: string;
+  slug: string;
+  title: string;
+  version: number;
+  /**
+   * False when the form is retired or no longer for this member: the draft can't be opened or
+   * submitted, only discarded.
+   */
+  usable: boolean;
+};
+
 export type RequestService = {
   /**
    * The acting member's own draft of a form they may still use, or null. An expired draft, or one
    * of a form that is retired or no longer for this member, is null: the same check as a save.
    */
   myDraft(user: ActingUser, formId: string): Promise<Draft | null>;
+  /** The acting member's live drafts, most recently saved first, each marked usable or not. */
+  myDrafts(user: ActingUser): Promise<DraftListing[]>;
   /**
    * Saves the acting member's draft of a form they may use, on its current version. `version` is
-   * null to start a draft, or the version the member last saw: a newer one is a conflict.
+   * null to start a draft, or the version the member last saw: a newer one is a conflict. A save
+   * that creates the draft returns its submit key; later saves keep it, and myDraft gives it too.
    */
   saveDraft(
     user: ActingUser,
     input: { formId: string; formVersionId: string; values: unknown; version: number | null },
-  ): Promise<{ draftId: string; version: number }>;
+  ): Promise<{ draftId: string; version: number; submitKey?: string }>;
   /**
    * Removes the acting member's draft at `version`; an absent draft is already discarded. It makes
    * no form or audience check: a member can always remove their own answers.
@@ -103,6 +121,8 @@ export const draftLifetimeMs = 30 * dayMs;
 export const uncountedSaveMs = 5_000;
 /** Each member's counted draft saves per UTC day. */
 export const defaultDailySaveLimit = 200;
+/** The most drafts one list reads: one per form, so a bound well above the forms there are. */
+export const draftListLimit = 200;
 /** Each member's submits per UTC day. */
 export const defaultDailySubmitLimit = 20;
 /** The note on the manager step skipped for someone with no manager at all. */
@@ -392,12 +412,49 @@ export function createRequestService({
         return {
           draftId: String(draft._id),
           formId: String(draft.formId),
+          submitKey: String(draft.submitKey),
           formVersionId: String(draft.formVersionId),
           needsReview: String(draft.formVersionId) !== form.versionId,
           values: draft.values as Answers,
           version: Number(draft.version),
           updatedAt: draft.updatedAt as Date,
         };
+      });
+    },
+
+    async myDrafts(user) {
+      return transact(async (tx) => {
+        const at = now();
+        const member = await loadMember(tx, user);
+        const drafts = await tx.requestDrafts.findMany(
+          { ownerId: member.authUserId, expiresAt: { $gt: at } },
+          {
+            projection: { formId: 1, version: 1, updatedAt: 1 },
+            sort: { updatedAt: -1 },
+            limit: draftListLimit,
+          },
+        );
+        const listings: DraftListing[] = [];
+        for (const draft of drafts) {
+          const form = await tx.forms.findOne(
+            { _id: draft.formId },
+            { projection: { slug: 1, current: 1 } },
+          );
+          // A form is never deleted, so a draft always has one; skip it rather than fail if not.
+          if (!form) continue;
+          const current = await tx.formVersions.findOne(
+            { _id: form.current.versionId, formId: form._id },
+            { projection: { title: 1 } },
+          );
+          listings.push({
+            formId: String(draft.formId),
+            slug: String(form.slug),
+            title: String(current?.title ?? ""),
+            version: Number(draft.version),
+            usable: (await findUsableForm(tx, member, String(draft.formId))) !== null,
+          });
+        }
+        return listings;
       });
     },
 
@@ -476,7 +533,7 @@ export function createRequestService({
               if (deletedCount !== 1) fail("conflict", "The draft changed; open it again.");
             }
             await tx.requestDrafts.insertOne(fresh);
-            return { draftId, version: 1 };
+            return { draftId, version: 1, submitKey: fresh.submitKey };
           }),
         () => atLimit(owner, "save", dailySaveLimit),
         "draft saves",
