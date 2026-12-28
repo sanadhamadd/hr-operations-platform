@@ -14,6 +14,8 @@ import * as faqsModule from "@/lib/data/access/faqs";
 import * as policiesModule from "@/lib/data/access/policies";
 import * as questionsModule from "@/lib/data/access/questions";
 import * as answersModule from "@/lib/data/access/answers";
+import * as formsModule from "@/lib/data/access/forms";
+import * as requestsModule from "@/lib/data/access/requests";
 import * as analyticsModule from "@/lib/data/access/analytics";
 import * as askModule from "@/lib/data/access/ask";
 import * as matchingModule from "@/lib/data/access/matching";
@@ -62,7 +64,118 @@ const modules: Record<string, Record<string, unknown>> = {
   ask: askModule,
   analytics: analyticsModule,
   answers: answersModule,
+  forms: formsModule,
+  requests: requestsModule,
 };
+
+type Member = Awaited<ReturnType<typeof addMember>>;
+
+async function addWorldForms(
+  root: Db,
+  org: Org,
+  employee: Member,
+  teamManager: Member,
+  hr: Member,
+) {
+  const field = {
+    key: "note",
+    label: "Note",
+    type: "text",
+    required: true,
+    maxLength: 200,
+  };
+  const form = async (slug: string, audiences: string[], status = "active") => {
+    const formId = org.newId();
+    const versionId = org.newId();
+    const at = new Date();
+    await root.collection<Document>(collections.formVersions).insertOne({
+      _id: versionId as never,
+      formId,
+      number: 1,
+      title: `Form ${slug}`,
+      description: "",
+      audiences,
+      chain: ["manager", "hr"],
+      fields: [field],
+      publishedAt: at,
+    });
+    await root.collection<Document>(collections.forms).insertOne({
+      _id: formId as never,
+      slug,
+      status,
+      current: { versionId, number: 1 },
+      createdAt: at,
+      updatedAt: at,
+    });
+    return { slug, formId, versionId };
+  };
+  const forAll = await form("for-all", ["all"]);
+  const forms = {
+    formForAllSlug: forAll.slug,
+    formForManagersSlug: (await form("for-managers", ["managers"])).slug,
+    formForHrSlug: (await form("for-hr", ["hr"])).slug,
+    formForOwnDepartmentSlug: (await form("for-payroll", [String(org.departmentId)])).slug,
+    formForOtherDepartmentSlug: (await form("for-elsewhere", [String(org.newId())])).slug,
+    retiredFormSlug: (await form("retired", ["all"], "retired")).slug,
+  };
+
+  // The employee's request, approved by their manager and then rejected by HR, as the request
+  // service writes it.
+  const requestId = randomUUID();
+  const submittedAt = new Date(Date.now() - 3_600_000);
+  const finalAt = new Date();
+  const shared = {
+    formId: forAll.formId,
+    formVersionId: forAll.versionId,
+    requesterId: employee.authUserId,
+    requesterPersonId: employee.person._id,
+  };
+  await root.collection<Document>(collections.requestRecords).insertOne({
+    _id: requestId as never,
+    ...shared,
+    formNumber: 1,
+    submittedAt,
+  });
+  await root.collection<Document>(collections.requestAnswers).insertOne({
+    _id: requestId as never,
+    values: { note: "Two days off" },
+  });
+  const decision = (stepIndex: number, stepKind: string, outcome: string, by: Member) => ({
+    _id: org.newId() as never,
+    requestId,
+    stepIndex,
+    stepKind,
+    outcome,
+    deciderId: by.authUserId,
+    deciderPersonId: by.person._id,
+    sawVersion: stepIndex + 1,
+    at: finalAt,
+  });
+  const managerStep = decision(0, "manager", "approved", teamManager);
+  const hrStep = decision(1, "hr", "rejected", hr);
+  await root.collection(collections.requestDecisions).insertMany([managerStep, hrStep] as never[]);
+  await root
+    .collection(collections.requestNotes)
+    .insertOne({ _id: hrStep._id as never, requestId, note: "Not this week." });
+  await root.collection<Document>(collections.requests).insertOne({
+    _id: requestId as never,
+    ...shared,
+    chain: ["manager", "hr"],
+    state: "rejected",
+    step: null,
+    currentKind: null,
+    steps: [
+      { kind: "manager", state: "approved" },
+      { kind: "hr", state: "rejected" },
+    ],
+    submitKey: "0".repeat(32),
+    version: 3,
+    submittedAt,
+    updatedAt: finalAt,
+    finalAt,
+  });
+  return { ...forms, employeeRequestId: requestId };
+}
 
 let db: TestDatabase;
 let root: Db;
@@ -141,6 +254,7 @@ beforeAll(async () => {
   const faqForManagersId = await faq(["managers"]);
   const faqForOwnDepartmentId = await faq([String(org.departmentId)]);
   const faqForOtherDepartmentId = await faq([String(org.newId())]);
+  const worldForms = await addWorldForms(root, org, employee, teamManager, hr);
 
   // Their searchable chunks, as the indexer builds them, once the search index has them all.
   const indexerDb = await db.as("indexer");
@@ -249,6 +363,7 @@ beforeAll(async () => {
     faqForOtherDepartmentId,
     employeeQuestionId,
     questionGroupId,
+    ...worldForms,
   };
   const members = { employee, colleague, teamManager, otherManager, lonelyManager, hr, peopleHr };
   for (const [kind, member] of Object.entries(members)) {
