@@ -28,11 +28,14 @@ export function getDatabase(env: Record<string, string | undefined> = process.en
   // The provisioner grants people.manage and belongs to the command line alone. Its connection
   // string in the application's environment (say, copied into .env.local) is refused, so the
   // application never starts with it.
-  if (env.MONGODB_PROVISIONER_URL) {
-    throw new Error(
-      "MONGODB_PROVISIONER_URL must not be in the application's environment; it belongs in " +
-        ".env.data, for the command line only.",
-    );
+  // So do the form publisher's, the only writer of forms, and the retention command's.
+  for (const name of ["MONGODB_PROVISIONER_URL", "MONGODB_FORMS_URL", "MONGODB_RETENTION_URL"]) {
+    if (env[name]) {
+      throw new Error(
+        `${name} must not be in the application's environment; it belongs in .env.data, for ` +
+          "the command line only.",
+      );
+    }
   }
   const key = createHash("sha256")
     .update(`${env.MONGODB_URL ?? ""}\n${env.MONGODB_DATABASE ?? ""}`)
