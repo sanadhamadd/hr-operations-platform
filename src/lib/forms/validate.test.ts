@@ -388,6 +388,111 @@ describe("hostile answers", () => {
   });
 });
 
+describe("text in every script, and nothing hidden in it", () => {
+  it.each([
+    ["Arabic", "مرحبا بالعالم"],
+    ["Persian, with a non-joiner", "می‌خواهم بروم"],
+    ["Urdu", "اردو زبان"],
+    ["Hebrew, with points", "שָׁלוֹם"],
+    ["Hindi, with a joiner", "क्‍षमा कीजिए"],
+    ["Bengali, with a joiner", "র‍্যাব বাংলা"],
+    ["Sinhala, with a joiner", "ශ්‍රී ලංකා"],
+    ["Gujarati", "ગુજરાતી"],
+    ["Gurmukhi", "ਪੰਜਾਬੀ"],
+    ["Tamil", "தமிழ்"],
+    ["Telugu", "తెలుగు"],
+    ["Kannada", "ಕನ್ನಡ"],
+    ["Malayalam", "മലയാളം"],
+    ["Thai", "สวัสดีครับ"],
+    ["Lao", "ພາສາລາວ"],
+    ["Burmese", "မြန်မာ"],
+    ["Khmer", "ខ្មែរ"],
+    ["Tibetan", "བོད་ཡིག"],
+    ["Mongolian, with a variation selector", "ᠭ᠋ᠠ"],
+    ["Georgian", "ქართული"],
+    ["Armenian", "Հայերեն"],
+    ["Ethiopic", "አማርኛ"],
+    ["Greek", "Ελληνικά"],
+    ["Cyrillic", "Русский язык"],
+    ["Vietnamese, decomposed", "Tie\u0302\u0301ng Vie\u0323\u0302t"],
+    ["Chinese", "中文"],
+    ["Japanese", "日本語のテキスト"],
+    ["Korean", "한국어"],
+    ["Turkish and Polish", "Türkçe, Polski: Łódź"],
+    ["curly quotes and a dash", "It’s “fine” — really"],
+  ])("accepts %s", (_, value) => {
+    const result = one(long, value);
+    expect(result.ok, value).toBe(true);
+  });
+
+  it.each([
+    ["a Mongolian selector after a Latin letter", "a\u180bb"],
+    ["an unassigned default-ignorable character", "a\u2065b"],
+    ["an Egyptian hieroglyph format control", "a\u{13430}b"],
+    ["a shorthand format control", "a\u{1bca0}b"],
+    ["a musical formatting character", "a\u{1d173}b"],
+    ["an Arabic number sign", "\u0600123"],
+    ["a private-use character", "a\ue000b"],
+    ["a noncharacter", "a\uffffb"],
+    ["an unassigned code point", "a\u0378b"],
+    ["a lone surrogate", "a\ud800b"],
+    ["a lone combining mark", "\u0301"],
+    ["five combining marks on one letter", "a\u0301\u0301\u0301\u0301\u0301"],
+    ["a combining mark after a space", "a \u0301b"],
+    ["an ideographic selector after a Latin letter", "a\u{e0101}b"],
+    ["a standardised selector after a Latin letter", "a\ufe01b"],
+    ["an emoji selector after a letter", "a\ufe0fb"],
+    ["a joiner between ASCII letters", "a\u200db"],
+    ["a non-joiner between ASCII letters", "a\u200cb"],
+    ["a joiner between a letter and an emoji", "a\u200d\u{1f600}"],
+    ["a joiner between a Persian and a Latin letter", "\u06cc\u200db"],
+    ["a keycap mark after a letter", "a\u20e3"],
+    ["a combining grapheme joiner", "a\u034fb"],
+    ["a Khmer inherent vowel", "\u1780\u17b4"],
+    ["a Hangul filler", "a\u3164b"],
+  ])("refuses %s", (_, value) => {
+    expect(problemOf(long, value)).toBe("hidden_characters");
+  });
+
+  it("counts blank Braille patterns as no answer", () => {
+    expect(problemOf(text, "\u2800\u2800\u2800")).toBe("required");
+    expect(one(long, "\u2800")).toEqual({ ok: true, values: {} });
+  });
+
+  it.each([
+    ["a fullwidth tag", "\uff1cb\uff1ebold"],
+    ["a small-form tag", "\ufe64script"],
+  ])("refuses %s as markup", (_, value) => {
+    expect(problemOf(long, value)).toBe("markup");
+  });
+
+  const visible = /[\p{L}\p{N}\p{P}\p{S}]/u;
+  const drawn = /[\p{L}\p{N}\p{P}\p{S}\p{Zs}]/u;
+  const wide: Field = { ...long, key: "wide", required: true, maxLength: 2_000 };
+
+  it("accepts a code point on its own only when it draws something", () => {
+    const accepted: number[] = [];
+    for (let point = 0; point <= 0x10ffff; point += 1) {
+      const char = String.fromCodePoint(point);
+      const result = validateAnswers([wide], { wide: char }, today);
+      if (result.ok && (!visible.test(char) || char === "\u2800")) accepted.push(point);
+    }
+    expect(accepted.map((point) => point.toString(16))).toEqual([]);
+  }, 120_000);
+
+  it("never accepts a run of five of a code point that draws nothing, line breaks aside", () => {
+    const accepted: number[] = [];
+    for (let point = 0; point <= 0x10ffff; point += 1) {
+      const char = String.fromCodePoint(point);
+      // Long text keeps line breaks, and a carriage return is read as one.
+      if (drawn.test(char) || char === "\n" || char === "\r") continue;
+      const result = validateAnswers([wide], { wide: `a${char.repeat(5)}b` }, today);
+      if (result.ok) accepted.push(point);
+    }
+    expect(accepted.map((point) => point.toString(16))).toEqual([]);
+  }, 120_000);
+});
+
 describe("properties over random answers", () => {
   it("accepts and returns any text within the limit, trimmed", () => {
     const random = generator(1);

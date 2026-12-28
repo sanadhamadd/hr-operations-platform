@@ -38,39 +38,112 @@ const departmentIdPattern = /^[0-9a-f]{24}$/;
 
 // Control characters, except the newline long text keeps.
 const controls = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
-// Characters that show nothing or change the order text is read in: soft hyphen, zero-width
-// characters, direction marks, overrides and isolates, the byte-order mark, interlinear annotation
-// and the tag block. A value made only of them would look empty to a reader. The two joiners, the
-// variation selectors and flag tags are not listed here: they are allowed only where they shape
-// what is shown.
-const hidden =
-  /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]|[\u{e0000}-\u{e007f}]/u;
-// A subdivision flag, such as Scotland's: the black flag, two to seven tag letters or digits naming
-// the region, then the cancel tag. No other tag sequence is shown as anything, so any other tag
-// character stays hidden text.
+/*
+ * Hidden text. Rather than list the characters that show nothing, the rule refuses whole Unicode
+ * categories and then allows back, one by one, the invisible characters that shape what is shown,
+ * each only where it does so:
+ * - refused outright: format characters, private use, unassigned code points and noncharacters,
+ *   lone surrogates, every default-ignorable code point, and the Hangul fillers;
+ * - a zero-width joiner joins two emoji, or two letters of an Indic or Arabic-script word; a
+ *   zero-width non-joiner sits between two letters of an Indic or Arabic-script word;
+ * - a variation selector follows the one kind of character it has variants for: U+FE0E and
+ *   U+FE0F an emoji or keycap base, U+FE00 to U+FE0D and the ideographic ones a Han character,
+ *   the Mongolian ones a Mongolian letter; so there is at most one, and never on plain letters;
+ * - a combining mark follows a letter or number, at most four in a row; the keycap mark follows a
+ *   digit, "#" or "*";
+ * - a subdivision flag (the black flag, two to seven tag letters or digits, the cancel tag) is
+ *   the one tag sequence shown as anything.
+ * Control characters are left to the control check, which allows a newline where one may be.
+ */
+const zwj = "\u200d";
+const zwnj = "\u200c";
 const subdivisionFlag = /\u{1f3f4}[\u{e0030}-\u{e0039}\u{e0061}-\u{e007a}]{2,7}\u{e007f}/gu;
-// A zero-width non-joiner or joiner without a visible character on both sides: leading, trailing,
-// doubled, next to a space or another hidden character, or alone. Written words (Persian, the
-// Indic scripts) and joined emoji always have one on each side.
-const strayJoiner =
-  /(?<![^\s\p{Cc}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0])[\u200c\u200d]|[\u200c\u200d](?![^\s\p{Cc}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0])/u;
-// A variation selector that doesn't directly follow a visible base character: leading, doubled,
-// after a space, a joiner or a combining mark, or alone. One selector after a base picks how it is
-// drawn (an emoji's presentation, a Han character's variant); any more would carry hidden bytes.
-const straySelector =
-  /(?<![^\s\p{Cc}\p{Cf}\p{M}\u115f\u1160\u3164\uffa0])[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const ignorable =
+  /[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}\u115f\u1160\u3164\uffa0]/u;
+const emojiSelectors = /[\ufe0e\ufe0f]/u;
+const hanSelectors = /[\ufe00-\ufe0d\u{e0100}-\u{e01ef}]/u;
+const mongolianSelectors = /[\u180b-\u180d\u180f]/u;
+const emojiBase = /[\p{Extended_Pictographic}\p{Emoji}]/u;
+const emojiModifier = /\p{Emoji_Modifier}/u;
+const pictographic = /\p{Extended_Pictographic}/u;
+const han = /\p{Script=Han}/u;
+const mongolian = /\p{Script=Mongolian}/u;
+const indic =
+  /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}]/u;
+const arabic = /\p{Script=Arabic}/u;
+const letter = /\p{L}/u;
+const letterOrMark = /[\p{L}\p{M}]/u;
+const base = /[\p{L}\p{N}]/u;
+const mark = /\p{M}/u;
+const keycapBase = /^[0-9#*]$/;
+const keycap = "\u20e3";
+const marksInARow = 4;
+// What a value needs to say anything: a letter, number, punctuation or symbol, but not the blank
+// Braille pattern, which draws as nothing.
+const content = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const blankBraille = /\u2800/gu;
 // What a browser would read as the start of markup: "<" before a letter, "/", "!" or "?".
 const markup = /<[a-zA-Z/!?]/;
 
+const isEither = (pattern: RegExp, a: string | undefined, b: string | undefined) =>
+  a !== undefined && b !== undefined && pattern.test(a) && pattern.test(b);
+
+/** A joiner or non-joiner between two letters (or a letter's marks) of one Indic or Arabic word. */
+function joinsWord(before: string | undefined, after: string | undefined): boolean {
+  if (!before || !after || !letterOrMark.test(before) || !letterOrMark.test(after)) return false;
+  return isEither(indic, before, after) || isEither(arabic, before, after);
+}
+
+/** A joiner between two emoji: the one before may carry a selector or a skin tone. */
+function joinsEmoji(chars: readonly string[], at: number): boolean {
+  let before = at - 1;
+  while (before >= 0 && (chars[before] === "\ufe0f" || emojiModifier.test(chars[before]!))) {
+    before -= 1;
+  }
+  const after = chars[at + 1];
+  return before >= 0 && pictographic.test(chars[before]!) && !!after && pictographic.test(after);
+}
+
+/** Whether the character at `at` is invisible where it stands. */
+function hiddenAt(chars: readonly string[], at: number): boolean {
+  const char = chars[at]!;
+  const before = chars[at - 1];
+  if (char === zwj) return !joinsEmoji(chars, at) && !joinsWord(before, chars[at + 1]);
+  if (char === zwnj) return !joinsWord(before, chars[at + 1]);
+  if (emojiSelectors.test(char)) return !before || !emojiBase.test(before);
+  if (hanSelectors.test(char)) return !before || !han.test(before);
+  if (mongolianSelectors.test(char)) {
+    return !before || !mongolian.test(before) || !letter.test(before);
+  }
+  if (char === keycap) {
+    const digit = before === "\ufe0f" ? chars[at - 2] : before;
+    return !digit || !keycapBase.test(digit);
+  }
+  if (ignorable.test(char)) return true;
+  if (mark.test(char)) {
+    // Back over this run of marks (and the joiners some scripts put among them) to its base.
+    let marks = 1;
+    let back = at - 1;
+    while (back >= 0 && (mark.test(chars[back]!) || chars[back] === zwj || chars[back] === zwnj)) {
+      if (mark.test(chars[back]!)) marks += 1;
+      back -= 1;
+    }
+    return marks > marksInARow || back < 0 || !base.test(chars[back]!);
+  }
+  return false;
+}
+
 /**
- * Whether text holds a hidden or direction-changing character, wherever it sits. Joiners between
- * two visible characters, one variation selector after a visible character and subdivision flags
- * are part of what is shown, so they pass.
+ * Whether text holds a character that shows nothing or changes how text reads, where it stands:
+ * see the rule above. Control characters are not counted; the control check refuses them.
  */
 export function hasHiddenCharacters(text: string): boolean {
-  const shown = text.replace(subdivisionFlag, "\u{1f3f4}");
-  return strayJoiner.test(shown) || straySelector.test(shown) || hidden.test(shown);
+  const chars = [...text.replace(subdivisionFlag, "\u{1f3f4}")];
+  return chars.some((_, at) => hiddenAt(chars, at));
 }
+
+/** Whether text says anything: one letter, number, punctuation mark or symbol that draws. */
+export const hasContent = (text: string) => content.test(text.replace(blankBraille, ""));
 
 export type TextProblem = "control_characters" | "hidden_characters" | "markup";
 
@@ -82,7 +155,8 @@ export type TextProblem = "control_characters" | "hidden_characters" | "markup";
 export function textProblem(text: string, newlines = false): TextProblem | null {
   if (controls.test(text) || (!newlines && text.includes("\n"))) return "control_characters";
   if (hasHiddenCharacters(text)) return "hidden_characters";
-  if (markup.test(text)) return "markup";
+  // Checked on the compatibility form too, so a fullwidth or small "<" counts as markup.
+  if (markup.test(text) || markup.test(text.normalize("NFKC"))) return "markup";
   return null;
 }
 

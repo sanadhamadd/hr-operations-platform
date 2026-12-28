@@ -1,5 +1,6 @@
 import {
   fieldCaps,
+  hasContent,
   hasHiddenCharacters,
   hasTypeLimits,
   textProblem,
@@ -87,6 +88,8 @@ function checkText(raw: unknown, max: number, long: boolean): Checked {
   if (hasHiddenCharacters(raw)) return { problem: "hidden_characters" };
   const problem = textProblem(text, long);
   if (problem) return { problem };
+  // A value that draws nothing (blank Braille patterns, say) is no answer.
+  if (!hasContent(text)) return { empty: true };
   if ([...text].length > max) return { problem: "too_long" };
   return { value: text };
 }
