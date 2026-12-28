@@ -123,14 +123,22 @@ describe("the local model's files", () => {
 });
 
 describe("loading the model", () => {
-  it("never fetches, even when the files are not there", async () => {
-    const fetcher = vi.fn(async () => {
-      throw new Error("A fetch was attempted.");
-    });
-    vi.stubGlobal("fetch", fetcher);
-    await expect(openExtractor(scratch())).rejects.toThrow();
-    expect(fetcher).not.toHaveBeenCalled();
-  });
+  // The first call loads the model runtime, which takes seconds on a busy machine; the limit is for
+  // that load, not for anything this test checks.
+  const runtimeLoad = 30_000;
+
+  it(
+    "never fetches, even when the files are not there",
+    async () => {
+      const fetcher = vi.fn(async () => {
+        throw new Error("A fetch was attempted.");
+      });
+      vi.stubGlobal("fetch", fetcher);
+      await expect(openExtractor(scratch())).rejects.toThrow();
+      expect(fetcher).not.toHaveBeenCalled();
+    },
+    runtimeLoad,
+  );
 
   it("checks the hashes before the runtime opens anything", async () => {
     await expect(loadLocalEmbedder(scratch())).rejects.toThrow(/embeddings:fetch/);
