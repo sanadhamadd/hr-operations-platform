@@ -147,6 +147,19 @@ clear, accessible interface.
 - **The secret key** is used only by `src/lib/auth/provisioning.ts`, which the application never
   imports.
 
+### Forms and approvals
+
+Being built; the rules are in [decision 0004](docs/decisions/0004-approvals.md).
+
+- **Fixed chains.** Each synthetic form goes to the employee's manager and then HR, or to HR only (the address
+  change). A person makes every decision; nothing is approved automatically.
+- **No one decides their own request,** and the two steps of a request need two different people.
+- **Stale pages are refused.** A decision names the version and step it was made on, and the database allows one
+  outcome per step.
+- **Every request can end.** HR moves on a request whose manager has gone, or closes one with a reason.
+- **Approval changes nothing else.** It does not update a person's record. Answers and notes are removed 12 months
+  after a request ends, by a command-line credential the web application never holds.
+
 ## Development roadmap
 
 The next milestones build on the current foundation. Their order and scope may change as the
@@ -159,7 +172,7 @@ project develops.
    answers, citations, a clear response when no policy applies, and an evaluation set to measure
    answer quality.
 3. **Forms and approvals:** digital forms with access rules, submission and an HR approval
-   workflow.
+   workflow, as set out in [decision 0004](docs/decisions/0004-approvals.md).
 4. **Tracking, review and notifications:** employee request tracking, the HR inbox for flagged
    answers and pending requests, and notifications for decisions and corrections.
 5. **Administration and analytics:** people management in the interface and operational reporting.
