@@ -117,6 +117,26 @@ describe("FAQ changes", () => {
     expect(service.editFaq.mock.calls[0][4]).toEqual({ reason: "Fix", requestId });
   });
 
+  it("pass a linked form or null on, and leave it out when the caller does", async () => {
+    const formId = "64b7f0c2a1b2c3d4e5f60740";
+    await changes.createFaq(freshProof(), hr(), { ...input, linkedForm: formId }, { requestId });
+    await changes.editFaq(
+      freshProof(),
+      hr(),
+      faqId,
+      1,
+      { ...input, linkedForm: null },
+      {
+        reason: "Fix",
+        requestId,
+      },
+    );
+    await changes.splitFaq(freshProof(), hr(), faqId, 2, input, { reason: "Split", requestId });
+    expect(service.createFaq.mock.calls[0][1]).toEqual({ ...input, linkedForm: formId });
+    expect(service.editFaq.mock.calls[0][3]).toEqual({ ...input, linkedForm: null });
+    expect(service.splitFaq.mock.calls[0][3]).not.toHaveProperty("linkedForm");
+  });
+
   it("refuse a member who is not HR before calling the service", () => {
     expect(() => changes.createFaq(freshProof(), employee(), input, { requestId })).toThrow(
       changes.FaqChangeRefused,

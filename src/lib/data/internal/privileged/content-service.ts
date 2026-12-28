@@ -929,6 +929,15 @@ export function createContentService({
           addedAt: merged.createdAt as Date,
         });
         await checkReferences(tx, snapshot);
+        // A link taken from the merged FAQ is kept only while its form is active: a retired one
+        // would show nothing, and the merge isn't refused for it.
+        if (snapshot.linkedForm !== null && contentOf(survivor).linkedForm === null) {
+          const form = await tx.forms.findOne(
+            { _id: snapshot.linkedForm, status: "active" },
+            { projection: { _id: 1 } },
+          );
+          if (!form) snapshot.linkedForm = null;
+        }
         // A merged FAQ that needs review passes the mark on, so its stale links never enter the
         // FAQ kept unflagged.
         const review = merged.review
@@ -1207,7 +1216,14 @@ function mergedSnapshot(
       `Merged, the FAQ would link more than ${faqLimits.linkedSections} sections; remove some first.`,
     );
   }
-  return { ...survivor, phrasings, linkedSections: [...links.values()] };
+  // The survivor keeps its own form link; one with none takes the merged FAQ's (mergeFaq drops it
+  // when that form is no longer active).
+  return {
+    ...survivor,
+    phrasings,
+    linkedSections: [...links.values()],
+    linkedForm: survivor.linkedForm ?? merged.linkedForm,
+  };
 }
 
 /** Text compared without case or repeated spaces, to find two phrasings that say the same. */

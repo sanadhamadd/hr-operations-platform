@@ -19,6 +19,11 @@ export function departmentOptions(departments: readonly { id: string; name: stri
   return departments.map((department) => ({ value: department.id, label: department.name }));
 }
 
+/** The active forms an FAQ may link, by title, valued by id. */
+export function formOptions(forms: readonly { id: string; title: string }[]): Option[] {
+  return forms.map((form) => ({ value: form.id, label: form.title }));
+}
+
 /**
  * Every section of every published policy, from each policy's current published version, as
  * "Policy: heading". `published` holds each listed policy's published text, in the same order;

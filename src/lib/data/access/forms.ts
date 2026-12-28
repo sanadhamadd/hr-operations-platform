@@ -7,7 +7,7 @@ import { fieldCaps, slugPattern } from "@/lib/forms/fields";
 
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
-import { readAccessData, type Capabilities } from "../internal/policy";
+import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
 import { formAudiences } from "./audiences";
 import { readTimeLimitMs } from "./read-limits";
 
@@ -37,6 +37,9 @@ export type FormForFilling = FormListing & {
   chain: Chain;
   fields: Field[];
 };
+
+/** A form as an FAQ links it: where to open it, and what it is called. */
+export type FormLink = { slug: string; title: string };
 
 /** The most forms the catalog lists; there are a handful, and the read stays bounded. */
 const catalogLimit = 200;
@@ -100,11 +103,33 @@ export async function listForms(caps: Capabilities): Promise<FormListing[]> {
 }
 
 /**
+ * The current version of this active form, when one of its audiences is the viewer's; otherwise
+ * null. getForm and formLinkFor both read it here, so a link never shows a form the viewer can't
+ * open.
+ */
+async function currentVersionFor(
+  caps: Capabilities,
+  form: Document,
+  projection: Document,
+): Promise<Document | null> {
+  return readAccessData(() =>
+    versions().findOne(
+      {
+        _id: form.current?.versionId as ObjectId,
+        formId: form._id,
+        audiences: { $in: formAudiences(caps) },
+      },
+      { projection, maxTimeMS: readTimeLimitMs },
+    ),
+  );
+}
+
+/**
  * The form with this slug, at its current version, when the viewer may fill it in; otherwise
  * null, the same for a slug that is malformed, unknown, retired or for another audience.
  */
 export async function getForm(caps: Capabilities, slug: unknown): Promise<FormForFilling | null> {
-  const audiences = formAudiences(caps);
+  assertCapabilities(caps);
   const wanted = slugOf(slug);
   if (wanted === null) return null;
   const form = await readAccessData(() =>
@@ -114,15 +139,13 @@ export async function getForm(caps: Capabilities, slug: unknown): Promise<FormFo
     ),
   );
   if (!form) return null;
-  const version = await readAccessData(() =>
-    versions().findOne(
-      { _id: form.current?.versionId as ObjectId, formId: form._id, audiences: { $in: audiences } },
-      {
-        projection: { number: 1, title: 1, description: 1, chain: 1, fields: 1 },
-        maxTimeMS: readTimeLimitMs,
-      },
-    ),
-  );
+  const version = await currentVersionFor(caps, form, {
+    number: 1,
+    title: 1,
+    description: 1,
+    chain: 1,
+    fields: 1,
+  });
   if (!version) return null;
   return {
     ...listingOf(wanted, version),
@@ -132,6 +155,28 @@ export async function getForm(caps: Capabilities, slug: unknown): Promise<FormFo
     chain: version.chain as Chain,
     fields: version.fields as Field[],
   };
+}
+
+/**
+ * The form with this id as a link the viewer may follow: its slug and its current title, when it
+ * is active and for the viewer, by the same rule as getForm; otherwise null, the same for an id
+ * that is malformed, unknown, retired or for another audience. An FAQ's form link is read here.
+ */
+export async function formLinkFor(caps: Capabilities, formId: unknown): Promise<FormLink | null> {
+  assertCapabilities(caps);
+  const id =
+    typeof formId === "string" && /^[0-9a-f]{24}$/.test(formId) ? new ObjectId(formId) : null;
+  if (!id) return null;
+  const form = await readAccessData(() =>
+    forms().findOne(
+      { _id: id, status: "active" },
+      { projection: { slug: 1, current: 1 }, maxTimeMS: readTimeLimitMs },
+    ),
+  );
+  const slug = slugOf(form?.slug);
+  if (!form || slug === null) return null;
+  const version = await currentVersionFor(caps, form, { title: 1 });
+  return version ? { slug, title: String(version.title) } : null;
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

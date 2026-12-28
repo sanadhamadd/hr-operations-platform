@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   }),
   listFaqsForHr: vi.fn(),
   getFaqForEdit: vi.fn(),
+  listLinkableForms: vi.fn(),
   listFaqVersions: vi.fn(),
   staleAnswerCounts: vi.fn(),
   listDepartments: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess })
 vi.mock("@/lib/data/access/faqs", () => ({
   listFaqsForHr: mocks.listFaqsForHr,
   getFaqForEdit: mocks.getFaqForEdit,
+  listLinkableForms: mocks.listLinkableForms,
   listFaqVersions: mocks.listFaqVersions,
   staleAnswerCounts: mocks.staleAnswerCounts,
 }));
@@ -59,6 +61,8 @@ const id = "64b7f0c2a1b2c3d4e5f60710";
 const policyId = "64b7f0c2a1b2c3d4e5f60720";
 const departmentId = "64b7f0c2a1b2c3d4e5f60730";
 const caps = { isHr: true };
+const formId = "64b7f0c2a1b2c3d4e5f60740";
+const formChoice = { value: formId, label: "Request equipment" };
 const faq = (change: object = {}) => ({
   id,
   question: "How many days of leave?",
@@ -72,6 +76,7 @@ const faq = (change: object = {}) => ({
   status: "active",
   mergedInto: null,
   review: null,
+  linkedForm: null,
   number: 3,
   version: 5,
   ...change,
@@ -113,6 +118,9 @@ beforeEach(() => {
   mocks.listFaqsForHr.mockResolvedValue([]);
   mocks.staleAnswerCounts.mockResolvedValue({});
   mocks.getFaqForEdit.mockResolvedValue(faq());
+  mocks.listLinkableForms.mockResolvedValue([
+    { id: formId, slug: "request-equipment", title: "Request equipment" },
+  ]);
   mocks.listFaqVersions.mockResolvedValue([version(3), version(2), version(1)]);
   mocks.listDepartments.mockResolvedValue([{ id: departmentId, code: "PAY", name: "Payroll" }]);
   mocks.listPublishedPolicies.mockResolvedValue([{ id: policyId, slug: "leave", title: "Leave" }]);
@@ -230,11 +238,19 @@ describe("the FAQ editor", () => {
   it("starts a new FAQ with no audience chosen, offering departments and published sections", async () => {
     const [props] = formProps(await html(create), "editor");
     expect(props).toMatchObject({
-      initial: { audiences: [], phrasings: [], linkedSections: [] },
+      initial: { audiences: [], phrasings: [], linkedSections: [], linkedForm: null },
       departments: [{ value: departmentId, label: "Payroll" }],
       sections: [{ policyId, sectionId: "0123456789abcdef", label: "Leave: Booking" }],
+      forms: [formChoice],
     });
     expect(mocks.getPublishedPolicy).toHaveBeenCalledWith(caps, "leave");
+    expect(mocks.listLinkableForms).toHaveBeenCalledWith(caps);
+  });
+
+  it("edits from the FAQ's linked form, offering the active forms", async () => {
+    mocks.getFaqForEdit.mockResolvedValue(faq({ linkedForm: formId }));
+    const [props] = formProps(await html(edit), "editor");
+    expect(props).toMatchObject({ initial: { linkedForm: formId }, forms: [formChoice] });
   });
 
   it("edits the FAQ at its version, labelling a link the policy no longer has as missing", async () => {
