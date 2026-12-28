@@ -42,6 +42,17 @@ describe("the sample forms", () => {
     ).toEqual([]);
   });
 
+  it("accept a joined word and a flag in a definition's text", () => {
+    expect(
+      checkDefinition({
+        ...base,
+        title: "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+        description:
+          "Leave from \u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f} offices.",
+      }),
+    ).toEqual([]);
+  });
+
   it("ask for a made-up address on the address form", () => {
     expect(addressChange.description).toMatch(/made-up address/);
     expect(addressChange.fields.find((field) => field.key === "line1")?.help).toMatch(
@@ -100,6 +111,7 @@ describe("the definition check refuses", () => {
       "description",
     ],
     ["a title with a newline", { ...base, title: "Leave\nrequest" }, "title"],
+    ["a title with a stray joiner", { ...base, title: "Leave\u200d" }, "title"],
   ] as [string, unknown, string][])("%s", (_, definition, problem) => {
     expect(checkDefinition(definition as FormDefinition)).toContain(problem);
   });

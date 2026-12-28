@@ -248,7 +248,6 @@ describe("hostile answers", () => {
 
   it.each([
     ["a zero-width space", "\u200b"],
-    ["a zero-width joiner", "\u200d"],
     ["a right-to-left override", "\u202e"],
     ["a left-to-right isolate", "\u2066"],
     ["a word joiner", "\u2060"],
@@ -260,6 +259,49 @@ describe("hostile answers", () => {
     expect(problemOf(long, `Line${character}`)).toBe("hidden_characters");
     // A value of hidden characters only never counts as an answer to a required field.
     expect(one(text, character.repeat(3)).ok).toBe(false);
+  });
+
+  const scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+  it.each([
+    [
+      "a Persian word with a zero-width non-joiner",
+      "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+    ],
+    ["a Devanagari conjunct with a zero-width joiner", "\u0915\u094d\u200d\u0937"],
+    ["a family emoji", "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}"],
+    ["a technologist emoji with a skin tone", "\u{1f9d1}\u{1f3fd}\u200d\u{1f4bb}"],
+    ["a rainbow flag", "\u{1f3f3}\ufe0f\u200d\u{1f308}"],
+    ["the Scotland flag", scotland],
+    ["the England flag", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}"],
+    ["the Wales flag", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}"],
+  ])("accepts %s", (_, value) => {
+    expect(one(text, value)).toEqual({ ok: true, values: { name: value } });
+    expect(one(long, `Note: ${value} here.`)).toEqual({
+      ok: true,
+      values: { note: `Note: ${value} here.` },
+    });
+  });
+
+  it.each([
+    ["a leading non-joiner", "\u200cword"],
+    ["a trailing joiner", "word\u200d"],
+    ["a doubled joiner", "a\u200d\u200db"],
+    ["a joiner alone", "\u200d"],
+    ["a non-joiner alone", "\u200c"],
+    ["a joiner beside a space", "a \u200db"],
+    ["a joiner beside a zero-width space", "a\u200b\u200db"],
+    ["a joiner beside a direction mark", "a\u200d\u200fb"],
+    ["tag characters with no base emoji", "\u{e0067}\u{e0062}\u{e007f}"],
+    ["tag characters after a letter", "a\u{e0067}\u{e0062}\u{e007f}"],
+    ["a tag sequence with no cancel tag", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}"],
+    ["a cancel tag with no tags", "\u{1f3f4}\u{e007f}"],
+    ["a tag sequence with a language tag", "\u{1f3f4}\u{e0001}\u{e0067}\u{e007f}"],
+    ["a doubled cancel tag", `${scotland}\u{e007f}`],
+    ["a right-to-left override beside a flag", `${scotland}\u202e`],
+    ["a left-to-right isolate inside a Persian word", "\u0645\u06cc\u2066\u062e\u0648"],
+  ])("still refuses %s", (_, value) => {
+    expect(problemOf(text, value)).toBe("hidden_characters");
+    expect(problemOf(long, value)).toBe("hidden_characters");
   });
 
   it("keeps integer answers within a 32-bit integer, whatever the field's bounds", () => {

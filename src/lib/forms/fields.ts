@@ -36,16 +36,30 @@ const departmentIdPattern = /^[0-9a-f]{24}$/;
 
 // Control characters, except the newline long text keeps.
 const controls = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
-// Characters that show nothing or change the order text is read in: soft hyphen, zero-width and
-// joiner characters, direction marks, overrides and isolates, the byte-order mark, interlinear
-// annotation and the tag block. A value made only of them would look empty to a reader.
+// Characters that show nothing or change the order text is read in: soft hyphen, zero-width
+// characters, direction marks, overrides and isolates, the byte-order mark, interlinear annotation
+// and the tag block. A value made only of them would look empty to a reader. The two joiners and
+// emoji tags are not listed here: they are allowed only where they shape what is shown.
 const hidden =
-  /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]|[\u{e0000}-\u{e007f}]/u;
+  /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]|[\u{e0000}-\u{e007f}]/u;
+// An emoji tag sequence, such as a regional flag: a base emoji, tag characters, then the cancel tag.
+const emojiTagSequence = /(\p{Extended_Pictographic})[\u{e0020}-\u{e007e}]+\u{e007f}/gu;
+// A zero-width non-joiner or joiner without a visible character on both sides: leading, trailing,
+// doubled, next to a space or another hidden character, or alone. Written words (Persian, the
+// Indic scripts) and joined emoji always have one on each side.
+const strayJoiner =
+  /(?<![^\s\p{Cc}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0])[\u200c\u200d]|[\u200c\u200d](?![^\s\p{Cc}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0])/u;
 // What a browser would read as the start of markup: "<" before a letter, "/", "!" or "?".
 const markup = /<[a-zA-Z/!?]/;
 
-/** Whether text holds any hidden or direction-changing character, wherever it sits. */
-export const hasHiddenCharacters = (text: string) => hidden.test(text);
+/**
+ * Whether text holds a hidden or direction-changing character, wherever it sits. Joiners between
+ * two visible characters and complete emoji tag sequences are part of what is shown, so they pass.
+ */
+export function hasHiddenCharacters(text: string): boolean {
+  const shown = text.replace(emojiTagSequence, "$1");
+  return strayJoiner.test(shown) || hidden.test(shown);
+}
 
 export type TextProblem = "control_characters" | "hidden_characters" | "markup";
 
@@ -56,7 +70,7 @@ export type TextProblem = "control_characters" | "hidden_characters" | "markup";
  */
 export function textProblem(text: string, newlines = false): TextProblem | null {
   if (controls.test(text) || (!newlines && text.includes("\n"))) return "control_characters";
-  if (hidden.test(text)) return "hidden_characters";
+  if (hasHiddenCharacters(text)) return "hidden_characters";
   if (markup.test(text)) return "markup";
   return null;
 }
