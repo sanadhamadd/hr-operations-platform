@@ -231,7 +231,6 @@ describe("the transaction context", () => {
     const insertOnly = [
       "auditEvents",
       "requestAnswers",
-      "requestDecisions",
       "requestEvents",
       "requestNotes",
       "requestRecords",
@@ -243,6 +242,7 @@ describe("the transaction context", () => {
         "forms",
         "memberships",
         "people",
+        "requestDecisions",
         "requestDrafts",
         "requests",
         "touchGuards",
@@ -250,8 +250,10 @@ describe("the transaction context", () => {
       ].sort(),
     );
     for (const name of insertOnly) expect(Object.keys(tx[name])).toEqual(["insertOne"]);
-    // A submit finds and inserts requests; nothing here can change one.
-    expect(Object.keys(tx.requests).sort()).toEqual(["findOne", "insertOne"]);
+    // A request is found, inserted and moved on by a decision; it is never removed. A decision is
+    // found and inserted, never changed or removed.
+    expect(Object.keys(tx.requests).sort()).toEqual(["findOne", "insertOne", "updateOne"]);
+    expect(Object.keys(tx.requestDecisions).sort()).toEqual(["findOne", "insertOne"]);
     const read = ["countDocuments", "findMany", "findOne"];
     for (const name of ["forms", "formVersions", "memberships", "people"] as const) {
       expect(Object.keys(tx[name]).sort()).toEqual(read);
