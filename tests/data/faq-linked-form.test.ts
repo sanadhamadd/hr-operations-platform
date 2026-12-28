@@ -250,11 +250,21 @@ describe("history, merge and split", () => {
     const merged = await service.createFaq(writer, input({ linkedForm: other.id }), change());
     await service.mergeFaq(writer, merged.faqId, 1, survivor.faqId, 1, change());
     expect(await linkOf(survivor.faqId)).toBe(kept.id);
+  });
 
+  it("gives a survivor with no link the merged FAQ's, unless that form is retired", async () => {
+    const other = await addForm();
     const unlinked = await service.createFaq(writer, input(), change());
     const linked = await service.createFaq(writer, input({ linkedForm: other.id }), change());
     await service.mergeFaq(writer, linked.faqId, 1, unlinked.faqId, 1, change());
-    expect(await linkOf(unlinked.faqId)).toBeNull();
+    expect(await linkOf(unlinked.faqId)).toBe(other.id);
+
+    const retiring = await addForm();
+    const plain = await service.createFaq(writer, input(), change());
+    const stale = await service.createFaq(writer, input({ linkedForm: retiring.id }), change());
+    await retire(retiring.id);
+    await service.mergeFaq(writer, stale.faqId, 1, plain.faqId, 1, change());
+    expect(await linkOf(plain.faqId)).toBeNull();
   });
 
   it("gives a split's new FAQ no link unless the split gives one, and the source keeps its own", async () => {
@@ -282,6 +292,27 @@ describe("history, merge and split", () => {
     );
     expect(await linkOf(given.faqId)).toBe(other.id);
     expect(await linkOf(faqId)).toBe(form.id);
+  });
+});
+
+describe("the editor's choices", () => {
+  it("lists every active form for HR by title, with no retired form, and refuses anyone else", async () => {
+    const active = await addForm({ audiences: [String(engineeringId)] });
+    const retired = await addForm({ status: "retired" });
+    const listed = await reads.listLinkableForms(viewers.hr);
+    expect(listed).toContainEqual({ id: active.id, slug: active.slug, title: active.title });
+    expect(listed.map((form) => form.id)).not.toContain(retired.id);
+    const titles = listed.map((form) => form.title);
+    expect(titles).toEqual([...titles].sort());
+    await expect(reads.listLinkableForms(viewers.payroll)).rejects.toThrow();
+  });
+
+  it("gives the editor the FAQ's link even when its form is retired", async () => {
+    const form = await addForm();
+    const { faqId } = await service.createFaq(writer, input({ linkedForm: form.id }), change());
+    expect((await reads.getFaqForEdit(viewers.hr, faqId))?.linkedForm).toBe(form.id);
+    await retire(form.id);
+    expect((await reads.getFaqForEdit(viewers.hr, faqId))?.linkedForm).toBe(form.id);
   });
 });
 

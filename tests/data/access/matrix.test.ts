@@ -110,13 +110,21 @@ async function addWorldForms(
     return { slug, formId, versionId };
   };
   const forAll = await form("for-all", ["all"]);
+  const forHr = await form("for-hr", ["hr"]);
+  const forElsewhere = await form("for-elsewhere", [String(org.newId())]);
+  const retired = await form("retired", ["all"], "retired");
   const forms = {
     formForAllSlug: forAll.slug,
     formForManagersSlug: (await form("for-managers", ["managers"])).slug,
-    formForHrSlug: (await form("for-hr", ["hr"])).slug,
+    formForHrSlug: forHr.slug,
     formForOwnDepartmentSlug: (await form("for-payroll", [String(org.departmentId)])).slug,
-    formForOtherDepartmentSlug: (await form("for-elsewhere", [String(org.newId())])).slug,
-    retiredFormSlug: (await form("retired", ["all"], "retired")).slug,
+    formForOtherDepartmentSlug: forElsewhere.slug,
+    retiredFormSlug: retired.slug,
+    // By id too, for an FAQ's form link.
+    formForAllId: String(forAll.formId),
+    formForHrId: String(forHr.formId),
+    formForOtherDepartmentId: String(forElsewhere.formId),
+    retiredFormId: String(retired.formId),
   };
 
   // The employee's request, approved by their manager and then rejected by HR, as the request

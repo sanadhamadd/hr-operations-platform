@@ -22,6 +22,7 @@ vi.mock("@/app/admin/faq/actions", () => ({
 const {
   ConfirmReviewForm,
   FaqEditor,
+  formChoices,
   listFields,
   MergeForm,
   RestoreForm,
@@ -32,7 +33,7 @@ const {
 const { FaqResult } = await import("./faq-result");
 const { FaqTable, ReviewNotice, TextDiff, VersionEntry } = await import("./faq-views");
 const { lineDiff } = await import("./diff");
-const { audienceWord } = await import("./labels");
+const { audienceWord, inactiveForm, noForm } = await import("./labels");
 
 const id = "64b7f0c2a1b2c3d4e5f60710";
 const policyId = "64b7f0c2a1b2c3d4e5f60720";
@@ -48,7 +49,14 @@ const initial = {
   audiences: ["all", departmentId],
   phrasings: ["leave days"],
   linkedSections: [{ ...sections[0]! }, { policyId, sectionId: "aaaaaaaaaaaaaaaa", label: null }],
+  linkedForm: null as string | null,
 };
+const formId = "64b7f0c2a1b2c3d4e5f60740";
+const forms = [{ value: formId, label: "Request <b>equipment</b>" }];
+const chosenForm = (html: string) =>
+  /<select id="faq-form" name="linkedForm">([\s\S]*?)<\/select>/
+    .exec(html)![1]!
+    .match(/<option value="([^"]+)" selected="">/)?.[1];
 
 /** The names of the fields a form posts. */
 const namesIn = (html: string) =>
@@ -71,14 +79,15 @@ beforeEach(() => {
 describe("the FAQ editor", () => {
   it("posts exactly the fields create and edit read", () => {
     const create = renderToStaticMarkup(
-      <FaqEditor initial={initial} departments={departments} sections={sections} />,
+      <FaqEditor forms={forms} initial={initial} departments={departments} sections={sections} />,
     );
     expect(namesIn(create)).toEqual(
-      ["answer", "audiences", "linkedSections", "phrasings", "question"].sort(),
+      ["answer", "audiences", "linkedForm", "linkedSections", "phrasings", "question"].sort(),
     );
     expect(create).toContain('data-action="createFaq"');
     const edit = renderToStaticMarkup(
       <FaqEditor
+        forms={forms}
         id={id}
         version={4}
         initial={initial}
@@ -91,6 +100,7 @@ describe("the FAQ editor", () => {
         "answer",
         "audiences",
         "id",
+        "linkedForm",
         "linkedSections",
         "phrasings",
         "question",
@@ -104,6 +114,7 @@ describe("the FAQ editor", () => {
   it("starts from the FAQ's content, posting its lists as JSON without labels", () => {
     const html = renderToStaticMarkup(
       <FaqEditor
+        forms={forms}
         id={id}
         version={4}
         initial={initial}
@@ -124,6 +135,7 @@ describe("the FAQ editor", () => {
   it("shows a linked section the published policy no longer has, rather than hiding it", () => {
     const html = renderToStaticMarkup(
       <FaqEditor
+        forms={forms}
         id={id}
         version={4}
         initial={initial}
@@ -136,9 +148,55 @@ describe("the FAQ editor", () => {
     expect(html).toContain('aria-label="Remove linked section 2"');
   });
 
+  it("offers no form first and the active forms by name, as text, starting from the FAQ's link", () => {
+    expect(formChoices(forms, null)).toEqual([{ value: noForm, label: "No form" }, ...forms]);
+    const none = renderToStaticMarkup(
+      <FaqEditor forms={forms} initial={initial} departments={departments} sections={sections} />,
+    );
+    expect(chosenForm(none)).toBe(noForm);
+    expect(none).toContain("Request &lt;b&gt;equipment&lt;/b&gt;");
+    const linked = renderToStaticMarkup(
+      <FaqEditor
+        forms={forms}
+        id={id}
+        version={4}
+        initial={{ ...initial, linkedForm: formId }}
+        departments={departments}
+        sections={sections}
+      />,
+    );
+    expect(chosenForm(linked)).toBe(formId);
+  });
+
+  it("keeps a linked retired form as a choice, saying to choose another or clear it", () => {
+    const retired = "64b7f0c2a1b2c3d4e5f60741";
+    expect(formChoices(forms, retired)).toEqual([
+      { value: noForm, label: "No form" },
+      { value: retired, label: inactiveForm },
+      ...forms,
+    ]);
+    const html = renderToStaticMarkup(
+      <FaqEditor
+        forms={forms}
+        id={id}
+        version={4}
+        initial={{ ...initial, linkedForm: retired }}
+        departments={departments}
+        sections={sections}
+      />,
+    );
+    expect(chosenForm(html)).toBe(retired);
+    expect(html).toContain("Retired form, not shown to members: choose another or No form");
+  });
+
   it("says when there is nothing to link yet", () => {
     const html = renderToStaticMarkup(
-      <FaqEditor initial={{ ...initial, linkedSections: [] }} departments={[]} sections={[]} />,
+      <FaqEditor
+        forms={forms}
+        initial={{ ...initial, linkedSections: [] }}
+        departments={[]}
+        sections={[]}
+      />,
     );
     expect(html).toContain("nothing to link yet");
   });
@@ -158,7 +216,9 @@ describe("the FAQ editor", () => {
   it("disables saving while the change is sent", () => {
     state.pending = true;
     expect(
-      renderToStaticMarkup(<FaqEditor initial={initial} departments={[]} sections={[]} />),
+      renderToStaticMarkup(
+        <FaqEditor forms={forms} initial={initial} departments={[]} sections={[]} />,
+      ),
     ).toContain('disabled="">Saving…');
   });
 });

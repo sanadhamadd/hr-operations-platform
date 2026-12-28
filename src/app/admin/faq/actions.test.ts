@@ -172,6 +172,21 @@ describe("each HR FAQ action", () => {
     });
   });
 
+  it("passes the chosen form, null for no form, and nothing when no form was posted", async () => {
+    const formId = "64b7f0c2a1b2c3d4e5f60740";
+    await action("createFaqAction")(null, form({ ...valid.createFaqAction!, linkedForm: formId }));
+    expect(fns.createFaq.mock.calls[0]![2]).toEqual({ ...content, linkedForm: formId });
+
+    await action("editFaqAction")(null, form({ ...valid.editFaqAction!, linkedForm: "none" }));
+    expect(fns.editFaq.mock.calls[0]![4]).toEqual({ ...content, linkedForm: null });
+
+    await action("editFaqAction")(null, form(valid.editFaqAction!));
+    expect(fns.editFaq.mock.calls[1]![4]).not.toHaveProperty("linkedForm");
+
+    await action("splitFaqAction")(null, form(valid.splitFaqAction!));
+    expect(fns.splitFaq.mock.calls[0]![4]).not.toHaveProperty("linkedForm");
+  });
+
   it("merges into the chosen FAQ and splits into a new one, naming the FAQ to go to", async () => {
     const merged = await action("mergeFaqAction")(null, form(valid.mergeFaqAction!));
     expect(fns.mergeFaq).toHaveBeenCalledWith(proof, caps, faqId, 2, otherId, 5, {
@@ -245,6 +260,16 @@ describe("a form that does not hold", () => {
       "createFaqAction",
     ],
     ["phrasings that are not a list", { ...valid.editFaqAction, phrasings: "{}" }, "editFaqAction"],
+    [
+      "a form that is not an id",
+      { ...valid.editFaqAction, linkedForm: "/forms/x" },
+      "editFaqAction",
+    ],
+    [
+      "a form as an operator",
+      { ...valid.createFaqAction, linkedForm: '{"$ne":null}' },
+      "createFaqAction",
+    ],
     [
       "links that are far too long",
       { ...valid.createFaqAction, linkedSections: `[${"0,".repeat(150_000)}0]` },

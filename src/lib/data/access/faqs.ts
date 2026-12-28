@@ -17,7 +17,8 @@ import { banded, type BandedCount } from "../internal/analytics/banding";
 import { staleAnswerPipeline } from "../internal/stale-answers";
 import { slugPattern } from "@/lib/forms/fields";
 
-import { formAudiences, readerAudiences } from "./audiences";
+import { readerAudiences } from "./audiences";
+import { formLinkFor, type FormLink } from "./forms";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
 
@@ -54,7 +55,7 @@ export type ResolvedFaq = Faq & {
 };
 
 /** A form an FAQ suggests: its page is /forms/<slug>, built by whoever shows it. */
-export type FormLink = { slug: string; title: string };
+export type { FormLink };
 
 export type FaqForEdit = Faq & {
   audiences: string[];
@@ -63,9 +64,17 @@ export type FaqForEdit = Faq & {
   mergedInto: string | null;
   /** While the FAQ needs review: the linked sections a policy publish changed or removed. */
   review: { staleSections: LinkedSection[]; flaggedAt: Date } | null;
+  /** The id of the form the FAQ suggests, active or not, or null. */
+  linkedForm: string | null;
   number: number;
   version: number;
 };
+
+/** A form HR may link an FAQ to: an active form, by its current version's title. */
+export type LinkableForm = { id: string; slug: string; title: string };
+
+/** Far more forms than HR keeps; the picker lists at most this many. */
+const linkableFormLimit = 500;
 
 export type FaqVersionEntry = {
   id: string;
@@ -111,35 +120,6 @@ const publicFields = { question: 1, answer: 1, linkedSections: 1 };
 const faqs = () => getDatabase().collection(collections.faqs);
 const versions = () => getDatabase().collection(collections.faqVersions);
 const forms = () => getDatabase().collection(collections.forms);
-const formVersions = () => getDatabase().collection(collections.formVersions);
-
-/**
- * The form an FAQ links, as the viewer may see it: only an active form whose current version's
- * audiences include the viewer, by the forms' own rule (no HR see-all), read here with the FAQ.
- * Anything else, a retired, missing or out-of-audience form included, is null.
- */
-async function formLinkFor(caps: Capabilities, linkedForm: unknown): Promise<FormLink | null> {
-  const formId = objectIdOf(linkedForm == null ? null : String(linkedForm));
-  if (!formId) return null;
-  const form = await readAccessData(() =>
-    forms().findOne(
-      { _id: formId, status: "active" },
-      { projection: { slug: 1, current: 1 }, maxTimeMS: readTimeLimitMs },
-    ),
-  );
-  if (!form || typeof form.slug !== "string" || !slugPattern.test(form.slug)) return null;
-  const version = await readAccessData(() =>
-    formVersions().findOne(
-      {
-        _id: form.current?.versionId,
-        formId: form._id,
-        audiences: { $in: formAudiences(caps) },
-      },
-      { projection: { title: 1 }, maxTimeMS: readTimeLimitMs },
-    ),
-  );
-  return version ? { slug: form.slug, title: String(version.title) } : null;
-}
 
 /** The audience condition for the viewer, from the shared rule: none for HR. */
 function audienceFilter(caps: Capabilities): Document {
@@ -248,7 +228,7 @@ export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFa
     return {
       ...toFaq(row),
       version: Number(row.version),
-      form: await formLinkFor(caps, row.linkedForm),
+      form: await formLinkFor(caps, row.linkedForm == null ? null : String(row.linkedForm)),
       underReview: row.status === "needs_review",
       redirectedFrom: null,
     };
@@ -266,7 +246,7 @@ export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFa
     ? {
         ...toFaq(target),
         version: Number(target.version),
-        form: await formLinkFor(caps, target.linkedForm),
+        form: await formLinkFor(caps, target.linkedForm == null ? null : String(target.linkedForm)),
         underReview: target.status === "needs_review",
         redirectedFrom: String(row._id),
       }
@@ -291,6 +271,7 @@ export async function getFaqForEdit(caps: Capabilities, id: string): Promise<Faq
           review: 1,
           current: 1,
           version: 1,
+          linkedForm: 1,
         },
         maxTimeMS: readTimeLimitMs,
       },
@@ -313,9 +294,43 @@ export async function getFaqForEdit(caps: Capabilities, id: string): Promise<Faq
           flaggedAt: row.review.flaggedAt as Date,
         }
       : null,
+    linkedForm: row.linkedForm == null ? null : String(row.linkedForm),
     number: Number(row.current.number),
     version: Number(row.version),
   };
+}
+
+/**
+ * The forms HR may link an FAQ to, for the editor's picker: every active form, with its current
+ * version's title, by title. HR only; the audiences of each form decide who later sees the link.
+ */
+export async function listLinkableForms(caps: Capabilities): Promise<LinkableForm[]> {
+  assertHr(caps, "forms to link");
+  const rows = await readAccessData(() =>
+    forms()
+      .aggregate(
+        [
+          { $match: { status: "active" } },
+          { $limit: linkableFormLimit },
+          {
+            $lookup: {
+              from: collections.formVersions,
+              localField: "current.versionId",
+              foreignField: "_id",
+              as: "version",
+            },
+          },
+          { $unwind: "$version" },
+          { $project: { _id: 1, slug: 1, title: "$version.title" } },
+          { $sort: { title: 1, _id: 1 } },
+        ],
+        { maxTimeMS: readTimeLimitMs },
+      )
+      .toArray(),
+  );
+  return rows
+    .filter((row) => typeof row.slug === "string" && slugPattern.test(row.slug))
+    .map((row) => ({ id: String(row._id), slug: row.slug as string, title: String(row.title) }));
 }
 
 /** An FAQ's versions, newest first, for HR. */

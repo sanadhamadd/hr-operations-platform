@@ -8,6 +8,15 @@ export type Option = { value: string; label: string };
 /** A policy section an FAQ may link to, from the policy's current published version. */
 export type SectionOption = { policyId: string; sectionId: string; label: string };
 
+/**
+ * The value the form picker posts for "no form". An empty value would be read as left out, which
+ * keeps the FAQ's link instead of clearing it.
+ */
+export const noForm = "none";
+
+/** What the picker shows for a linked form that is retired: members don't see the link. */
+export const inactiveForm = "Retired form, not shown to members: choose another or No form";
+
 /** A linked section, with its label, or null when the published policy no longer has it. */
 export type LinkedSectionView = { policyId: string; sectionId: string; label: string | null };
 

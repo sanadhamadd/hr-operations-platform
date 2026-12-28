@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { revalidatePath } from "next/cache";
 
+import { noForm } from "@/components/faq/labels";
 import { safeReturnTo } from "@/lib/auth/redirect";
 import { requireHrAction } from "@/lib/auth/session";
 import {
@@ -38,13 +39,15 @@ type Form = Record<string, string | undefined>;
 type Invalid = Extract<ActionResult, { kind: "invalid" }>;
 
 const content = ["question", "answer", "audiences", "phrasings", "linkedSections"] as const;
+/** Optional, so a form without a picker (the split form) leaves a link as the service decides. */
+const linkField = "linkedForm?";
 const fields = {
-  createFaq: [...content],
-  editFaq: ["id", "version", ...content, "reason"],
+  createFaq: [...content, linkField],
+  editFaq: ["id", "version", ...content, linkField, "reason"],
   restoreFaq: ["id", "version", "number", "reason"],
   confirmFaq: ["id", "version"],
   mergeFaq: ["id", "version", "into", "intoVersion", "reason"],
-  splitFaq: ["id", "version", ...content, "reason"],
+  splitFaq: ["id", "version", ...content, linkField, "reason"],
 } as const;
 
 const objectIdPattern = /^[0-9a-f]{24}$/;
@@ -111,6 +114,18 @@ function listOf<T>(form: Form, field: (typeof content)[number]): T[] {
   }
 }
 
+/**
+ * The linked form: a form id, null for "no form", or undefined when the form has no picker, which
+ * keeps an FAQ's link on edit. Whether the id is an active form is the service's check.
+ */
+function linkedFormOf(form: Form): string | null | undefined {
+  const value = form.linkedForm;
+  if (value === undefined) return undefined;
+  if (value === noForm) return null;
+  if (!objectIdPattern.test(value)) throw new FieldError("linkedForm", "This is not a form.");
+  return value;
+}
+
 function contentOf(form: Form) {
   return {
     question: form.question ?? "",
@@ -118,8 +133,13 @@ function contentOf(form: Form) {
     audiences: listOf<string>(form, "audiences"),
     phrasings: listOf<string>(form, "phrasings"),
     linkedSections: listOf<{ policyId: string; sectionId: string }>(form, "linkedSections"),
+    ...linkedFormField(linkedFormOf(form)),
   };
 }
+
+/** Left out when not posted, so "keep the link" reaches the service as no field at all. */
+const linkedFormField = (linkedForm: string | null | undefined) =>
+  linkedForm === undefined ? {} : { linkedForm };
 
 function refusal(error: FaqChangeRefused): FaqActionResult {
   switch (error.code) {
