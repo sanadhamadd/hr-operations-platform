@@ -97,11 +97,13 @@ describe("the access matrix", () => {
       "ask",
       "audit",
       "faqs",
+      "forms",
       "matching",
       "org",
       "people",
       "policies",
       "questions",
+      "requests",
       "retrieval",
     ]);
     expect(Object.keys(await accessModules()).sort()).toEqual(
