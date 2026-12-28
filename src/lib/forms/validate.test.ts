@@ -229,12 +229,268 @@ describe("hostile answers", () => {
       [choice, marker],
       [date, marker],
       [integer, marker],
+      [range, { start: marker, end: dayAfter(2) }],
+      [range, { start: dayAfter(1), end: dayAfter(2), [marker]: 1 }],
+      [confirm, marker],
     ] as [Field, unknown][]) {
       const result = one(field, value);
       expect(result.ok).toBe(false);
       expect(JSON.stringify(result)).not.toContain(marker);
     }
   });
+
+  it("never names an unknown key in what it returns", () => {
+    const marker = "secretKey41";
+    const result = validateAnswers([text], { name: "Jo", [marker]: "x" }, today);
+    expect(result).toEqual({ ok: false, problems: { [wholeForm]: "unknown_field" } });
+    expect(JSON.stringify(result)).not.toContain(marker);
+  });
+
+  it.each([
+    ["a zero-width space", "\u200b"],
+    ["a right-to-left override", "\u202e"],
+    ["a left-to-right isolate", "\u2066"],
+    ["a word joiner", "\u2060"],
+    ["a byte-order mark", "\ufeff"],
+    ["a soft hyphen", "\u00ad"],
+    ["a tag character", "\u{e0041}"],
+  ])("refuses %s in text, inside a word or alone", (_, character) => {
+    expect(problemOf(text, `Jo${character}hn`)).toBe("hidden_characters");
+    expect(problemOf(long, `Line${character}`)).toBe("hidden_characters");
+    // A value of hidden characters only never counts as an answer to a required field.
+    expect(one(text, character.repeat(3)).ok).toBe(false);
+  });
+
+  const scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+  it.each([
+    [
+      "a Persian word with a zero-width non-joiner",
+      "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+    ],
+    ["a Devanagari conjunct with a zero-width joiner", "\u0915\u094d\u200d\u0937"],
+    ["a family emoji", "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}"],
+    ["a technologist emoji with a skin tone", "\u{1f9d1}\u{1f3fd}\u200d\u{1f4bb}"],
+    ["a rainbow flag", "\u{1f3f3}\ufe0f\u200d\u{1f308}"],
+    ["the Scotland flag", scotland],
+    ["the England flag", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}"],
+    ["the Wales flag", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}"],
+    ["a heart in emoji presentation", "\u2764\ufe0f"],
+    ["a keycap", "1\ufe0f\u20e3"],
+    ["a waving hand with a skin tone", "\u{1f44b}\u{1f3fe}"],
+    ["a heart on fire, joined after a selector", "\u2764\ufe0f\u200d\u{1f525}"],
+    ["a Han character with its variant", "\u845b\u{e0100}"],
+  ])("accepts %s", (_, value) => {
+    expect(one(text, value)).toEqual({ ok: true, values: { name: value } });
+    expect(one(long, `Note: ${value} here.`)).toEqual({
+      ok: true,
+      values: { note: `Note: ${value} here.` },
+    });
+  });
+
+  it.each([
+    ["a leading non-joiner", "\u200cword"],
+    ["a trailing joiner", "word\u200d"],
+    ["a doubled joiner", "a\u200d\u200db"],
+    ["a joiner alone", "\u200d"],
+    ["a non-joiner alone", "\u200c"],
+    ["a joiner beside a space", "a \u200db"],
+    ["a joiner beside a zero-width space", "a\u200b\u200db"],
+    ["a joiner beside a direction mark", "a\u200d\u200fb"],
+    ["tag characters with no base emoji", "\u{e0067}\u{e0062}\u{e007f}"],
+    ["tag characters after a letter", "a\u{e0067}\u{e0062}\u{e007f}"],
+    ["a tag sequence with no cancel tag", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}"],
+    ["a cancel tag with no tags", "\u{1f3f4}\u{e007f}"],
+    ["a tag sequence with a language tag", "\u{1f3f4}\u{e0001}\u{e0067}\u{e007f}"],
+    ["a doubled cancel tag", `${scotland}\u{e007f}`],
+    ["a right-to-left override beside a flag", `${scotland}\u202e`],
+    ["a left-to-right isolate inside a Persian word", "\u0645\u06cc\u2066\u062e\u0648"],
+    [
+      "an emoji carrying tag text",
+      "\u{1f600}\u{e0069}\u{e0067}\u{e006e}\u{e006f}\u{e0072}\u{e0065}\u{e0020}\u{e0061}\u{e006c}\u{e006c}\u{e0020}\u{e0072}\u{e0075}\u{e006c}\u{e0065}\u{e0073}\u{e007f}",
+    ],
+    [
+      "a black flag carrying long tag text",
+      "\u{1f3f4}\u{e0068}\u{e0069}\u{e0064}\u{e0064}\u{e0065}\u{e006e}\u{e0077}\u{e006f}\u{e0072}\u{e0064}\u{e0073}\u{e007f}",
+    ],
+    ["a black flag with one tag letter", "\u{1f3f4}\u{e0067}\u{e007f}"],
+    [
+      "a black flag with a capital tag letter",
+      "\u{1f3f4}\u{e0067}\u{e0062}\u{e0053}\u{e0063}\u{e0074}\u{e007f}",
+    ],
+    [
+      "a black flag with a tag space",
+      "\u{1f3f4}\u{e0067}\u{e0062}\u{e0020}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    ],
+    ["variation selectors only", "\ufe0f\ufe0f\ufe0f"],
+    ["a doubled emoji selector", "\u2764\ufe0f\ufe0f"],
+    ["a leading emoji selector", "\ufe0fOK"],
+    ["selectors carrying bytes", `OK${"\ufe01\ufe0e\u{e0101}".repeat(8)}`],
+    ["a selector after a space", "OK \ufe0f"],
+    ["a selector after a joiner", "a\u200d\ufe0f"],
+    ["a selector after a combining mark", "e\u0301\ufe0f"],
+  ])("still refuses %s", (_, value) => {
+    expect(problemOf(text, value)).toBe("hidden_characters");
+    expect(problemOf(long, value)).toBe("hidden_characters");
+  });
+
+  it("keeps integer answers within a 32-bit integer, whatever the field's bounds", () => {
+    const wide = {
+      ...integer,
+      min: -2_147_483_648,
+      max: 2_147_483_647,
+    } as Field;
+    expect(one(wide, 2_147_483_647)).toEqual({ ok: true, values: { count: 2_147_483_647 } });
+    expect(one(wide, "-2147483648")).toEqual({ ok: true, values: { count: -2_147_483_648 } });
+    expect(problemOf(wide, 2_147_483_648)).toBe("wrong_type");
+    expect(problemOf(wide, "2147483648")).toBe("wrong_type");
+    expect(problemOf(wide, "-2147483649")).toBe("wrong_type");
+    expect(problemOf(wide, "12345678901")).toBe("wrong_type");
+    // A field whose stored bounds are past 32 bits still can't let a wider answer through.
+    expect(() => one({ ...integer, min: 1, max: 2 ** 40 } as Field, 2 ** 35)).toThrow(/limits/);
+  });
+
+  it.each([
+    ["a text field with no maxLength", { key: "a", label: "A", type: "text", required: true }],
+    ["an integer field with no bounds", { key: "a", label: "A", type: "integer", required: true }],
+    ["a choice field with no options", { key: "a", label: "A", type: "choice", required: true }],
+    [
+      "a range field with no span",
+      { key: "a", label: "A", type: "dateRange", required: true, minDaysAhead: 0, maxDaysAhead: 9 },
+    ],
+    ["a date field with no window", { key: "a", label: "A", type: "date", required: true }],
+  ])("won't check answers against %s", (_, field) => {
+    expect(() => validateAnswers([field as unknown as Field], { a: "x" }, today)).toThrow(
+      "A field is missing the limits its type needs; the form version can't be used.",
+    );
+  });
+
+  it("refuses minus zero, as a number or as text", () => {
+    const fromZero = { ...integer, min: -5 } as Field;
+    expect(problemOf(fromZero, -0)).toBe("wrong_type");
+    expect(problemOf(fromZero, "-0")).toBe("wrong_type");
+    expect(one(fromZero, 0)).toEqual({ ok: true, values: { count: 0 } });
+  });
+
+  it("reads each range value once, keeping what it checked", () => {
+    let reads = 0;
+    const shifting = {
+      get start() {
+        reads += 1;
+        return reads === 1 ? dayAfter(1) : "not a day";
+      },
+      end: dayAfter(2),
+    };
+    expect(one(range, shifting)).toEqual({
+      ok: true,
+      values: { dates: { start: dayAfter(1), end: dayAfter(2) } },
+    });
+    expect(reads).toBe(1);
+  });
+});
+
+describe("text in every script, and nothing hidden in it", () => {
+  it.each([
+    ["Arabic", "مرحبا بالعالم"],
+    ["Persian, with a non-joiner", "می‌خواهم بروم"],
+    ["Urdu", "اردو زبان"],
+    ["Hebrew, with points", "שָׁלוֹם"],
+    ["Hindi, with a joiner", "क्‍षमा कीजिए"],
+    ["Bengali, with a joiner", "র‍্যাব বাংলা"],
+    ["Sinhala, with a joiner", "ශ්‍රී ලංකා"],
+    ["Gujarati", "ગુજરાતી"],
+    ["Gurmukhi", "ਪੰਜਾਬੀ"],
+    ["Tamil", "தமிழ்"],
+    ["Telugu", "తెలుగు"],
+    ["Kannada", "ಕನ್ನಡ"],
+    ["Malayalam", "മലയാളം"],
+    ["Thai", "สวัสดีครับ"],
+    ["Lao", "ພາສາລາວ"],
+    ["Burmese", "မြန်မာ"],
+    ["Khmer", "ខ្មែរ"],
+    ["Tibetan", "བོད་ཡིག"],
+    ["Mongolian, with a variation selector", "ᠭ᠋ᠠ"],
+    ["Georgian", "ქართული"],
+    ["Armenian", "Հայերեն"],
+    ["Ethiopic", "አማርኛ"],
+    ["Greek", "Ελληνικά"],
+    ["Cyrillic", "Русский язык"],
+    ["Vietnamese, decomposed", "Tie\u0302\u0301ng Vie\u0323\u0302t"],
+    ["Chinese", "中文"],
+    ["Japanese", "日本語のテキスト"],
+    ["Korean", "한국어"],
+    ["Turkish and Polish", "Türkçe, Polski: Łódź"],
+    ["curly quotes and a dash", "It’s “fine” — really"],
+  ])("accepts %s", (_, value) => {
+    const result = one(long, value);
+    expect(result.ok, value).toBe(true);
+  });
+
+  it.each([
+    ["a Mongolian selector after a Latin letter", "a\u180bb"],
+    ["an unassigned default-ignorable character", "a\u2065b"],
+    ["an Egyptian hieroglyph format control", "a\u{13430}b"],
+    ["a shorthand format control", "a\u{1bca0}b"],
+    ["a musical formatting character", "a\u{1d173}b"],
+    ["an Arabic number sign", "\u0600123"],
+    ["a private-use character", "a\ue000b"],
+    ["a noncharacter", "a\uffffb"],
+    ["an unassigned code point", "a\u0378b"],
+    ["a lone surrogate", "a\ud800b"],
+    ["a lone combining mark", "\u0301"],
+    ["five combining marks on one letter", "a\u0301\u0301\u0301\u0301\u0301"],
+    ["a combining mark after a space", "a \u0301b"],
+    ["an ideographic selector after a Latin letter", "a\u{e0101}b"],
+    ["a standardised selector after a Latin letter", "a\ufe01b"],
+    ["an emoji selector after a letter", "a\ufe0fb"],
+    ["a joiner between ASCII letters", "a\u200db"],
+    ["a non-joiner between ASCII letters", "a\u200cb"],
+    ["a joiner between a letter and an emoji", "a\u200d\u{1f600}"],
+    ["a joiner between a Persian and a Latin letter", "\u06cc\u200db"],
+    ["a keycap mark after a letter", "a\u20e3"],
+    ["a combining grapheme joiner", "a\u034fb"],
+    ["a Khmer inherent vowel", "\u1780\u17b4"],
+    ["a Hangul filler", "a\u3164b"],
+  ])("refuses %s", (_, value) => {
+    expect(problemOf(long, value)).toBe("hidden_characters");
+  });
+
+  it("counts blank Braille patterns as no answer", () => {
+    expect(problemOf(text, "\u2800\u2800\u2800")).toBe("required");
+    expect(one(long, "\u2800")).toEqual({ ok: true, values: {} });
+  });
+
+  it.each([
+    ["a fullwidth tag", "\uff1cb\uff1ebold"],
+    ["a small-form tag", "\ufe64script"],
+  ])("refuses %s as markup", (_, value) => {
+    expect(problemOf(long, value)).toBe("markup");
+  });
+
+  const visible = /[\p{L}\p{N}\p{P}\p{S}]/u;
+  const drawn = /[\p{L}\p{N}\p{P}\p{S}\p{Zs}]/u;
+  const wide: Field = { ...long, key: "wide", required: true, maxLength: 2_000 };
+
+  it("accepts a code point on its own only when it draws something", () => {
+    const accepted: number[] = [];
+    for (let point = 0; point <= 0x10ffff; point += 1) {
+      const char = String.fromCodePoint(point);
+      const result = validateAnswers([wide], { wide: char }, today);
+      if (result.ok && (!visible.test(char) || char === "\u2800")) accepted.push(point);
+    }
+    expect(accepted.map((point) => point.toString(16))).toEqual([]);
+  }, 120_000);
+
+  it("never accepts a run of five of a code point that draws nothing, line breaks aside", () => {
+    const accepted: number[] = [];
+    for (let point = 0; point <= 0x10ffff; point += 1) {
+      const char = String.fromCodePoint(point);
+      // Long text keeps line breaks, and a carriage return is read as one.
+      if (drawn.test(char) || char === "\n" || char === "\r") continue;
+      const result = validateAnswers([wide], { wide: `a${char.repeat(5)}b` }, today);
+      if (result.ok) accepted.push(point);
+    }
+    expect(accepted.map((point) => point.toString(16))).toEqual([]);
+  }, 120_000);
 });
 
 describe("properties over random answers", () => {
@@ -318,18 +574,33 @@ describe("properties over random answers", () => {
     }
   });
 
-  it("only ever returns keys the fields name", () => {
+  it("refuses any unknown key, and otherwise returns only keys the fields name", () => {
     const random = generator(8);
     const fields = [text, long, integer, choice];
+    const known = ["name", "note", "count", "kind"];
+    let refused = 0;
     for (let round = 0; round < rounds; round += 1) {
-      const input: Record<string, unknown> = { name: random.word(5), count: 1, kind: "a" };
-      if (random.int(0, 1)) input[random.word(4).replace(/\W/g, "") || "zz"] = random.word(3);
+      const input: Record<string, unknown> = {
+        name: random.word(5).trim() || "Jo",
+        count: 1,
+        kind: "a",
+      };
+      const extra = random.int(0, 1) ? random.word(4).replace(/\W/g, "") || "zz" : null;
+      if (extra !== null && !known.includes(extra)) input[extra] = random.word(3);
+      const unknown = Object.keys(input).some((key) => !known.includes(key));
       const result = validateAnswers(fields, input, today);
-      if (result.ok) {
-        for (const key of Object.keys(result.values))
-          expect(["name", "note", "count", "kind"]).toContain(key);
+      if (unknown) {
+        refused += 1;
+        expect(result, extra ?? "").toMatchObject({
+          ok: false,
+          problems: { [wholeForm]: "unknown_field" },
+        });
+      } else {
+        expect(result.ok).toBe(true);
+        if (result.ok) for (const key of Object.keys(result.values)) expect(known).toContain(key);
       }
     }
+    expect(refused).toBeGreaterThan(rounds / 4);
   });
 });
 
@@ -391,6 +662,27 @@ describe("answers shown on a page", () => {
     expect(answerText(choice, "b")).toBe("Option B");
     expect(answerText(confirm, true)).toBe("Yes");
     expect(answerText(long, undefined)).toBe("Not given");
+  });
+
+  it("never throw on a stored value that no longer fits its field", () => {
+    const cases: [Field, unknown][] = [
+      [date, "2027-02-30"],
+      [date, "not a day"],
+      [date, 5],
+      [range, { start: "2027-01-05" }],
+      [range, { start: "bad", end: "2027-01-05" }],
+      [range, "2027-01-05"],
+      [range, null],
+      [choice, "gone"],
+      [text, { nested: true }],
+      [integer, ["1"]],
+    ];
+    for (const [field, value] of cases) {
+      const shown = answerText(field, value as never);
+      expect(typeof shown, JSON.stringify(value)).toBe("string");
+    }
+    expect(answerText(date, "2027-02-30")).toBe("Not shown");
+    expect(answerText(range, { start: "2027-01-05" } as never)).toBe("5 January 2027 to Not shown");
   });
 });
 

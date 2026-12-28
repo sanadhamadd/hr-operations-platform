@@ -100,11 +100,18 @@ export const addressChange: FormDefinition = {
   slug: "address-change",
   title: "Change of home address",
   description:
-    "Tell HR your new home address. HR updates your record on the People page once it's approved.",
+    "Tell HR your new home address. HR updates your record on the People page once it's approved. This is a demonstration: please use a made-up address, not your real one.",
   audiences: ["all"],
   chain: ["hr"],
   fields: [
-    { key: "line1", label: "Address line 1", type: "text", required: true, maxLength: 200 },
+    {
+      key: "line1",
+      label: "Address line 1",
+      help: "Use a made-up address: this is a demonstration, and no real address is needed.",
+      type: "text",
+      required: true,
+      maxLength: 200,
+    },
     { key: "line2", label: "Address line 2", type: "text", required: false, maxLength: 200 },
     { key: "city", label: "City", type: "text", required: true, maxLength: 100 },
     { key: "postcode", label: "Postcode", type: "text", required: true, maxLength: 20 },
