@@ -1030,6 +1030,8 @@ describe("migration 23", () => {
       label: "Dates",
       type: "dateRange",
       required: true,
+      minDaysAhead: 1,
+      maxDaysAhead: 365,
       maxSpanDays: 30,
     };
     const version = {
@@ -1051,6 +1053,15 @@ describe("migration 23", () => {
             { value: "unpaid", label: "Unpaid" },
           ],
         },
+        // A window may start before today, as a change already made does.
+        {
+          key: "effectiveFrom",
+          label: "L".repeat(120),
+          type: "date",
+          required: true,
+          minDaysAhead: -30,
+          maxDaysAhead: 90,
+        },
       ],
       publishedAt: day,
     };
@@ -1069,6 +1080,9 @@ describe("migration 23", () => {
       { fields: [{ ...field, key: "Dates" }] },
       { fields: [{ ...field, key: "$where" }] },
       { fields: [{ ...field, script: "x" }] },
+      { fields: [{ ...field, label: "L".repeat(121) }] },
+      { fields: [{ ...field, minDaysAhead: -367 }] },
+      { fields: [{ ...field, maxDaysAhead: 731 }] },
       { fields: [{ ...field, type: "choice", options: [{ value: "only", label: "Only" }] }] },
     ]) {
       await expect(
@@ -1084,11 +1098,11 @@ describe("migration 23", () => {
     const formId = id();
     const versionId = id();
     const values = {
-      dates: { start: day, end: day },
+      dates: { start: "2026-12-28", end: "2026-12-31" },
       kind: "annual",
       days: 3,
       confirmed: true,
-      startOn: day,
+      startOn: "2027-01-04",
     };
 
     const drafts = db.root.collection<Document>(collections.requestDrafts);
@@ -1113,7 +1127,10 @@ describe("migration 23", () => {
       { values: { kind: { nested: "annual" } } },
       { values: { kind: ["annual"] } },
       { values: { kind: "x".repeat(2_001) } },
-      { values: { dates: { start: day } } },
+      { values: { dates: { start: "2026-12-28" } } },
+      { values: { dates: { start: day, end: day } } },
+      { values: { dates: { start: "28/12/2026", end: "2026-12-31" } } },
+      { values: { startOn: day } },
       { values: Object.fromEntries(Array.from({ length: 21 }, (_, n) => [`field${n}`, "x"])) },
       { submitKey: "guessable" },
       { version: 0 },

@@ -25,11 +25,14 @@ export const formLimits = {
   title: 120,
   description: 1_000,
   fields: 20,
-  label: 100,
+  label: 120,
   help: 300,
   text: 200,
   longText: 2_000,
   options: { min: 2, max: 20 },
+  /** How far after and before today a date field's window may reach, in days. */
+  daysAhead: 730,
+  daysBefore: 366,
   note: 500,
   steps: 2,
 } as const;
@@ -78,6 +81,8 @@ const uuid = {
   bsonType: "string",
   pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z",
 };
+/** A UTC day, as answers hold dates: `YYYY-MM-DD`. */
+const day = { bsonType: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}\\z" };
 const sha256 = { bsonType: "string", pattern: "^[0-9a-f]{64}\\z" };
 /** 128 random bits, made with the draft, so submitting it twice makes one request. */
 const submitKey = { bsonType: "string", pattern: "^[0-9a-f]{32}\\z" };
@@ -98,8 +103,8 @@ const chain: Document = {
 };
 
 /**
- * Answers, as a draft or a submitted request holds them: one value per field key, each a string,
- * a date, a whole number, a yes or no, or a date range. Which keys and values a form accepts is the
+ * Answers, as a draft or a submitted request holds them: one value per field key, each a string
+ * (a day is one, written `YYYY-MM-DD`), a whole number, a yes or no, or a range of days. Which keys and values a form accepts is the
  * form validator's job; this is the outer shape, so nothing else can be stored.
  */
 const values: Document = {
@@ -110,14 +115,13 @@ const values: Document = {
     [anchored(fieldKeyPattern)]: {
       oneOf: [
         text(0, formLimits.longText),
-        date,
         { bsonType: "int" },
         { bsonType: "bool" },
         {
           bsonType: "object",
           additionalProperties: false,
           required: ["start", "end"],
-          properties: { start: date, end: date },
+          properties: { start: day, end: day },
         },
       ],
     },
@@ -138,8 +142,17 @@ const field: Document = {
     maxLength: { bsonType: "int", minimum: 1, maximum: formLimits.longText },
     min: { bsonType: "int" },
     max: { bsonType: "int" },
-    minDaysAhead: { bsonType: "int", minimum: 0 },
-    maxSpanDays: positiveInt,
+    minDaysAhead: {
+      bsonType: "int",
+      minimum: -formLimits.daysBefore,
+      maximum: formLimits.daysAhead,
+    },
+    maxDaysAhead: {
+      bsonType: "int",
+      minimum: -formLimits.daysBefore,
+      maximum: formLimits.daysAhead,
+    },
+    maxSpanDays: { bsonType: "int", minimum: 1, maximum: formLimits.daysAhead },
     options: {
       bsonType: "array",
       minItems: formLimits.options.min,
