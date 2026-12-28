@@ -103,6 +103,7 @@ describe("the transaction context", () => {
         "departments",
         "faqVersions",
         "faqs",
+        "forms",
         "memberships",
         "people",
         "policies",
@@ -115,6 +116,8 @@ describe("the transaction context", () => {
     expect(Object.keys(tx.policyVersions).sort()).toEqual(["findMany", "findOne", "insertOne"]);
     expect(Object.keys(tx.faqVersions).sort()).toEqual(["findMany", "findOne", "insertOne"]);
     expect(Object.keys(tx.departments).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
+    // Forms are read only, to check an FAQ's linked form; the publisher alone writes them.
+    expect(Object.keys(tx.forms)).toEqual(["findOne"]);
     expect(Object.keys(tx.auditEvents)).toEqual(["insertOne"]);
     expect(Object.keys(tx.contentEvents)).toEqual(["insertOne"]);
     expect(Object.keys(tx.memberships).sort()).toEqual(["countDocuments", "findMany", "findOne"]);

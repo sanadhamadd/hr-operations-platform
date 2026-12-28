@@ -15,7 +15,9 @@ import { questionTextRetentionDays } from "../internal/migrations/0017-questions
 import { utcDay } from "../internal/privileged/question-service";
 import { banded, type BandedCount } from "../internal/analytics/banding";
 import { staleAnswerPipeline } from "../internal/stale-answers";
-import { readerAudiences } from "./audiences";
+import { slugPattern } from "@/lib/forms/fields";
+
+import { formAudiences, readerAudiences } from "./audiences";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
 
@@ -41,10 +43,18 @@ export type Faq = {
  */
 export type ResolvedFaq = Faq & {
   version: number;
+  /**
+   * The form the FAQ suggests, when it is active and the viewer is in its audiences; otherwise
+   * null, the same as no link, so the reply never tells a viewer about a form they can't use.
+   */
+  form: FormLink | null;
   /** True while a policy publish has flagged the FAQ for HR to review: its answer may be out of date. */
   underReview: boolean;
   redirectedFrom: string | null;
 };
+
+/** A form an FAQ suggests: its page is /forms/<slug>, built by whoever shows it. */
+export type FormLink = { slug: string; title: string };
 
 export type FaqForEdit = Faq & {
   audiences: string[];
@@ -100,6 +110,36 @@ const publicFields = { question: 1, answer: 1, linkedSections: 1 };
 
 const faqs = () => getDatabase().collection(collections.faqs);
 const versions = () => getDatabase().collection(collections.faqVersions);
+const forms = () => getDatabase().collection(collections.forms);
+const formVersions = () => getDatabase().collection(collections.formVersions);
+
+/**
+ * The form an FAQ links, as the viewer may see it: only an active form whose current version's
+ * audiences include the viewer, by the forms' own rule (no HR see-all), read here with the FAQ.
+ * Anything else, a retired, missing or out-of-audience form included, is null.
+ */
+async function formLinkFor(caps: Capabilities, linkedForm: unknown): Promise<FormLink | null> {
+  const formId = objectIdOf(linkedForm == null ? null : String(linkedForm));
+  if (!formId) return null;
+  const form = await readAccessData(() =>
+    forms().findOne(
+      { _id: formId, status: "active" },
+      { projection: { slug: 1, current: 1 }, maxTimeMS: readTimeLimitMs },
+    ),
+  );
+  if (!form || typeof form.slug !== "string" || !slugPattern.test(form.slug)) return null;
+  const version = await readAccessData(() =>
+    formVersions().findOne(
+      {
+        _id: form.current?.versionId,
+        formId: form._id,
+        audiences: { $in: formAudiences(caps) },
+      },
+      { projection: { title: 1 }, maxTimeMS: readTimeLimitMs },
+    ),
+  );
+  return version ? { slug: form.slug, title: String(version.title) } : null;
+}
 
 /** The audience condition for the viewer, from the shared rule: none for HR. */
 function audienceFilter(caps: Capabilities): Document {
@@ -198,7 +238,7 @@ export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFa
     faqs().findOne(
       { _id, ...audience },
       {
-        projection: { ...publicFields, version: 1, status: 1, mergedInto: 1 },
+        projection: { ...publicFields, version: 1, status: 1, mergedInto: 1, linkedForm: 1 },
         maxTimeMS: readTimeLimitMs,
       },
     ),
@@ -208,6 +248,7 @@ export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFa
     return {
       ...toFaq(row),
       version: Number(row.version),
+      form: await formLinkFor(caps, row.linkedForm),
       underReview: row.status === "needs_review",
       redirectedFrom: null,
     };
@@ -215,13 +256,17 @@ export async function getFaq(caps: Capabilities, id: string): Promise<ResolvedFa
   const target = await readAccessData(() =>
     faqs().findOne(
       { _id: row.mergedInto, ...readable, ...audience },
-      { projection: { ...publicFields, version: 1, status: 1 }, maxTimeMS: readTimeLimitMs },
+      {
+        projection: { ...publicFields, version: 1, status: 1, linkedForm: 1 },
+        maxTimeMS: readTimeLimitMs,
+      },
     ),
   );
   return target
     ? {
         ...toFaq(target),
         version: Number(target.version),
+        form: await formLinkFor(caps, target.linkedForm),
         underReview: target.status === "needs_review",
         redirectedFrom: String(row._id),
       }

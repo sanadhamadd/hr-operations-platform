@@ -1,10 +1,11 @@
 "use server";
 
-import type { ChatResult, ShownFaq, ShownPassage } from "@/components/chat/types";
+import type { ChatResult, ShownFaq, ShownForm, ShownPassage } from "@/components/chat/types";
 import { sectionAnchor } from "@/components/policies/policy-view";
 import { sameOriginAction } from "@/lib/auth/request-origin";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import type { Answer, Passage } from "@/lib/data/access/answers";
+import type { FormLink } from "@/lib/data/access/faqs";
 import { askQuestion, markQuestionHelpful, settleQuestion } from "@/lib/data/access/ask";
 
 /*
@@ -25,12 +26,17 @@ const shownPassage = (passage: Passage): ShownPassage => ({
   href: `/policies/${passage.slug}#${sectionAnchor(passage.sectionId)}`,
 });
 
+/** A suggested form as the browser shows it; the data layer checked it is one the asker may use. */
+const shownForm = (form: FormLink | null): ShownForm | null =>
+  form ? { title: form.title, href: `/forms/${form.slug}` } : null;
+
 const shown = (answer: Answer): ShownFaq => ({
   id: answer.faq.id,
   question: answer.faq.question,
   answer: answer.faq.answer,
   underReview: answer.faq.underReview === true,
   passages: answer.passages.map(shownPassage),
+  form: shownForm(answer.form),
 });
 
 /** Logs that an action failed, by the error's name alone: never the question's words. */

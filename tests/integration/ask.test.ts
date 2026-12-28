@@ -270,12 +270,15 @@ describe.skipIf(modelDirectory === "")("asking with the model", { timeout: 300_0
     const shown = posted.result!.faq as Record<string, unknown>;
     expect(Object.keys(shown).sort()).toEqual([
       "answer",
+      "form",
       "id",
       "passages",
       "question",
       "underReview",
     ]);
     expect(shown.underReview).toBe(false);
+    // The FAQ links no form, so the answer offers none.
+    expect(shown.form).toBeNull();
     expect(shown.id).toBe(answered.id);
     expect(shown.passages).toEqual([
       {

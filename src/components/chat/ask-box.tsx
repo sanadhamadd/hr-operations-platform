@@ -6,7 +6,14 @@ import Link from "next/link";
 import { paragraphsOf } from "@/components/policies/policy-view";
 
 import styles from "./chat.module.css";
-import type { ChatAction, ChatResult, ShownFaq, ShownPassage } from "./types";
+import {
+  formLinkText,
+  type ChatAction,
+  type ChatResult,
+  type ShownFaq,
+  type ShownForm,
+  type ShownPassage,
+} from "./types";
 
 /*
  * The ask box: one question, and what came of it. An answer is the FAQ's answer and the policy
@@ -59,6 +66,18 @@ function Passages({ passages, label }: { passages: readonly ShownPassage[]; labe
   );
 }
 
+/** The form an answer suggests, as a link; nothing when there is none. */
+export function SuggestedForm({ form }: { form: ShownForm | null }) {
+  if (!form) return null;
+  return (
+    <p>
+      <Link href={form.href} prefetch={false}>
+        {formLinkText(form.title)}
+      </Link>
+    </p>
+  );
+}
+
 /** Shown above an answer HR is reviewing because a policy it cites changed. */
 export const reviewCaution = "This policy changed recently and HR is reviewing this answer.";
 
@@ -73,6 +92,7 @@ function Answer({ faq }: { faq: ShownFaq }) {
       ) : null}
       <Paragraphs text={faq.answer} />
       <Passages passages={faq.passages} label="From the policies" />
+      <SuggestedForm form={faq.form} />
     </>
   );
 }

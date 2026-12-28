@@ -89,6 +89,22 @@ describe("one FAQ's page", () => {
     expect(html).toContain('href="/policies/annual-leave#s-1a2b3c4d5e6f7a8b"');
   });
 
+  it("links the form the read says the viewer may use, and nothing otherwise", async () => {
+    mocks.getFaq.mockResolvedValue({
+      ...faq,
+      form: { slug: "leave-request", title: "Request leave" },
+      redirectedFrom: null,
+    });
+    const linked = renderToStaticMarkup(await entry(faqId));
+    expect(linked).toContain('href="/forms/leave-request"');
+    expect(linked).toContain("Fill in the form: Request leave");
+
+    mocks.getFaq.mockResolvedValue({ ...faq, form: null, redirectedFrom: null });
+    const plain = renderToStaticMarkup(await entry(faqId));
+    expect(plain).not.toContain("/forms/");
+    expect(plain).not.toContain("Fill in the form");
+  });
+
   it("is not found when the viewer may not read it", async () => {
     mocks.getFaq.mockResolvedValue(null);
     await expect(entry(faqId)).rejects.toThrow("NOT_FOUND");
