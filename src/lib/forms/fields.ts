@@ -40,27 +40,36 @@ const departmentIdPattern = /^[0-9a-f]{24}$/;
 const controls = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
 // Characters that show nothing or change the order text is read in: soft hyphen, zero-width
 // characters, direction marks, overrides and isolates, the byte-order mark, interlinear annotation
-// and the tag block. A value made only of them would look empty to a reader. The two joiners and
-// emoji tags are not listed here: they are allowed only where they shape what is shown.
+// and the tag block. A value made only of them would look empty to a reader. The two joiners, the
+// variation selectors and flag tags are not listed here: they are allowed only where they shape
+// what is shown.
 const hidden =
   /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]|[\u{e0000}-\u{e007f}]/u;
-// An emoji tag sequence, such as a regional flag: a base emoji, tag characters, then the cancel tag.
-const emojiTagSequence = /(\p{Extended_Pictographic})[\u{e0020}-\u{e007e}]+\u{e007f}/gu;
+// A subdivision flag, such as Scotland's: the black flag, two to seven tag letters or digits naming
+// the region, then the cancel tag. No other tag sequence is shown as anything, so any other tag
+// character stays hidden text.
+const subdivisionFlag = /\u{1f3f4}[\u{e0030}-\u{e0039}\u{e0061}-\u{e007a}]{2,7}\u{e007f}/gu;
 // A zero-width non-joiner or joiner without a visible character on both sides: leading, trailing,
 // doubled, next to a space or another hidden character, or alone. Written words (Persian, the
 // Indic scripts) and joined emoji always have one on each side.
 const strayJoiner =
   /(?<![^\s\p{Cc}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0])[\u200c\u200d]|[\u200c\u200d](?![^\s\p{Cc}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0])/u;
+// A variation selector that doesn't directly follow a visible base character: leading, doubled,
+// after a space, a joiner or a combining mark, or alone. One selector after a base picks how it is
+// drawn (an emoji's presentation, a Han character's variant); any more would carry hidden bytes.
+const straySelector =
+  /(?<![^\s\p{Cc}\p{Cf}\p{M}\u115f\u1160\u3164\uffa0])[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
 // What a browser would read as the start of markup: "<" before a letter, "/", "!" or "?".
 const markup = /<[a-zA-Z/!?]/;
 
 /**
  * Whether text holds a hidden or direction-changing character, wherever it sits. Joiners between
- * two visible characters and complete emoji tag sequences are part of what is shown, so they pass.
+ * two visible characters, one variation selector after a visible character and subdivision flags
+ * are part of what is shown, so they pass.
  */
 export function hasHiddenCharacters(text: string): boolean {
-  const shown = text.replace(emojiTagSequence, "$1");
-  return strayJoiner.test(shown) || hidden.test(shown);
+  const shown = text.replace(subdivisionFlag, "\u{1f3f4}");
+  return strayJoiner.test(shown) || straySelector.test(shown) || hidden.test(shown);
 }
 
 export type TextProblem = "control_characters" | "hidden_characters" | "markup";
