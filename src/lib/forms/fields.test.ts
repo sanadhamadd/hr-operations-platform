@@ -36,10 +36,14 @@ describe("the sample forms", () => {
     for (const field of longText) expect(field.help).toMatch(/medical or other sensitive details/);
   });
 
-  it("accept the audiences all, managers and a department id", () => {
+  it("accept every FAQ audience kind and a department id", () => {
     expect(
-      checkDefinition({ ...base, audiences: ["all", "managers", "65a1b2c3d4e5f60718293a4b"] }),
+      checkDefinition({
+        ...base,
+        audiences: ["all", "managers", "hr", "65a1b2c3d4e5f60718293a4b"],
+      }),
     ).toEqual([]);
+    expect(checkDefinition({ ...base, audiences: ["hr"] })).toEqual([]);
   });
 
   it("accept a joined word and a flag in a definition's text", () => {
@@ -102,7 +106,9 @@ describe("the definition check refuses", () => {
     ],
     ["an empty title", { ...base, title: " " }, "title"],
     ["an audience in capitals", { ...base, audiences: ["Managers"] }, "audiences"],
-    ["an audience of hr", { ...base, audiences: ["hr"] }, "audiences"],
+    ["an audience of HR in capitals", { ...base, audiences: ["HR"] }, "audiences"],
+    ["an unknown audience kind", { ...base, audiences: ["everyone"] }, "audiences"],
+    ["a repeated audience", { ...base, audiences: ["hr", "hr"] }, "audiences"],
     ["a padded department id", { ...base, audiences: [" 65a1b2c3d4e5f60718293a4b"] }, "audiences"],
     ["a title with markup", { ...base, title: "Leave <b>now</b>" }, "title"],
     [

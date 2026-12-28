@@ -31,6 +31,8 @@ export const fieldCaps = {
 
 export const keyPattern = /^[a-z][a-zA-Z0-9]*$/;
 export const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/** The named audiences, as FAQs have them; any other audience is a department's id. */
+export const audienceKinds = ["all", "managers", "hr"] as const;
 /** A department audience is the department's id. */
 const departmentIdPattern = /^[0-9a-f]{24}$/;
 
@@ -122,7 +124,7 @@ export type FormDefinition = {
   slug: string;
   title: string;
   description: string;
-  /** FAQ audience values: "all", "managers" or a department's id (24 lowercase hex digits). */
+  /** FAQ audience values: "all", "managers", "hr" or a department's id (24 lowercase hex digits). */
   audiences: readonly string[];
   chain: Chain;
   fields: readonly Field[];
@@ -292,7 +294,8 @@ export function checkDefinition(definition: FormDefinition): string[] {
     audiences.some(
       (audience) =>
         typeof audience !== "string" ||
-        (audience !== "all" && audience !== "managers" && !departmentIdPattern.test(audience)),
+        (!(audienceKinds as readonly string[]).includes(audience) &&
+          !departmentIdPattern.test(audience)),
     ) ||
     new Set(audiences).size !== audiences.length
   ) {
