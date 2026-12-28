@@ -36,6 +36,31 @@ describe("the sample forms", () => {
     for (const field of longText) expect(field.help).toMatch(/medical or other sensitive details/);
   });
 
+  it("accept the audiences all, managers and a department id", () => {
+    expect(
+      checkDefinition({ ...base, audiences: ["all", "managers", "65a1b2c3d4e5f60718293a4b"] }),
+    ).toEqual([]);
+  });
+
+  it("ask for a made-up address on the address form", () => {
+    expect(addressChange.description).toMatch(/made-up address/);
+    expect(addressChange.fields.find((field) => field.key === "line1")?.help).toMatch(
+      /made-up address/,
+    );
+  });
+
+  it("accept integer bounds at the edges of a 32-bit integer", () => {
+    const field = {
+      key: "n",
+      label: "N",
+      type: "integer",
+      required: true,
+      min: -2_147_483_648,
+      max: 2_147_483_647,
+    };
+    expect(checkDefinition(withField(field))).toEqual([]);
+  });
+
   it("have distinct slugs", () => {
     expect(new Set(sampleForms.map((form) => form.slug)).size).toBe(sampleForms.length);
   });
@@ -65,6 +90,16 @@ describe("the definition check refuses", () => {
       "fields count",
     ],
     ["an empty title", { ...base, title: " " }, "title"],
+    ["an audience in capitals", { ...base, audiences: ["Managers"] }, "audiences"],
+    ["an audience of hr", { ...base, audiences: ["hr"] }, "audiences"],
+    ["a padded department id", { ...base, audiences: [" 65a1b2c3d4e5f60718293a4b"] }, "audiences"],
+    ["a title with markup", { ...base, title: "Leave <b>now</b>" }, "title"],
+    [
+      "a description with a hidden character",
+      { ...base, description: "Ask\u202e here." },
+      "description",
+    ],
+    ["a title with a newline", { ...base, title: "Leave\nrequest" }, "title"],
   ] as [string, unknown, string][])("%s", (_, definition, problem) => {
     expect(checkDefinition(definition as FormDefinition)).toContain(problem);
   });
@@ -72,6 +107,11 @@ describe("the definition check refuses", () => {
   it.each([
     ["a key that isn't a plain name", { key: "first name" }, "key is not a plain name"],
     ["a prototype key", { key: "__proto__" }, "key is not a plain name"],
+    ["a constructor key", { key: "constructor" }, "key is not a plain name"],
+    ["a toString key", { key: "toString" }, "key is not a plain name"],
+    ["a valueOf key", { key: "valueOf" }, "key is not a plain name"],
+    ["a label with markup", { label: "<i>Name</i>" }, "label"],
+    ["help with a zero-width space", { help: "Your\u200b name" }, "help"],
     ["text longer than its cap", { maxLength: fieldCaps.text + 1 }, "maxLength out of range"],
     [
       "long text without help",
@@ -101,6 +141,16 @@ describe("the definition check refuses", () => {
     ["integer bounds the wrong way round", { type: "integer", min: 5, max: 1 }, "integer bounds"],
     ["fractional integer bounds", { type: "integer", min: 0.5, max: 1 }, "integer bounds"],
     [
+      "an integer bound past 32 bits",
+      { type: "integer", min: 1, max: 2_147_483_648 },
+      "integer bounds",
+    ],
+    [
+      "an integer bound below 32 bits",
+      { type: "integer", min: -2_147_483_649, max: 1 },
+      "integer bounds",
+    ],
+    [
       "a choice with one option",
       { type: "choice", options: [{ value: "a", label: "A" }] },
       "options count",
@@ -117,6 +167,17 @@ describe("the definition check refuses", () => {
       "duplicate option",
     ],
     ["an unknown type", { type: "file" }, "unknown type"],
+    [
+      "an option label with markup",
+      {
+        type: "choice",
+        options: [
+          { value: "a", label: "<b>A</b>" },
+          { value: "b", label: "B" },
+        ],
+      },
+      "option",
+    ],
   ] as [string, Record<string, unknown>, string][])("%s", (_, change, problem) => {
     const field = {
       key: "name",

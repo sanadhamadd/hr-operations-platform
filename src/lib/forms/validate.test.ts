@@ -229,11 +229,91 @@ describe("hostile answers", () => {
       [choice, marker],
       [date, marker],
       [integer, marker],
+      [range, { start: marker, end: dayAfter(2) }],
+      [range, { start: dayAfter(1), end: dayAfter(2), [marker]: 1 }],
+      [confirm, marker],
     ] as [Field, unknown][]) {
       const result = one(field, value);
       expect(result.ok).toBe(false);
       expect(JSON.stringify(result)).not.toContain(marker);
     }
+  });
+
+  it("never names an unknown key in what it returns", () => {
+    const marker = "secretKey41";
+    const result = validateAnswers([text], { name: "Jo", [marker]: "x" }, today);
+    expect(result).toEqual({ ok: false, problems: { [wholeForm]: "unknown_field" } });
+    expect(JSON.stringify(result)).not.toContain(marker);
+  });
+
+  it.each([
+    ["a zero-width space", "\u200b"],
+    ["a zero-width joiner", "\u200d"],
+    ["a right-to-left override", "\u202e"],
+    ["a left-to-right isolate", "\u2066"],
+    ["a word joiner", "\u2060"],
+    ["a byte-order mark", "\ufeff"],
+    ["a soft hyphen", "\u00ad"],
+    ["a tag character", "\u{e0041}"],
+  ])("refuses %s in text, inside a word or alone", (_, character) => {
+    expect(problemOf(text, `Jo${character}hn`)).toBe("hidden_characters");
+    expect(problemOf(long, `Line${character}`)).toBe("hidden_characters");
+    // A value of hidden characters only never counts as an answer to a required field.
+    expect(one(text, character.repeat(3)).ok).toBe(false);
+  });
+
+  it("keeps integer answers within a 32-bit integer, whatever the field's bounds", () => {
+    const wide = {
+      ...integer,
+      min: -2_147_483_648,
+      max: 2_147_483_647,
+    } as Field;
+    expect(one(wide, 2_147_483_647)).toEqual({ ok: true, values: { count: 2_147_483_647 } });
+    expect(one(wide, "-2147483648")).toEqual({ ok: true, values: { count: -2_147_483_648 } });
+    expect(problemOf(wide, 2_147_483_648)).toBe("wrong_type");
+    expect(problemOf(wide, "2147483648")).toBe("wrong_type");
+    expect(problemOf(wide, "-2147483649")).toBe("wrong_type");
+    expect(problemOf(wide, "12345678901")).toBe("wrong_type");
+    // A field whose stored bounds are past 32 bits still can't let a wider answer through.
+    expect(() => one({ ...integer, min: 1, max: 2 ** 40 } as Field, 2 ** 35)).toThrow(/limits/);
+  });
+
+  it.each([
+    ["a text field with no maxLength", { key: "a", label: "A", type: "text", required: true }],
+    ["an integer field with no bounds", { key: "a", label: "A", type: "integer", required: true }],
+    ["a choice field with no options", { key: "a", label: "A", type: "choice", required: true }],
+    [
+      "a range field with no span",
+      { key: "a", label: "A", type: "dateRange", required: true, minDaysAhead: 0, maxDaysAhead: 9 },
+    ],
+    ["a date field with no window", { key: "a", label: "A", type: "date", required: true }],
+  ])("won't check answers against %s", (_, field) => {
+    expect(() => validateAnswers([field as unknown as Field], { a: "x" }, today)).toThrow(
+      "A field is missing the limits its type needs; the form version can't be used.",
+    );
+  });
+
+  it("refuses minus zero, as a number or as text", () => {
+    const fromZero = { ...integer, min: -5 } as Field;
+    expect(problemOf(fromZero, -0)).toBe("wrong_type");
+    expect(problemOf(fromZero, "-0")).toBe("wrong_type");
+    expect(one(fromZero, 0)).toEqual({ ok: true, values: { count: 0 } });
+  });
+
+  it("reads each range value once, keeping what it checked", () => {
+    let reads = 0;
+    const shifting = {
+      get start() {
+        reads += 1;
+        return reads === 1 ? dayAfter(1) : "not a day";
+      },
+      end: dayAfter(2),
+    };
+    expect(one(range, shifting)).toEqual({
+      ok: true,
+      values: { dates: { start: dayAfter(1), end: dayAfter(2) } },
+    });
+    expect(reads).toBe(1);
   });
 });
 
@@ -318,18 +398,33 @@ describe("properties over random answers", () => {
     }
   });
 
-  it("only ever returns keys the fields name", () => {
+  it("refuses any unknown key, and otherwise returns only keys the fields name", () => {
     const random = generator(8);
     const fields = [text, long, integer, choice];
+    const known = ["name", "note", "count", "kind"];
+    let refused = 0;
     for (let round = 0; round < rounds; round += 1) {
-      const input: Record<string, unknown> = { name: random.word(5), count: 1, kind: "a" };
-      if (random.int(0, 1)) input[random.word(4).replace(/\W/g, "") || "zz"] = random.word(3);
+      const input: Record<string, unknown> = {
+        name: random.word(5).trim() || "Jo",
+        count: 1,
+        kind: "a",
+      };
+      const extra = random.int(0, 1) ? random.word(4).replace(/\W/g, "") || "zz" : null;
+      if (extra !== null && !known.includes(extra)) input[extra] = random.word(3);
+      const unknown = Object.keys(input).some((key) => !known.includes(key));
       const result = validateAnswers(fields, input, today);
-      if (result.ok) {
-        for (const key of Object.keys(result.values))
-          expect(["name", "note", "count", "kind"]).toContain(key);
+      if (unknown) {
+        refused += 1;
+        expect(result, extra ?? "").toMatchObject({
+          ok: false,
+          problems: { [wholeForm]: "unknown_field" },
+        });
+      } else {
+        expect(result.ok).toBe(true);
+        if (result.ok) for (const key of Object.keys(result.values)) expect(known).toContain(key);
       }
     }
+    expect(refused).toBeGreaterThan(rounds / 4);
   });
 });
 
@@ -391,6 +486,27 @@ describe("answers shown on a page", () => {
     expect(answerText(choice, "b")).toBe("Option B");
     expect(answerText(confirm, true)).toBe("Yes");
     expect(answerText(long, undefined)).toBe("Not given");
+  });
+
+  it("never throw on a stored value that no longer fits its field", () => {
+    const cases: [Field, unknown][] = [
+      [date, "2027-02-30"],
+      [date, "not a day"],
+      [date, 5],
+      [range, { start: "2027-01-05" }],
+      [range, { start: "bad", end: "2027-01-05" }],
+      [range, "2027-01-05"],
+      [range, null],
+      [choice, "gone"],
+      [text, { nested: true }],
+      [integer, ["1"]],
+    ];
+    for (const [field, value] of cases) {
+      const shown = answerText(field, value as never);
+      expect(typeof shown, JSON.stringify(value)).toBe("string");
+    }
+    expect(answerText(date, "2027-02-30")).toBe("Not shown");
+    expect(answerText(range, { start: "2027-01-05" } as never)).toBe("5 January 2027 to Not shown");
   });
 });
 

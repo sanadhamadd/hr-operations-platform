@@ -24,10 +24,45 @@ export const fieldCaps = {
   titleLength: 120,
   descriptionLength: 600,
   audiences: 50,
+  /** Integer bounds, and so integer answers, fit a 32-bit integer, as the store keeps them. */
+  integerMin: -2_147_483_648,
+  integerMax: 2_147_483_647,
 } as const;
 
 export const keyPattern = /^[a-z][a-zA-Z0-9]*$/;
 export const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/** A department audience is the department's id. */
+const departmentIdPattern = /^[0-9a-f]{24}$/;
+
+// Control characters, except the newline long text keeps.
+const controls = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
+// Characters that show nothing or change the order text is read in: soft hyphen, zero-width and
+// joiner characters, direction marks, overrides and isolates, the byte-order mark, interlinear
+// annotation and the tag block. A value made only of them would look empty to a reader.
+const hidden =
+  /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]|[\u{e0000}-\u{e007f}]/u;
+// What a browser would read as the start of markup: "<" before a letter, "/", "!" or "?".
+const markup = /<[a-zA-Z/!?]/;
+
+/** Whether text holds any hidden or direction-changing character, wherever it sits. */
+export const hasHiddenCharacters = (text: string) => hidden.test(text);
+
+export type TextProblem = "control_characters" | "hidden_characters" | "markup";
+
+/**
+ * What is wrong with a piece of text shown to people, if anything: a control character (a newline
+ * is allowed only where `newlines` is set), a hidden or direction-changing character, or markup.
+ * Answers and every string of a form definition pass the same rule.
+ */
+export function textProblem(text: string, newlines = false): TextProblem | null {
+  if (controls.test(text) || (!newlines && text.includes("\n"))) return "control_characters";
+  if (hidden.test(text)) return "hidden_characters";
+  if (markup.test(text)) return "markup";
+  return null;
+}
+
+// Names every object has: a field keyed by one would read as present on any answers object.
+const objectNames: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(Object.prototype));
 
 type Base = {
   key: string;
@@ -73,7 +108,7 @@ export type FormDefinition = {
   slug: string;
   title: string;
   description: string;
-  /** FAQ audience values: "all", "managers" or a department id. */
+  /** FAQ audience values: "all", "managers" or a department's id (24 lowercase hex digits). */
   audiences: readonly string[];
   chain: Chain;
   fields: readonly Field[];
@@ -97,8 +132,12 @@ const fieldTypes: ReadonlySet<string> = new Set<FieldType>([
 const isWholeNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value);
 
+/** A definition string: present, within its length, and passing the text rule. */
 const withinLength = (value: unknown, max: number, min = 1): value is string =>
-  typeof value === "string" && value.trim().length >= min && value.length <= max;
+  typeof value === "string" &&
+  value.trim().length >= min &&
+  value.length <= max &&
+  textProblem(value) === null;
 
 function dayWindowProblems(
   field: { minDaysAhead: unknown; maxDaysAhead: unknown },
@@ -114,7 +153,7 @@ function dayWindowProblems(
 
 function fieldProblems(field: Field, at: string): string[] {
   const problems: string[] = [];
-  if (typeof field.key !== "string" || !keyPattern.test(field.key)) {
+  if (typeof field.key !== "string" || !keyPattern.test(field.key) || objectNames.has(field.key)) {
     problems.push(`${at}: key is not a plain name`);
   } else if (field.key.length > fieldCaps.keyLength) {
     problems.push(`${at}: key too long`);
@@ -150,7 +189,13 @@ function fieldProblems(field: Field, at: string): string[] {
       break;
     }
     case "integer":
-      if (!isWholeNumber(field.min) || !isWholeNumber(field.max) || field.min > field.max) {
+      if (
+        !isWholeNumber(field.min) ||
+        !isWholeNumber(field.max) ||
+        field.min > field.max ||
+        field.min < fieldCaps.integerMin ||
+        field.max > fieldCaps.integerMax
+      ) {
         problems.push(`${at}: integer bounds`);
       }
       break;
@@ -182,6 +227,36 @@ function fieldProblems(field: Field, at: string): string[] {
   return problems;
 }
 
+/**
+ * Whether a field carries every limit its type needs. The answer check runs only on such fields,
+ * so a version stored without a limit can never let an answer through unbounded.
+ */
+export function hasTypeLimits(field: Field): boolean {
+  const whole = (value: unknown) => isWholeNumber(value);
+  switch (field.type) {
+    case "text":
+    case "longText":
+      return whole(field.maxLength);
+    case "date":
+      return whole(field.minDaysAhead) && whole(field.maxDaysAhead);
+    case "dateRange":
+      return whole(field.minDaysAhead) && whole(field.maxDaysAhead) && whole(field.maxSpanDays);
+    case "integer":
+      return (
+        whole(field.min) &&
+        whole(field.max) &&
+        field.min >= fieldCaps.integerMin &&
+        field.max <= fieldCaps.integerMax
+      );
+    case "choice":
+      return Array.isArray(field.options) && field.options.length >= fieldCaps.optionsMin;
+    case "checkbox":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** Every problem with a definition; an empty list means it may be published. */
 export function checkDefinition(definition: FormDefinition): string[] {
   const problems: string[] = [];
@@ -200,7 +275,11 @@ export function checkDefinition(definition: FormDefinition): string[] {
     !Array.isArray(audiences) ||
     audiences.length === 0 ||
     audiences.length > fieldCaps.audiences ||
-    audiences.some((audience) => !withinLength(audience, 64)) ||
+    audiences.some(
+      (audience) =>
+        typeof audience !== "string" ||
+        (audience !== "all" && audience !== "managers" && !departmentIdPattern.test(audience)),
+    ) ||
     new Set(audiences).size !== audiences.length
   ) {
     problems.push("audiences");

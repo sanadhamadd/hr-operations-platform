@@ -1,4 +1,14 @@
-import type { AnswerValue, Answers, ChoiceField, DayRange, Field } from "./fields";
+import {
+  fieldCaps,
+  hasHiddenCharacters,
+  hasTypeLimits,
+  textProblem,
+  type AnswerValue,
+  type Answers,
+  type ChoiceField,
+  type DayRange,
+  type Field,
+} from "./fields";
 
 /*
  * The server's check of a form's answers: the only way answers reach a draft or a request. Every
@@ -13,6 +23,7 @@ export type ProblemCode =
   | "wrong_type"
   | "too_long"
   | "control_characters"
+  | "hidden_characters"
   | "markup"
   | "not_a_day"
   | "too_early"
@@ -31,12 +42,8 @@ export type Validation =
 
 const dayPattern = /^(\d{4})-(\d{2})-(\d{2})$/;
 const msPerDay = 86_400_000;
-// Control characters, except the newline long text keeps (carriage returns are folded into it).
-const controlInText = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-const controlInLongText = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
-// What a browser would read as the start of markup: "<" before a letter, "/", "!" or "?".
-const markup = /<[a-zA-Z/!?]/;
-const integerText = /^-?(0|[1-9]\d{0,14})$/;
+// At most ten digits: anything longer is past a 32-bit integer before its sign is read.
+const integerText = /^-?(0|[1-9]\d{0,9})$/;
 
 /** The UTC day of a moment, as `YYYY-MM-DD`. */
 export function utcDayOf(moment: Date): string {
@@ -76,10 +83,10 @@ function checkText(raw: unknown, max: number, long: boolean): Checked {
   if (raw.length > max * 4) return { problem: "too_long" };
   const text = (long ? raw.replace(/\r\n?/g, "\n") : raw).normalize("NFC").trim();
   if (text === "") return { empty: true };
-  if ((long ? controlInLongText : controlInText).test(text)) {
-    return { problem: "control_characters" };
-  }
-  if (markup.test(text)) return { problem: "markup" };
+  // Checked before trimming too, since trimming drops a byte-order mark at either end.
+  if (hasHiddenCharacters(raw)) return { problem: "hidden_characters" };
+  const problem = textProblem(text, long);
+  if (problem) return { problem };
   if ([...text].length > max) return { problem: "too_long" };
   return { value: text };
 }
@@ -110,13 +117,15 @@ function checkOne(field: Field, raw: unknown, today: number): Checked {
       if (keys.length !== 2 || !keys.includes("start") || !keys.includes("end")) {
         return { problem: "wrong_type" };
       }
-      const start = checkDay(raw.start, today, field.minDaysAhead, field.maxDaysAhead);
+      // Each value is read once, so what is checked is what is kept.
+      const [startDay, endDay] = [raw.start, raw.end];
+      const start = checkDay(startDay, today, field.minDaysAhead, field.maxDaysAhead);
       if (typeof start !== "number") return "empty" in start ? { problem: "required" } : start;
-      const end = checkDay(raw.end, today, field.minDaysAhead, field.maxDaysAhead);
+      const end = checkDay(endDay, today, field.minDaysAhead, field.maxDaysAhead);
       if (typeof end !== "number") return "empty" in end ? { problem: "required" } : end;
       if (end < start) return { problem: "range_order" };
       if (end - start + 1 > field.maxSpanDays) return { problem: "range_too_long" };
-      const range: DayRange = { start: raw.start as string, end: raw.end as string };
+      const range: DayRange = { start: startDay as string, end: endDay as string };
       return { value: range };
     }
     case "integer": {
@@ -128,7 +137,15 @@ function checkOne(field: Field, raw: unknown, today: number): Checked {
             ? Number(raw)
             : NaN;
       if (typeof raw !== "number" && typeof raw !== "string") return { problem: "wrong_type" };
-      if (!Number.isSafeInteger(number)) return { problem: "wrong_type" };
+      // Minus zero is refused, so 0 is stored one way only.
+      if (
+        !Number.isSafeInteger(number) ||
+        Object.is(number, -0) ||
+        number < fieldCaps.integerMin ||
+        number > fieldCaps.integerMax
+      ) {
+        return { problem: "wrong_type" };
+      }
       if (number < field.min || number > field.max) return { problem: "out_of_bounds" };
       return { value: number };
     }
@@ -158,6 +175,11 @@ export function validateAnswers(
 ): Validation {
   const todayNumber = dayNumber(today);
   if (todayNumber === null) throw new Error("today must be a UTC day written YYYY-MM-DD.");
+  if (!fields.every(hasTypeLimits)) {
+    throw new Error(
+      "A field is missing the limits its type needs; the form version can't be used.",
+    );
+  }
   if (!isPlainObject(input)) return { ok: false, problems: { [wholeForm]: "not_an_object" } };
 
   const byKey = new Map(fields.map((field) => [field.key, field]));
@@ -191,7 +213,11 @@ const dayText = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
-const showDay = (day: string) => dayText.format(new Date(`${day}T00:00:00Z`));
+/** A stored day in words, or "Not shown" when what was stored isn't a day. */
+const showDay = (day: unknown) => {
+  const number = dayNumber(day);
+  return number === null ? "Not shown" : dayText.format(new Date(number * msPerDay));
+};
 
 /**
  * The plain text a page shows for a checked answer. Pages render it as text, never as markup, so
@@ -201,15 +227,20 @@ export function answerText(field: Field, value: AnswerValue | undefined): string
   if (value === undefined) return "Not given";
   switch (field.type) {
     case "date":
-      return typeof value === "string" ? showDay(value) : "";
-    case "dateRange":
-      return typeof value === "object" ? `${showDay(value.start)} to ${showDay(value.end)}` : "";
+      return showDay(value);
+    case "dateRange": {
+      const range = typeof value === "object" && value !== null ? value : null;
+      return range ? `${showDay(range.start)} to ${showDay(range.end)}` : "Not shown";
+    }
     case "choice":
-      return (field as ChoiceField).options.find((option) => option.value === value)?.label ?? "";
+      return (
+        (field as ChoiceField).options.find((option) => option.value === value)?.label ??
+        "Not shown"
+      );
     case "checkbox":
       return value === true ? "Yes" : "No";
     default:
-      return String(value);
+      return typeof value === "string" || typeof value === "number" ? String(value) : "Not shown";
   }
 }
 
