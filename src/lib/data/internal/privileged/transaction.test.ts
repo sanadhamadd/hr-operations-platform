@@ -222,12 +222,33 @@ describe("the transaction context", () => {
     expect(options).toEqual({ maxTimeMS: 1_500 });
   });
 
-  it("gives the request service drafts to change, counts to raise, and forms only to read", async () => {
+  it("gives the request service drafts to change, counts to raise, forms only to read, and a request's parts only to insert", async () => {
     const { db, calls } = fakeDatabase();
     const tx = requestContext(db, session);
+    const insertOnly = [
+      "auditEvents",
+      "requestAnswers",
+      "requestDecisions",
+      "requestEvents",
+      "requestNotes",
+      "requestRecords",
+    ] as const;
     expect(Object.keys(tx).sort()).toEqual(
-      ["dailyCounts", "formVersions", "forms", "memberships", "people", "requestDrafts"].sort(),
+      [
+        "dailyCounts",
+        "formVersions",
+        "forms",
+        "memberships",
+        "people",
+        "requestDrafts",
+        "requests",
+        "touchGuards",
+        ...insertOnly,
+      ].sort(),
     );
+    for (const name of insertOnly) expect(Object.keys(tx[name])).toEqual(["insertOne"]);
+    // A submit finds and inserts requests; nothing here can change one.
+    expect(Object.keys(tx.requests).sort()).toEqual(["findOne", "insertOne"]);
     const read = ["countDocuments", "findMany", "findOne"];
     for (const name of ["forms", "formVersions", "memberships", "people"] as const) {
       expect(Object.keys(tx[name]).sort()).toEqual(read);
@@ -236,7 +257,10 @@ describe("the transaction context", () => {
       ["deleteOne", "findOne", "insertOne", "updateOne"].sort(),
     );
     expect(Object.keys(tx.dailyCounts).sort()).toEqual(["findOne", "updateOne"]);
-    for (const handle of Object.values(tx)) expect(Object.isFrozen(handle)).toBe(true);
+    expect(Object.isFrozen(tx)).toBe(true);
+    for (const handle of Object.values(tx)) {
+      if (typeof handle !== "function") expect(Object.isFrozen(handle)).toBe(true);
+    }
     await tx.requestDrafts.deleteOne({ _id: "d1" });
     await tx.dailyCounts.updateOne({ _id: "k" }, { $inc: { count: 1 } }, {
       session: { id: "other" },
@@ -249,6 +273,15 @@ describe("the transaction context", () => {
         options: expect.objectContaining({ session }),
       },
     ]);
+    // The guards are touched in the same session, and an unknown one is refused.
+    await tx.touchGuards(["reportingLines"]);
+    expect(calls.at(-1)).toEqual({
+      collection: "orgGuards",
+      method: "updateOne",
+      options: { session },
+    });
+    // @ts-expect-error: only the seeded guards are accepted.
+    await expect(tx.touchGuards(["somethingElse"])).rejects.toThrow(/Unknown/);
   });
 
   it("lets only the request service open a request transaction", () => {

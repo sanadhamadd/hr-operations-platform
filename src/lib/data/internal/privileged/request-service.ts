@@ -15,7 +15,8 @@ import { inRequestTransaction, TransactionTimeLimit, type RequestTx } from "./tr
 /*
  * The writer of drafts and requests, and the only module that reads MONGODB_REQUESTS_URL. Every
  * call is one transaction that first checks the acting member again. A draft is its owner's alone
- * until it is submitted, so saving and discarding one is neither audited nor sent to the outbox.
+ * until it is submitted, so saving and discarding one is neither audited nor sent to the outbox. A
+ * submit writes the request, its parts, its audit event and its outbox events in one transaction.
  */
 
 /** The request database user, as setup.ts creates it; a data test keeps the two equal. */
@@ -78,8 +79,21 @@ export type RequestService = {
     user: ActingUser,
     input: { formId: string; formVersionId: string; values: unknown; version: number | null },
   ): Promise<{ draftId: string; version: number }>;
-  /** Removes the acting member's draft at `version`; an absent draft is already discarded. */
+  /**
+   * Removes the acting member's draft at `version`; an absent draft is already discarded. It makes
+   * no form or audience check: a member can always remove their own answers.
+   */
   discardDraft(user: ActingUser, formId: string, version: number): Promise<void>;
+  /**
+   * Submits the acting member's draft of a form: `submitKey` and `version` are the draft's, as the
+   * page last saw them. A repeat of a submit that already happened, from this tab or another,
+   * answers the same request id and writes nothing. Audited, and announced to the outbox.
+   */
+  submit(
+    user: ActingUser,
+    input: { formId: string; submitKey: string; version: number },
+    options: { requestId: string },
+  ): Promise<{ requestId: string }>;
 };
 
 const dayMs = 86_400_000;
@@ -89,6 +103,10 @@ export const draftLifetimeMs = 30 * dayMs;
 export const uncountedSaveMs = 5_000;
 /** Each member's counted draft saves per UTC day. */
 export const defaultDailySaveLimit = 200;
+/** Each member's submits per UTC day. */
+export const defaultDailySubmitLimit = 20;
+/** The note on the manager step skipped for someone with no manager at all. */
+export const topOfOrganisationNote = "Top of the organisation: no manager to approve.";
 /** How long a daily count is kept: past its day, plus a day. */
 const dailyCountMs = 2 * dayMs;
 const duplicateRetries = 2;
@@ -100,10 +118,21 @@ const idOf = (value: unknown): ObjectId | null =>
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 /** A daily count's key: a hash of the account, the kind and the UTC day, never a plain id. */
-const dailyKeyOf = (authUserId: string, kind: "save", day: string) =>
+const dailyKeyOf = (authUserId: string, kind: "save" | "submit", day: string) =>
   sha256(`${authUserId}:${kind}:${day}`);
 
-type Member = { authUserId: string; role: string; departmentId: string | null };
+const submitKeyPattern = /^[0-9a-f]{32}$/;
+/** The HTTP request id the audit event carries, as the audit envelope allows it. */
+const httpRequestIdPattern = /^[A-Za-z0-9._:-]{1,100}$/;
+
+type Member = {
+  authUserId: string;
+  role: string;
+  departmentId: string | null;
+  personId: unknown;
+  /** The person's manager, or null when they have none at all. */
+  managerId: unknown;
+};
 
 /** The acting member, checked again inside the transaction: active, with a current person. */
 async function loadMember(tx: RequestTx, user: ActingUser): Promise<Member> {
@@ -120,13 +149,15 @@ async function loadMember(tx: RequestTx, user: ActingUser): Promise<Member> {
   }
   const person = await tx.people.findOne(
     { _id: membership.personId, ...currentPeople },
-    { projection: { departmentId: 1 } },
+    { projection: { departmentId: 1, managerId: 1 } },
   );
   if (!person) return fail("not_authorized", "The acting user has no current person record.");
   return {
     authUserId,
     role: String(membership.role),
     departmentId: person.departmentId ? String(person.departmentId) : null,
+    personId: person._id,
+    managerId: person.managerId ?? null,
   };
 }
 
@@ -157,7 +188,7 @@ async function findUsableForm(tx: RequestTx, member: Member, formId: unknown) {
     form?.status === "active"
       ? await tx.formVersions.findOne(
           { _id: form.current.versionId, formId: id },
-          { projection: { audiences: 1, fields: 1 } },
+          { projection: { audiences: 1, fields: 1, chain: 1, number: 1 } },
         )
       : null;
   if (!form || !version || !mayUse(member, version.audiences as string[])) return null;
@@ -165,7 +196,22 @@ async function findUsableForm(tx: RequestTx, member: Member, formId: unknown) {
     formId: id!,
     versionId: String(form.current.versionId),
     fields: version.fields as Field[],
+    chain: version.chain as StepKind[],
+    number: Number(version.number),
   };
+}
+
+type StepKind = "manager" | "hr";
+
+/** A new request's steps on `chain`, with the manager step skipped for someone with no manager. */
+export function firstSteps(chain: readonly StepKind[], hasManager: boolean) {
+  const skipped = chain[0] === "manager" && !hasManager;
+  const step = skipped ? 1 : 0;
+  const steps = chain.map((kind, index) => ({
+    kind,
+    state: index < step ? "skipped" : index === step ? "pending" : "waiting",
+  }));
+  return { steps, step, currentKind: chain[step]!, skipped };
 }
 
 /** Problems a draft may keep: a field not yet filled in, or not yet confirmed. */
@@ -228,6 +274,14 @@ type Dependencies = {
   now?: () => Date;
   /** Counted draft saves per member per UTC day; tests set a small one. */
   dailySaveLimit?: number;
+  /** Submits per member per UTC day; tests set a small one. */
+  dailySubmitLimit?: number;
+  /**
+   * Test-only: runs inside the submit transaction just before the draft is removed, so a test can
+   * force a write conflict there and see the retry leave one of each document. Refused outside
+   * tests.
+   */
+  beforeDraftRemoved?: (draftId: string) => Promise<void>;
 };
 
 export function createRequestService({
@@ -236,8 +290,15 @@ export function createRequestService({
   transactionTimeLimitMs,
   now = () => new Date(),
   dailySaveLimit = defaultDailySaveLimit,
+  dailySubmitLimit = defaultDailySubmitLimit,
+  beforeDraftRemoved,
 }: Dependencies): RequestService {
   assertRequestsClient(client, database);
+  // The retry hook is for tests alone: it is refused outside Vitest, so no application process can
+  // run one, and requestService() never passes it.
+  if (beforeDraftRemoved && process.env.NODE_ENV !== "test") {
+    throw new Error("beforeDraftRemoved is a test hook and is refused outside tests.");
+  }
 
   /** One transaction. A duplicate key is passed on as it is, for `retried` to judge. */
   async function transact<T>(work: (tx: RequestTx) => Promise<T>): Promise<T> {
@@ -260,21 +321,58 @@ export function createRequestService({
   }
 
   /**
-   * Runs a transaction again after a duplicate key, which aborts it: the first counted save of the
-   * day by two tabs at once, a count already at the limit, or two first saves of one draft. When
-   * the count, read afresh, has reached the limit, the save is rate_limited; once the retries run
-   * out it is a conflict, so no one under the limit is told they reached it.
+   * Runs a transaction again after a duplicate key, which aborts it: the first counted save or
+   * submit of the day by two tabs at once, a count already at the limit, two first saves of one
+   * draft, or two submits of one draft. `settled`, when given, is asked first for an answer that
+   * makes a retry needless (the request a winning submit made). When the count, read afresh, has
+   * reached the limit, the call is rate_limited; once the retries run out it is a conflict, so no
+   * one under the limit is told they reached it.
    */
-  async function retried<T>(work: () => Promise<T>, limited: () => Promise<boolean>) {
+  async function retried<T>(
+    work: () => Promise<T>,
+    limited: () => Promise<boolean>,
+    what: string,
+    settled?: () => Promise<T | null>,
+  ) {
     for (let attempt = 0; ; attempt++) {
       try {
         return await work();
       } catch (error) {
         if (!isServerError(error, errorCodes.duplicateKey)) throw error;
-        if (await limited()) fail("rate_limited", "The daily number of draft saves is reached.");
+        const answer = settled ? await settled() : null;
+        if (answer !== null) return answer;
+        if (await limited()) fail("rate_limited", `The daily number of ${what} is reached.`);
         if (attempt >= duplicateRetries) fail("conflict", "The draft changed; open it again.");
       }
     }
+  }
+
+  /** Whether the member's count of `kind` for today, read afresh, has reached `limit`. */
+  async function atLimit(owner: string | null, kind: "save" | "submit", limit: number) {
+    if (owner === null) return false;
+    const count = await transact((tx) =>
+      tx.dailyCounts.findOne(
+        { _id: dailyKeyOf(owner, kind, utcDayOf(now())) },
+        { projection: { count: 1 } },
+      ),
+    );
+    return Number(count?.count ?? 0) >= limit;
+  }
+
+  /** Raises the member's count of `kind` for the UTC day of `at`; at the limit, a duplicate key. */
+  async function count(tx: RequestTx, owner: string, kind: "save" | "submit", at: Date) {
+    const today = utcDayOf(at);
+    await tx.dailyCounts.updateOne(
+      {
+        _id: dailyKeyOf(owner, kind, today),
+        count: { $lt: kind === "save" ? dailySaveLimit : dailySubmitLimit },
+      },
+      {
+        $inc: { count: 1 },
+        $setOnInsert: { expiresAt: new Date(Date.parse(`${today}T00:00:00Z`) + dailyCountMs) },
+      },
+      { upsert: true },
+    );
   }
 
   /** The member's live draft of the form: not expired at `at`. */
@@ -309,7 +407,6 @@ export function createRequestService({
         fail("invalid_input", "The draft version is not a positive whole number.");
       }
       let owner: string | null = null;
-      const day = () => utcDayOf(now());
       return retried(
         () =>
           transact(async (tx) => {
@@ -336,22 +433,7 @@ export function createRequestService({
             // the limit's edge conflict.
             const counted =
               !live || at.getTime() - (live.updatedAt as Date).getTime() >= uncountedSaveMs;
-            if (counted) {
-              const today = utcDayOf(at);
-              await tx.dailyCounts.updateOne(
-                {
-                  _id: dailyKeyOf(member.authUserId, "save", today),
-                  count: { $lt: dailySaveLimit },
-                },
-                {
-                  $inc: { count: 1 },
-                  $setOnInsert: {
-                    expiresAt: new Date(Date.parse(`${today}T00:00:00Z`) + dailyCountMs),
-                  },
-                },
-                { upsert: true },
-              );
-            }
+            if (counted) await count(tx, member.authUserId, "save", at);
 
             const expiresAt = new Date(at.getTime() + draftLifetimeMs);
             if (live) {
@@ -396,16 +478,8 @@ export function createRequestService({
             await tx.requestDrafts.insertOne(fresh);
             return { draftId, version: 1 };
           }),
-        async () => {
-          if (owner === null) return false;
-          const count = await transact((tx) =>
-            tx.dailyCounts.findOne(
-              { _id: dailyKeyOf(owner!, "save", day()) },
-              { projection: { count: 1 } },
-            ),
-          );
-          return Number(count?.count ?? 0) >= dailySaveLimit;
-        },
+        () => atLimit(owner, "save", dailySaveLimit),
+        "draft saves",
       );
     },
 
@@ -422,6 +496,170 @@ export function createRequestService({
         const { deletedCount } = await tx.requestDrafts.deleteOne({ _id: draft._id, version });
         if (deletedCount !== 1) fail("conflict", "The draft changed in another window.");
       });
+    },
+
+    async submit(user, input, options) {
+      const { formId, submitKey, version } = input;
+      if (typeof submitKey !== "string" || !submitKeyPattern.test(submitKey)) {
+        fail("invalid_input", "The submit key is not valid.");
+      }
+      if (!Number.isSafeInteger(version) || version < 1) {
+        fail("invalid_input", "The draft version is not a positive whole number.");
+      }
+      if (typeof options?.requestId !== "string" || !httpRequestIdPattern.test(options.requestId)) {
+        fail("invalid_input", "The HTTP request id is not valid.");
+      }
+      let requester: string | null = null;
+
+      /** The request this member already made with this key: never another account's. */
+      const madeWith = async (tx: RequestTx, authUserId: string) => {
+        const found = await tx.requests.findOne(
+          { requesterId: authUserId, submitKey },
+          { projection: { _id: 1 } },
+        );
+        return found ? { requestId: String(found._id) } : null;
+      };
+
+      return retried(
+        () =>
+          transact(async (tx) => {
+            const at = now();
+            const member = await loadMember(tx, user);
+            requester = member.authUserId;
+
+            // F3: a submit already made with this key answers its id, whichever tab made it.
+            const already = await madeWith(tx, member.authUserId);
+            if (already) return already;
+
+            // The form, its audience and the membership are read here, in the transaction.
+            const form = await usableForm(tx, member, formId);
+            const draft = await liveDraft(tx, member.authUserId, form.formId, at);
+            if (!draft || draft.submitKey !== submitKey) return fail("not_found", "No such draft.");
+            if (Number(draft.version) !== version) {
+              fail("conflict", "The draft changed in another window; review it and submit again.");
+            }
+            // F4: the draft's own version must be the current one, whatever the page posts. A
+            // version stays valid until a newer one is current.
+            if (String(draft.formVersionId) !== form.versionId) {
+              fail("form_changed", "The form has changed; review your answers on the new version.");
+            }
+            const checked = validateAnswers(form.fields, draft.values, utcDayOf(at));
+            if (!checked.ok) {
+              return fail(
+                "invalid_input",
+                "Some answers need attention before submitting.",
+                checked.problems,
+              );
+            }
+
+            // F17: the daily submit cap, counted in this transaction; at the limit nothing is
+            // written.
+            await count(tx, member.authUserId, "submit", at);
+
+            const { steps, step, currentKind, skipped } = firstSteps(
+              form.chain,
+              member.managerId !== null,
+            );
+            // Only a submit whose outcome depends on the reporting line touches its guard: one
+            // whose manager step is skipped because the requester has no manager at all. A
+            // manager assigned at the same moment then conflicts, and the retry sees them.
+            if (skipped) await tx.touchGuards(["reportingLines"]);
+
+            const requestId = randomUUID();
+            const formVersionId = idOf(form.versionId);
+            await tx.requestRecords.insertOne({
+              _id: requestId,
+              formId: form.formId,
+              formVersionId,
+              formNumber: form.number,
+              requesterId: member.authUserId,
+              requesterPersonId: member.personId,
+              submittedAt: at,
+            });
+            await tx.requestAnswers.insertOne({ _id: requestId, values: checked.values });
+            // The unique {requesterId, submitKey} catches a concurrent submit of one draft (F1).
+            await tx.requests.insertOne({
+              _id: requestId,
+              formId: form.formId,
+              formVersionId,
+              chain: [...form.chain],
+              requesterId: member.authUserId,
+              requesterPersonId: member.personId,
+              state: "pending",
+              step,
+              currentKind,
+              steps,
+              submitKey,
+              version: 1,
+              submittedAt: at,
+              updatedAt: at,
+            });
+            if (skipped) {
+              const decisionId = new ObjectId();
+              await tx.requestDecisions.insertOne({
+                _id: decisionId,
+                requestId,
+                stepIndex: 0,
+                stepKind: "manager",
+                outcome: "skipped",
+                deciderId: null,
+                deciderPersonId: null,
+                sawVersion: 1,
+                at,
+              });
+              await tx.requestNotes.insertOne({
+                _id: decisionId,
+                requestId,
+                note: topOfOrganisationNote,
+              });
+            }
+
+            await beforeDraftRemoved?.(String(draft._id));
+            const { deletedCount } = await tx.requestDrafts.deleteOne({ _id: draft._id, version });
+            if (deletedCount !== 1)
+              fail("conflict", "The draft changed; review it and submit again.");
+
+            await tx.auditEvents.insertOne({
+              at,
+              actor: {
+                kind: "person",
+                personId: member.personId,
+                authUserId: member.authUserId,
+                role: member.role,
+              },
+              action: "requests.submitted",
+              target: { type: "request", id: requestId },
+              before: null,
+              after: { state: "pending", step, stepKind: currentKind },
+              requestId: options.requestId,
+            });
+            // The outbox is written only here, beside the unique request: a repeat or a retry
+            // either aborts on that key or commits once (F1, F16).
+            await tx.requestEvents.insertOne({
+              _id: new ObjectId(),
+              requestRef: requestId,
+              kind: "submitted",
+              at,
+            });
+            if (skipped) {
+              await tx.requestEvents.insertOne({
+                _id: new ObjectId(),
+                requestRef: requestId,
+                kind: "step_decided",
+                stepKind: "manager",
+                at,
+              });
+            }
+            return { requestId };
+          }),
+        () => atLimit(requester, "submit", dailySubmitLimit),
+        "submits",
+        // After a duplicate key, the submit that won may be this member's own: answer its id.
+        async () =>
+          requester === null
+            ? null
+            : transact(async (tx) => madeWith(tx, (await loadMember(tx, user)).authUserId)),
+      );
     },
   };
 }
