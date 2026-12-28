@@ -111,6 +111,53 @@ export const collections = {
    * only. Shard key: none.
    */
   questionVectors: "questionVectors",
+  /**
+   * One per form: its slug, whether it takes new requests, and its current version. Shard key:
+   * none; a handful of documents.
+   */
+  forms: "forms",
+  /** Every version of every form: chain, audiences and fields. Only inserted. Shard key: none. */
+  formVersions: "formVersions",
+  /**
+   * A person's unsubmitted answers, one per person and form, deleted by a TTL index 30 days after
+   * the last save. Future shard key: { ownerId: "hashed" }; every read is one person's draft.
+   */
+  requestDrafts: "requestDrafts",
+  /**
+   * The outline of each submitted request: which form and version, who asked and when, by id and
+   * with no answers. Only inserted. Future shard key: { _id: "hashed" }.
+   */
+  requestRecords: "requestRecords",
+  /**
+   * A request's answers, keyed by its id, deleted by a TTL index once the retention command dates
+   * them. Only inserted by the application. Future shard key: { _id: "hashed" }.
+   */
+  requestAnswers: "requestAnswers",
+  /**
+   * One outcome per step of a request, unique by request and step. Only inserted. Future shard
+   * key: { requestId: "hashed" }, so one request's decisions stay together.
+   */
+  requestDecisions: "requestDecisions",
+  /**
+   * A decision's note, keyed by the decision's id, deleted with the answers. Only inserted by the
+   * application. Future shard key: { requestId: "hashed" }, like the decisions.
+   */
+  requestNotes: "requestNotes",
+  /**
+   * Each request's current state and step, written with its decisions in one transaction. Future
+   * shard key: { _id: "hashed" }; queue reads go to every shard, and are paged.
+   */
+  requests: "requests",
+  /**
+   * Each person's submits, saves and decisions on one UTC day, keyed by a hash of the account, the
+   * kind and the day, so a daily limit holds under concurrency. Deleted two days later.
+   */
+  dailyCounts: "dailyCounts",
+  /**
+   * The request outbox: one record per change of a request, by id and kind only, written in the
+   * same transaction, for notices to follow later. Insert-only. Shard key: none.
+   */
+  requestEvents: "requestEvents",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -141,6 +188,16 @@ export const applicationCollections: readonly string[] = [
   collections.openKeys,
   collections.dailyAsks,
   collections.questionVectors,
+  collections.forms,
+  collections.formVersions,
+  collections.requestDrafts,
+  collections.requestRecords,
+  collections.requestAnswers,
+  collections.requestDecisions,
+  collections.requestNotes,
+  collections.requests,
+  collections.dailyCounts,
+  collections.requestEvents,
 ];
 
 /**

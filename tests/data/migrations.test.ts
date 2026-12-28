@@ -30,6 +30,7 @@ import {
   questionVectorIndexName,
 } from "@/lib/data/internal/migrations/0018-question-vectors";
 import { analyticsIndexesMigration } from "@/lib/data/internal/migrations/0022-analytics-indexes";
+import { formsAndRequestsMigration } from "@/lib/data/internal/migrations/0023-forms-and-requests";
 import { storedVector } from "@/lib/data/internal/privileged/question-service";
 
 import { idFactory } from "./access/fixtures";
@@ -203,7 +204,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -222,7 +223,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -239,7 +240,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
     ]);
   });
 });
@@ -284,7 +285,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -341,7 +342,7 @@ describe("migration 13", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+      applied: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
     });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
@@ -948,7 +949,7 @@ describe("migration 22", () => {
       },
     ];
     await questions.insertMany(before as never);
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [22] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [22, 23] });
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [] });
     await analyticsIndexesMigration.up(db.root);
     expect((await questions.indexes()).map((index) => index.name).sort()).toEqual([
@@ -966,6 +967,395 @@ describe("migration 22", () => {
       { _id: before[0]!._id as never },
       { $set: { outcome: "sent_to_hr" } },
     );
+  });
+});
+
+describe("migration 23", () => {
+  const day = new Date("2026-12-22T00:00:00Z");
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const key = (n: number) => String(n).padStart(32, "0");
+  const refused = { code: 121 };
+  const duplicate = { code: 11000 };
+
+  it("adds forms and their versions, with strict validators and unique slugs and numbers", async () => {
+    const db = await freshDatabase("forms", migrations);
+    for (const name of [
+      collections.forms,
+      collections.formVersions,
+      collections.requestDrafts,
+      collections.requestRecords,
+      collections.requestAnswers,
+      collections.requestDecisions,
+      collections.requestNotes,
+      collections.requests,
+      collections.dailyCounts,
+      collections.requestEvents,
+    ]) {
+      const [info] = await db.admin.listCollections({ name }).toArray();
+      expect((info as { options?: Document }).options).toMatchObject({
+        validationLevel: "strict",
+        validationAction: "error",
+      });
+    }
+    const newId = await idFactory(db.root);
+    const id = () => newId() as never;
+    const forms = db.root.collection<Document>(collections.forms);
+    const formId = id();
+    const form = {
+      slug: "leave-request",
+      status: "active",
+      current: { versionId: id(), number: 1 },
+      createdAt: day,
+      updatedAt: day,
+    };
+    await forms.insertOne({ _id: formId, ...form });
+    await expect(forms.insertOne({ _id: id(), ...form })).rejects.toMatchObject(duplicate);
+    for (const bad of [
+      { slug: "Leave" },
+      { slug: "leave--request" },
+      { slug: "../admin" },
+      { slug: "leave\n" },
+      { slug: "x" },
+      { status: "draft" },
+      { current: { versionId: id(), number: 0 } },
+    ]) {
+      await expect(
+        forms.insertOne({ _id: id(), ...form, slug: "other", ...bad }),
+      ).rejects.toMatchObject(refused);
+    }
+
+    const versions = db.root.collection<Document>(collections.formVersions);
+    const field = {
+      key: "dates",
+      label: "Dates",
+      type: "dateRange",
+      required: true,
+      maxSpanDays: 30,
+    };
+    const version = {
+      formId,
+      number: 1,
+      title: "Leave request",
+      description: "Ask for time off.",
+      audiences: ["all"],
+      chain: ["manager", "hr"],
+      fields: [
+        field,
+        {
+          key: "kind",
+          label: "Kind of leave",
+          type: "choice",
+          required: true,
+          options: [
+            { value: "annual", label: "Annual" },
+            { value: "unpaid", label: "Unpaid" },
+          ],
+        },
+      ],
+      publishedAt: day,
+    };
+    await versions.insertOne({ _id: id(), ...version });
+    await versions.insertOne({ _id: id(), ...version, number: 2, chain: ["hr"] });
+    await expect(versions.insertOne({ _id: id(), ...version })).rejects.toMatchObject(duplicate);
+    for (const bad of [
+      { chain: ["hr", "manager"] },
+      { chain: ["manager"] },
+      { chain: [] },
+      { audiences: [] },
+      { audiences: ["everyone"] },
+      { fields: [] },
+      { fields: Array.from({ length: 21 }, (_, n) => ({ ...field, key: `field${n}` })) },
+      { fields: [{ ...field, type: "file" }] },
+      { fields: [{ ...field, key: "Dates" }] },
+      { fields: [{ ...field, key: "$where" }] },
+      { fields: [{ ...field, script: "x" }] },
+      { fields: [{ ...field, type: "choice", options: [{ value: "only", label: "Only" }] }] },
+    ]) {
+      await expect(
+        versions.insertOne({ _id: id(), ...version, number: 3, ...bad }),
+      ).rejects.toMatchObject(refused);
+    }
+  });
+
+  it("keeps drafts, outlines, answers and notes to their shapes, one draft per person and form", async () => {
+    const db = await freshDatabase("request_parts", migrations);
+    const newId = await idFactory(db.root);
+    const id = () => newId() as never;
+    const formId = id();
+    const versionId = id();
+    const values = {
+      dates: { start: day, end: day },
+      kind: "annual",
+      days: 3,
+      confirmed: true,
+      startOn: day,
+    };
+
+    const drafts = db.root.collection<Document>(collections.requestDrafts);
+    const draft = {
+      formId,
+      formVersionId: versionId,
+      ownerId: uuid(1),
+      values,
+      version: 1,
+      submitKey: key(1),
+      updatedAt: day,
+      expiresAt: day,
+    };
+    await drafts.insertOne({ _id: uuid(10) as never, ...draft });
+    await drafts.insertOne({ _id: uuid(11) as never, ...draft, ownerId: uuid(2) });
+    await expect(drafts.insertOne({ _id: uuid(12) as never, ...draft })).rejects.toMatchObject(
+      duplicate,
+    );
+    for (const bad of [
+      { values: { Kind: "annual" } },
+      { values: { $where: "annual" } },
+      { values: { kind: { nested: "annual" } } },
+      { values: { kind: ["annual"] } },
+      { values: { kind: "x".repeat(2_001) } },
+      { values: { dates: { start: day } } },
+      { values: Object.fromEntries(Array.from({ length: 21 }, (_, n) => [`field${n}`, "x"])) },
+      { submitKey: "guessable" },
+      { version: 0 },
+    ]) {
+      await expect(
+        drafts.insertOne({ _id: uuid(13) as never, ...draft, ownerId: uuid(3), ...bad }),
+      ).rejects.toMatchObject(refused);
+    }
+
+    const records = db.root.collection<Document>(collections.requestRecords);
+    const record = {
+      formId,
+      formVersionId: versionId,
+      formNumber: 1,
+      requesterId: uuid(1),
+      requesterPersonId: id(),
+      submittedAt: day,
+    };
+    await records.insertOne({ _id: uuid(20) as never, ...record });
+    // The outline never holds answers.
+    await expect(
+      records.insertOne({ _id: uuid(21) as never, ...record, values }),
+    ).rejects.toMatchObject(refused);
+
+    const answers = db.root.collection<Document>(collections.requestAnswers);
+    await answers.insertOne({ _id: uuid(20) as never, values });
+    await answers.insertOne({ _id: uuid(22) as never, values, expiresAt: day });
+    await expect(
+      answers.insertOne({ _id: uuid(23) as never, values, requesterId: uuid(1) }),
+    ).rejects.toMatchObject(refused);
+
+    const notes = db.root.collection<Document>(collections.requestNotes);
+    await notes.insertOne({ _id: id(), requestId: uuid(20), note: "Dates overlap a freeze." });
+    for (const bad of [{ note: "" }, { note: "x".repeat(501) }, { requestId: "20" }]) {
+      await expect(
+        notes.insertOne({ _id: id(), requestId: uuid(20), note: "Fine.", ...bad }),
+      ).rejects.toMatchObject(refused);
+    }
+  });
+
+  it("allows one decision per step, made by a person except the skip of a missing manager", async () => {
+    const db = await freshDatabase("request_decisions", migrations);
+    const newId = await idFactory(db.root);
+    const id = () => newId() as never;
+    const decisions = db.root.collection<Document>(collections.requestDecisions);
+    const decision = {
+      requestId: uuid(30),
+      stepIndex: 0,
+      stepKind: "manager",
+      outcome: "approved",
+      deciderId: uuid(2),
+      deciderPersonId: id(),
+      sawVersion: 1,
+      at: day,
+    };
+    await decisions.insertOne({ _id: id(), ...decision });
+    // A second outcome for the same step can never be written.
+    await expect(
+      decisions.insertOne({ _id: id(), ...decision, outcome: "rejected" }),
+    ).rejects.toMatchObject(duplicate);
+    await decisions.insertOne({ _id: id(), ...decision, stepIndex: 1, stepKind: "hr" });
+    // The manager step of someone with no manager is skipped, naming no decider.
+    const automatic = { ...decision, outcome: "skipped", deciderId: null, deciderPersonId: null };
+    await decisions.insertOne({ _id: id(), ...automatic, requestId: uuid(31) });
+    for (const bad of [
+      { ...automatic, outcome: "approved" },
+      { ...automatic, stepIndex: 1, stepKind: "hr" },
+      { ...automatic, sawVersion: 2 },
+      { ...decision, deciderId: null },
+      { ...decision, deciderPersonId: null },
+      { ...decision, outcome: "cancelled" },
+      { ...decision, stepIndex: 2 },
+      { ...decision, note: "reason" },
+    ]) {
+      await expect(
+        decisions.insertOne({ _id: id(), ...bad, requestId: uuid(32) }),
+      ).rejects.toMatchObject(refused);
+    }
+  });
+
+  it("keeps a request consistent: a pending one is at a step, an ended one says when", async () => {
+    const db = await freshDatabase("requests", migrations);
+    const newId = await idFactory(db.root);
+    const id = () => newId() as never;
+    const requests = db.root.collection<Document>(collections.requests);
+    const pending = {
+      formId: id(),
+      formVersionId: id(),
+      chain: ["manager", "hr"],
+      requesterId: uuid(1),
+      requesterPersonId: id(),
+      state: "pending",
+      step: 0,
+      currentKind: "manager",
+      steps: [
+        { kind: "manager", state: "pending" },
+        { kind: "hr", state: "waiting" },
+      ],
+      submitKey: key(1),
+      version: 1,
+      submittedAt: day,
+      updatedAt: day,
+    };
+    await requests.insertOne({ _id: uuid(40) as never, ...pending });
+    // One request per requester and submit key.
+    await expect(requests.insertOne({ _id: uuid(41) as never, ...pending })).rejects.toMatchObject(
+      duplicate,
+    );
+    const ended = {
+      ...pending,
+      submitKey: key(2),
+      state: "approved",
+      step: null,
+      currentKind: null,
+      steps: [
+        { kind: "manager", state: "approved" },
+        { kind: "hr", state: "approved" },
+      ],
+      finalAt: day,
+    };
+    await requests.insertOne({ _id: uuid(42) as never, ...ended });
+    const endedWithoutTime = Object.fromEntries(
+      Object.entries(ended).filter(([field]) => field !== "finalAt"),
+    );
+    for (const bad of [
+      { ...pending, finalAt: day },
+      { ...pending, step: null },
+      { ...pending, currentKind: null },
+      endedWithoutTime,
+      { ...ended, step: 1 },
+      { ...ended, currentKind: "hr" },
+      { ...pending, state: "cancelled" },
+      { ...pending, chain: ["hr", "hr"] },
+      { ...pending, steps: [] },
+      { ...pending, values: { kind: "annual" } },
+    ]) {
+      await expect(
+        requests.insertOne({ _id: uuid(43) as never, ...bad, submitKey: key(3) }),
+      ).rejects.toMatchObject(refused);
+    }
+
+    const events = db.root.collection<Document>(collections.requestEvents);
+    await events.insertOne({ requestRef: uuid(40), kind: "submitted", at: day });
+    await events.insertOne({
+      requestRef: uuid(40),
+      kind: "step_decided",
+      stepKind: "manager",
+      at: day,
+    });
+    // The outbox holds ids and kinds, never answers.
+    for (const bad of [{ kind: "edited" }, { values: { kind: "annual" } }, { requestId: "r" }]) {
+      await expect(
+        events.insertOne({ requestRef: uuid(40), kind: "submitted", at: day, ...bad }),
+      ).rejects.toMatchObject(refused);
+    }
+
+    const daily = db.root.collection<Document>(collections.dailyCounts);
+    await daily.insertOne({ _id: "a".repeat(64) as never, count: 1, expiresAt: day });
+    await expect(
+      daily.insertOne({ _id: uuid(1) as never, count: 1, expiresAt: day }),
+    ).rejects.toMatchObject(refused);
+  });
+
+  it("indexes the queues and lookups, and deletes by TTL only drafts, answers, notes and counts", async () => {
+    const db = await freshDatabase("request_indexes", migrations);
+    const names = async (name: string) =>
+      (await db.root.collection(name).indexes()).map((index) => index.name).sort();
+    const ttl = async (name: string) =>
+      (await db.root.collection(name).indexes())
+        .filter((index) => index.expireAfterSeconds !== undefined)
+        .map((index) => [index.key, index.expireAfterSeconds]);
+    for (const name of [
+      collections.requestDrafts,
+      collections.requestAnswers,
+      collections.requestNotes,
+      collections.dailyCounts,
+    ]) {
+      expect(await ttl(name)).toEqual([[{ expiresAt: 1 }, 0]]);
+    }
+    for (const name of [
+      collections.forms,
+      collections.formVersions,
+      collections.requestRecords,
+      collections.requestDecisions,
+      collections.requests,
+      collections.requestEvents,
+    ]) {
+      expect(await ttl(name)).toEqual([]);
+    }
+    expect(await names(collections.forms)).toEqual(["_id_", "slug_unique"]);
+    expect(await names(collections.formVersions)).toEqual(["_id_", "formId_number"]);
+    expect(await names(collections.requestDrafts)).toEqual([
+      "_id_",
+      "expiresAt_ttl",
+      "ownerId_formId",
+    ]);
+    expect(await names(collections.requestNotes)).toEqual(["_id_", "expiresAt_ttl", "requestId"]);
+    expect(await names(collections.requestDecisions)).toEqual([
+      "_id_",
+      "deciderPersonId_at",
+      "requestId_stepIndex",
+    ]);
+    expect(await names(collections.requests)).toEqual([
+      "_id_",
+      "currentKind_requesterPersonId_submittedAt",
+      "currentKind_submittedAt",
+      "requesterId_submitKey",
+      "requesterId_submittedAt",
+      "requesterPersonId_submittedAt",
+      "state_submittedAt",
+    ]);
+    expect(await names(collections.requestRecords)).toEqual(["_id_"]);
+    expect(await names(collections.requestEvents)).toEqual(["_id_"]);
+  });
+
+  it("lets an audit event name a request or a form, keeps older events valid, and changes nothing again", async () => {
+    const db = await freshDatabase(
+      "requests_audit",
+      migrations.filter((migration) => migration.id <= 22),
+    );
+    const audit = db.root.collection(collections.auditEvents);
+    const event = (type: string, id: unknown) => ({
+      at: day,
+      actor: { kind: "cli" },
+      action: "forms.published",
+      target: { type, id },
+      before: null,
+      after: null,
+      requestId: "r",
+    });
+    await expect(audit.insertOne(event("request", uuid(40)))).rejects.toMatchObject(refused);
+    await audit.insertOne(event("question_group", uuid(6)));
+
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [23] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [] });
+    await formsAndRequestsMigration.up(db.root);
+
+    await audit.insertOne(event("request", uuid(40)));
+    await audit.insertOne(event("form", (await idFactory(db.root))()));
+    await audit.insertOne(event("question_group", uuid(7)));
+    await expect(audit.insertOne(event("draft", uuid(40)))).rejects.toMatchObject(refused);
+    expect(await audit.countDocuments()).toBe(4);
   });
 });
 
