@@ -1,0 +1,140 @@
+import { describe, expect, it } from "vitest";
+
+import { checkDefinition, fieldCaps, type Field, type FormDefinition } from "./fields";
+import { addressChange, equipmentRequest, leaveRequest, sampleForms } from "./samples";
+
+const base: FormDefinition = {
+  slug: "sample",
+  title: "Sample",
+  description: "A sample form.",
+  audiences: ["all"],
+  chain: ["hr"],
+  fields: [{ key: "name", label: "Name", type: "text", required: true, maxLength: 50 }],
+};
+
+const withField = (field: Record<string, unknown>): FormDefinition => ({
+  ...base,
+  fields: [field as Field],
+});
+
+describe("the sample forms", () => {
+  it("each pass the definition check", () => {
+    for (const form of sampleForms) expect(checkDefinition(form), form.slug).toEqual([]);
+  });
+
+  it("send leave and equipment to the manager first, and an address change to HR only", () => {
+    expect(leaveRequest.chain).toEqual(["manager", "hr"]);
+    expect(equipmentRequest.chain).toEqual(["manager", "hr"]);
+    expect(addressChange.chain).toEqual(["hr"]);
+  });
+
+  it("say on every long-text field that sensitive detail isn't asked for", () => {
+    const longText = sampleForms
+      .flatMap((form) => form.fields)
+      .filter((f) => f.type === "longText");
+    expect(longText.length).toBeGreaterThan(0);
+    for (const field of longText) expect(field.help).toMatch(/medical or other sensitive details/);
+  });
+
+  it("have distinct slugs", () => {
+    expect(new Set(sampleForms.map((form) => form.slug)).size).toBe(sampleForms.length);
+  });
+});
+
+describe("the definition check refuses", () => {
+  it.each([
+    ["a slug with capitals", { ...base, slug: "Leave" }, "slug"],
+    ["a one-character slug", { ...base, slug: "a" }, "slug"],
+    ["a slug with a trailing dash", { ...base, slug: "leave-" }, "slug"],
+    ["no audiences", { ...base, audiences: [] }, "audiences"],
+    ["a repeated audience", { ...base, audiences: ["all", "all"] }, "audiences"],
+    ["a chain HR then manager", { ...base, chain: ["hr", "manager"] }, "chain"],
+    ["a manager-only chain", { ...base, chain: ["manager"] }, "chain"],
+    ["no fields", { ...base, fields: [] }, "fields count"],
+    [
+      "more fields than the cap",
+      {
+        ...base,
+        fields: Array.from({ length: fieldCaps.fields + 1 }, (_, index) => ({
+          key: `f${index}`,
+          label: "F",
+          type: "checkbox",
+          required: false,
+        })),
+      },
+      "fields count",
+    ],
+    ["an empty title", { ...base, title: " " }, "title"],
+  ] as [string, unknown, string][])("%s", (_, definition, problem) => {
+    expect(checkDefinition(definition as FormDefinition)).toContain(problem);
+  });
+
+  it.each([
+    ["a key that isn't a plain name", { key: "first name" }, "key is not a plain name"],
+    ["a prototype key", { key: "__proto__" }, "key is not a plain name"],
+    ["text longer than its cap", { maxLength: fieldCaps.text + 1 }, "maxLength out of range"],
+    [
+      "long text without help",
+      { type: "longText", maxLength: 100, help: undefined },
+      "long text needs help text",
+    ],
+    [
+      "long text past its cap",
+      { type: "longText", maxLength: fieldCaps.longText + 1, help: "No details." },
+      "maxLength out of range",
+    ],
+    [
+      "a date window past two years",
+      { type: "date", minDaysAhead: 0, maxDaysAhead: fieldCaps.daysAhead + 1 },
+      "day window out of range",
+    ],
+    [
+      "a date window the wrong way round",
+      { type: "date", minDaysAhead: 5, maxDaysAhead: 1 },
+      "day window out of range",
+    ],
+    [
+      "a range with no span",
+      { type: "dateRange", minDaysAhead: 0, maxDaysAhead: 30, maxSpanDays: 0 },
+      "maxSpanDays out of range",
+    ],
+    ["integer bounds the wrong way round", { type: "integer", min: 5, max: 1 }, "integer bounds"],
+    ["fractional integer bounds", { type: "integer", min: 0.5, max: 1 }, "integer bounds"],
+    [
+      "a choice with one option",
+      { type: "choice", options: [{ value: "a", label: "A" }] },
+      "options count",
+    ],
+    [
+      "a choice with a repeated option",
+      {
+        type: "choice",
+        options: [
+          { value: "a", label: "A" },
+          { value: "a", label: "Again" },
+        ],
+      },
+      "duplicate option",
+    ],
+    ["an unknown type", { type: "file" }, "unknown type"],
+  ] as [string, Record<string, unknown>, string][])("%s", (_, change, problem) => {
+    const field = {
+      key: "name",
+      label: "Name",
+      type: "text",
+      required: true,
+      maxLength: 50,
+      ...change,
+    };
+    expect(checkDefinition(withField(field)).join("\n")).toContain(problem);
+  });
+
+  it("a repeated field key", () => {
+    const field = { key: "name", label: "Name", type: "text", required: true, maxLength: 50 };
+    expect(checkDefinition({ ...base, fields: [field, field] as Field[] })).toContain(
+      "field 2: duplicate key",
+    );
+  });
+});
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
