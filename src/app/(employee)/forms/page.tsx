@@ -1,13 +1,27 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
+import { DiscardDraft } from "@/components/forms/discard-draft";
+import styles from "@/components/forms/forms.module.css";
 import { PageHeader } from "@/components/ui/page-header";
-import { PlaceholderNotice } from "@/components/ui/placeholder-notice";
 import { requireEmployeeAccess } from "@/lib/auth/session";
+import { listForms } from "@/lib/data/access/forms";
+import { myDrafts } from "@/lib/data/access/request-changes";
+
+import { discardDraftAction } from "./actions";
 
 export const metadata: Metadata = { title: "Forms" };
 
+/*
+ * The forms the member may use, with a note on any they have a draft of. A draft of a form that
+ * was retired or is no longer for them is listed apart: it can't be submitted, but its answers are
+ * theirs, so it can always be discarded.
+ */
 export default async function FormsPage() {
-  await requireEmployeeAccess();
+  const { capabilities } = await requireEmployeeAccess();
+  const [forms, drafts] = await Promise.all([listForms(capabilities), myDrafts(capabilities)]);
+  const drafted = new Set(drafts.filter((draft) => draft.usable).map((draft) => draft.slug));
+  const stranded = drafts.filter((draft) => !draft.usable);
 
   return (
     <>
@@ -15,13 +29,47 @@ export default async function FormsPage() {
         title="Forms"
         description="Find the HR forms available to you and submit them online."
       />
-      <PlaceholderNotice
-        plannedCapabilities={[
-          "A catalog of the forms you are permitted to use",
-          "Saving a draft and returning to it later",
-          "Submission with a confirmation receipt",
-        ]}
-      />
+      {forms.length === 0 ? (
+        <p>There are no forms for you to fill in at the moment.</p>
+      ) : (
+        <ul className={styles.list}>
+          {forms.map((form) => (
+            <li key={form.slug}>
+              <Link href={`/forms/${form.slug}`} prefetch={false}>
+                {form.title}
+              </Link>
+              {form.description ? <span className={styles.meta}>{form.description}</span> : null}
+              {drafted.has(form.slug) ? (
+                <span className={styles.meta}>You have a saved draft.</span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {stranded.length > 0 ? (
+        <section aria-labelledby="stranded-drafts">
+          <h2 id="stranded-drafts">Drafts you can no longer submit</h2>
+          <p>
+            These forms were retired or are no longer available to you. Your saved answers are kept
+            until they expire, or you can discard them now.
+          </p>
+          <ul className={styles.list}>
+            {stranded.map((draft) => (
+              <li key={draft.formId}>
+                <span>{draft.title}</span>
+                <span className={styles.meta}>Can&apos;t be submitted</span>
+                <DiscardDraft
+                  formId={draft.formId}
+                  version={draft.version}
+                  label={`Discard your draft of ${draft.title}`}
+                  action={discardDraftAction}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </>
   );
 }

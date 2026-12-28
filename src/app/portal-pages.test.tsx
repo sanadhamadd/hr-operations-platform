@@ -5,9 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import ChatPage from "@/app/(employee)/chat/page";
-import FormsPage from "@/app/(employee)/forms/page";
 import EmployeeLayout from "@/app/(employee)/layout";
-import RequestsPage from "@/app/(employee)/requests/page";
 import AdminLayout from "@/app/admin/layout";
 import AdminIndexPage from "@/app/admin/page";
 import QuestionsPage from "@/app/admin/questions/page";
@@ -31,8 +29,6 @@ type AsyncPage = () => Promise<ReactElement>;
 
 const employeePages: Record<string, AsyncPage> = {
   "/chat": ChatPage,
-  "/forms": FormsPage,
-  "/requests": RequestsPage,
 };
 
 const adminPages: Record<string, AsyncPage> = {
@@ -40,8 +36,11 @@ const adminPages: Record<string, AsyncPage> = {
 };
 
 const pagesByHref = { ...employeePages, ...adminPages };
-// The People, Policies and FAQ pages read data, so their own tests beside them cover them.
+// The People, Policies, FAQ, Forms and My Requests pages read data, so their own tests beside them
+// cover them.
 const coveredElsewhere = [
+  "/forms",
+  "/requests",
   "/admin/people",
   "/admin/policies",
   "/admin/faq",
@@ -87,7 +86,9 @@ describe("portal pages", () => {
       [
         "(employee)/chat/page.tsx",
         "(employee)/forms/page.tsx",
+        "(employee)/forms/[slug]/page.tsx",
         "(employee)/requests/page.tsx",
+        "(employee)/requests/[id]/page.tsx",
         "(employee)/questions/page.tsx",
         "(employee)/policies/page.tsx",
         "(employee)/policies/[slug]/page.tsx",
