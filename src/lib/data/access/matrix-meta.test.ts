@@ -67,7 +67,7 @@ const writeModules: Record<string, readonly string[]> = {
  * filters from it, and their matrix entries check the result for every viewer kind.
  */
 const ruleModules: Record<string, readonly string[]> = {
-  audiences: ["readerAudiences"],
+  audiences: ["formAudiences", "readerAudiences"],
 };
 const moduleNames = readdirSync(accessDirectory)
   .filter((file) => /\.ts$/.test(file) && !/\.test\.ts$/.test(file))

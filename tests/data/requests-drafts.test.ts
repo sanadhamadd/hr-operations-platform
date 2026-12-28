@@ -13,7 +13,8 @@ import {
   type RequestService,
 } from "@/lib/data/internal/privileged/request-service";
 import { userNames } from "@/lib/data/internal/setup";
-import { leaveRequest } from "@/lib/forms/samples";
+import type { FormDefinition } from "@/lib/forms/fields";
+import { addressChange, leaveRequest } from "@/lib/forms/samples";
 
 import { addMember, addOrg, useAppDatabase, type Org } from "./access/fixtures";
 import type { TestDatabase } from "./support";
@@ -55,6 +56,7 @@ type Published = { formId: string; versionId: string };
 async function publish(
   audiences: readonly string[],
   status: "active" | "retired" = "active",
+  definition: FormDefinition = leaveRequest,
 ): Promise<Published> {
   const formId = org.newId();
   const versionId = org.newId();
@@ -66,7 +68,7 @@ async function publish(
     description: leaveRequest.description,
     audiences: [...audiences],
     chain: [...leaveRequest.chain],
-    fields: structuredClone(leaveRequest.fields),
+    fields: structuredClone(definition.fields),
     publishedAt: start,
   } as Document);
   await root.collection(collections.forms).insertOne({
@@ -181,6 +183,23 @@ describe("saving a draft", () => {
     expect((await draftOf(employee, form))?.values).toEqual({ note: "Back on Monday." });
   });
 
+  it("keeps a draft with a required box not yet ticked, dropping only that box", async () => {
+    const service = serviceAt({ at: start });
+    const form = await publish(["all"], "active", addressChange);
+    const values = Object.fromEntries(
+      addressChange.fields
+        .filter((field) => field.type === "text" && field.required)
+        .map((field) => [field.key, "1 Example Street"]),
+    );
+    await service.saveDraft(as(employee), {
+      ...form,
+      formVersionId: form.versionId,
+      values: { ...values, confirmed: false },
+      version: null,
+    });
+    expect((await draftOf(employee, form))?.values).toEqual(values);
+  });
+
   it("refuses a value a submit would refuse for what it is, naming the field and never the value", async () => {
     const service = serviceAt({ at: start });
     const form = await publish(["all"]);
@@ -211,6 +230,28 @@ describe("saving a draft", () => {
       "invalid_input",
     );
     expect(error.problems).toEqual({ "": "unknown_field" });
+  });
+
+  it("refuses an answers object with more keys than the form has fields before checking them", async () => {
+    const service = serviceAt({ at: start });
+    const form = await publish(["all"]);
+    const huge = Object.fromEntries(
+      Array.from({ length: 10_000 }, (_, index) => [`k${index}`, "x"]),
+    );
+    const oneTooMany = { ...complete, note: "Hi", extra: "x" };
+    for (const values of [huge, oneTooMany]) {
+      const error = await refused(
+        service.saveDraft(as(employee), {
+          ...form,
+          formVersionId: form.versionId,
+          values,
+          version: null,
+        }),
+        "invalid_input",
+      );
+      expect(error.problems).toEqual({ "": "unknown_field" });
+    }
+    expect(await draftOf(employee, form)).toBeNull();
   });
 
   it("sets the draft to expire 30 days after its last save", async () => {
@@ -361,6 +402,26 @@ describe("the daily save limit", () => {
     expect(await countOf(member, "2027-03-02")).toBe(1);
   });
 
+  it("counts a chain of quick saves from the last counted one, so autosave can't avoid the limit", async () => {
+    const member = await addMember(root, org);
+    const clock = { at: start };
+    const service = serviceAt(clock);
+    const form = await publish(["all"]);
+    const input = { ...form, formVersionId: form.versionId, values: {} };
+    // A save every four seconds: each is under five seconds after the one before it, but the
+    // third, fifth and seventh are five or more after the last counted save.
+    for (let index = 0; index < 7; index++) {
+      clock.at = seconds(index * 4);
+      await service.saveDraft(as(member), { ...input, version: index === 0 ? null : index });
+    }
+    expect(await countOf(member, "2027-03-01")).toBe(4);
+    const draft = await draftOf(member, form);
+    expect(draft?.version).toBe(7);
+    // The last counted save was at 24 seconds, the last save too; the expiry follows every save.
+    expect(draft?.updatedAt).toEqual(seconds(24));
+    expect(draft?.expiresAt).toEqual(new Date(seconds(24).getTime() + draftLifetimeMs));
+  });
+
   it("never lets concurrent saves at the limit's edge both pass, over 20 rounds", async () => {
     const service = serviceAt({ at: start }, 1);
     const forms = await Promise.all([publish(["all"]), publish(["all"])]);
@@ -425,12 +486,27 @@ describe("who may save", () => {
     );
   });
 
-  it("lets a member use their department's form, a manager a managers form, and HR any active form", async () => {
+  it("lets a member use their department's form and a manager a managers form", async () => {
     const service = serviceAt({ at: start });
     await saveTo(service, colleague, payroll);
     await saveTo(service, manager, managers);
-    await saveTo(service, hr, otherDepartment);
-    expect(await draftOf(hr, otherDepartment)).not.toBeNull();
+    expect(await draftOf(colleague, payroll)).not.toBeNull();
+    expect(await draftOf(manager, managers)).not.toBeNull();
+  });
+
+  it("gives HR no wildcard: only the forms for everyone, their department or HR", async () => {
+    const service = serviceAt({ at: start });
+    const hrOnly = await publish(["hr"]);
+    for (const form of [otherDepartment, managers]) {
+      const error = await refused(saveTo(service, hr, form), "not_found");
+      expect(error.message).toBe("No such form.");
+      expect(await draftOf(hr, form)).toBeNull();
+    }
+    await saveTo(service, hr, hrOnly);
+    await saveTo(service, hr, everyone);
+    // The HR audience is HR's alone: a manager or an employee can't use that form.
+    await refused(saveTo(service, manager, hrOnly), "not_found");
+    await refused(saveTo(service, colleague, hrOnly), "not_found");
   });
 
   it("refuses a form version that is no longer current as form_changed", async () => {
@@ -459,6 +535,64 @@ describe("who may save", () => {
       values: complete,
       version: 1,
     });
+  });
+
+  it("shows a draft saved on an older version for review, and moves it to the current one on save", async () => {
+    const service = serviceAt({ at: start });
+    const form = await publish(["all"]);
+    await service.saveDraft(as(employee), {
+      ...form,
+      formVersionId: form.versionId,
+      values: { leaveType: "annual" },
+      version: null,
+    });
+    expect(await service.myDraft(as(employee), form.formId)).toMatchObject({
+      formVersionId: form.versionId,
+      needsReview: false,
+    });
+    const next = await republish(form);
+    // The values are still the older version's until the member saves on the new one.
+    expect(await service.myDraft(as(employee), form.formId)).toMatchObject({
+      formVersionId: form.versionId,
+      needsReview: true,
+      values: { leaveType: "annual" },
+    });
+    await service.saveDraft(as(employee), {
+      ...form,
+      formVersionId: next,
+      values: complete,
+      version: 1,
+    });
+    expect(String((await draftOf(employee, form))?.formVersionId)).toBe(next);
+    expect(await service.myDraft(as(employee), form.formId)).toMatchObject({
+      formVersionId: next,
+      needsReview: false,
+      values: complete,
+      version: 2,
+    });
+  });
+
+  it("reads no draft of a form the member may no longer use, and still lets them discard it", async () => {
+    const service = serviceAt({ at: start });
+    for (const change of ["retired", "audience"] as const) {
+      const form = await publish(["all"]);
+      await saveTo(service, employee, form);
+      if (change === "retired") {
+        await root
+          .collection(collections.forms)
+          .updateOne({ _id: idOf(form.formId) } as Document, { $set: { status: "retired" } });
+      } else {
+        await root
+          .collection(collections.formVersions)
+          .updateOne({ _id: idOf(form.versionId) } as Document, {
+            $set: { audiences: ["managers"] },
+          });
+      }
+      expect(await service.myDraft(as(employee), form.formId)).toBeNull();
+      // Their own answers are theirs to remove, whatever the form now is.
+      await service.discardDraft(as(employee), form.formId, 1);
+      expect(await draftOf(employee, form)).toBeNull();
+    }
   });
 
   it("never reads or changes another member's draft", async () => {

@@ -25,8 +25,8 @@ const commandLineUrls = [
   "MONGODB_RETENTION_URL",
 ];
 
-/** The users those connection strings sign in as. */
-const commandLineUsers = ["hr-provisioner", "hr-indexer", "hr-forms", "hr-retention"];
+/** The application user, as setup.ts creates it; a test keeps the two equal. */
+export const appUser = "hr-app";
 
 /**
  * The user a connection string signs in as, percent-decoded, or null when it names none. Read from
@@ -56,8 +56,11 @@ export function getDatabase(env: Record<string, string | undefined> = process.en
   // The command-line credentials belong in .env.data alone: the provisioner's grants people.manage,
   // the indexer's writes the searchable chunks, the form publisher's is the only writer of forms,
   // and the retention command's dates answers for deletion. Any of them in the application's
-  // environment (say, copied into .env.local) is refused, so the application never starts with it,
-  // and so is one pasted into MONGODB_URL itself.
+  // environment (say, copied into .env.local) is refused at the first data read, before anything
+  // connects. MONGODB_URL itself must sign in as the application user: any other user, a
+  // command-line one or a web-held writer such as the request or people-admin user, is refused,
+  // so the reads never run with a writer's privileges. A URL naming no user has no credentials
+  // and no privileges.
   for (const name of commandLineUrls) {
     if (env[name]) {
       throw new Error(
@@ -66,9 +69,10 @@ export function getDatabase(env: Record<string, string | undefined> = process.en
       );
     }
   }
-  if (commandLineUsers.includes(urlUser(env.MONGODB_URL) ?? "")) {
+  const user = urlUser(env.MONGODB_URL);
+  if (user !== null && user !== appUser) {
     throw new Error(
-      "MONGODB_URL connects as a command-line user; the application uses the application user.",
+      "MONGODB_URL connects as another database user; the application uses the application user.",
     );
   }
   const key = createHash("sha256")

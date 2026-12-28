@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-const { getDatabase, urlUser } = await import("./client");
+const { appUser, getDatabase, urlUser } = await import("./client");
+const { userNames } = await import("./setup");
 
 // Local URLs only: creating a client parses its settings and never connects.
 const settings = (port: number, database: string) => ({
@@ -48,18 +49,25 @@ describe("getDatabase", () => {
     }
   });
 
-  it("refuses a command-line user's connection string pasted into MONGODB_URL", () => {
+  it("refuses any user but the application user in MONGODB_URL", () => {
     const base = settings(27107, "cache_g");
-    for (const user of ["hr-provisioner", "hr-indexer", "hr-forms", "hr-retention", "hr%2Dforms"]) {
+    const others = Object.values(userNames).filter((user) => user !== appUser);
+    for (const user of [...others, "hr%2Dforms", "hr-app2", "HR-APP", "root"]) {
       const url = `mongodb://${user}:secret@127.0.0.1:27107,127.0.0.1:27108/?authSource=cache_g`;
       const env = { ...base, MONGODB_URL: url };
-      expect(() => getDatabase(env)).toThrow(/MONGODB_URL connects as a command-line user/);
+      expect(() => getDatabase(env)).toThrow(/MONGODB_URL connects as another database user/);
       expect(() => getDatabase(env)).not.toThrow(/secret/);
+      expect(() => getDatabase(env)).not.toThrow(new RegExp(user));
     }
+    expect(others).toEqual(expect.arrayContaining(["hr-requests", "hr-people-admin", "hr-admin"]));
     // The application user, and a password that happens to look like a user, still connect.
     expect(() => getDatabase(base)).not.toThrow();
     const lookalike = "mongodb://hr-app:hr-forms@127.0.0.1:27107/?authSource=cache_g";
     expect(() => getDatabase({ ...base, MONGODB_URL: lookalike })).not.toThrow();
+  });
+
+  it("names the application user as setup creates it", () => {
+    expect(appUser).toBe(userNames.app);
   });
 
   it("reads the user from a connection string, whatever its hosts", () => {

@@ -5,6 +5,7 @@ import { ObjectId, type MongoClient } from "mongodb";
 import type { Answers, Field } from "@/lib/forms/fields";
 import { utcDayOf, validateAnswers, wholeForm, type ProblemCode } from "@/lib/forms/validate";
 
+import { formAudiencesFor, matchesForm } from "../audience-match";
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import type { ActingUser } from "./people-service";
@@ -50,14 +51,24 @@ const fail = (
 export type Draft = {
   draftId: string;
   formId: string;
+  /** The form version the values were last saved on. */
   formVersionId: string;
+  /**
+   * True when the form has been republished since: the values belong to an older version, so the
+   * page shows them on the current one for the member to review before saving or submitting.
+   */
+  needsReview: boolean;
   values: Answers;
   version: number;
+  /** The last counted save: at most uncountedSaveMs before the latest save. */
   updatedAt: Date;
 };
 
 export type RequestService = {
-  /** The acting member's own draft of the form, or null; an expired draft is null. */
+  /**
+   * The acting member's own draft of a form they may still use, or null. An expired draft, or one
+   * of a form that is retired or no longer for this member, is null: the same check as a save.
+   */
   myDraft(user: ActingUser, formId: string): Promise<Draft | null>;
   /**
    * Saves the acting member's draft of a form they may use, on its current version. `version` is
@@ -74,7 +85,7 @@ export type RequestService = {
 const dayMs = 86_400_000;
 /** How long a draft is kept after its last save. */
 export const draftLifetimeMs = 30 * dayMs;
-/** Saves this close to the draft's last save aren't counted against the daily limit. */
+/** Saves this close to the draft's last counted save aren't counted against the daily limit. */
 export const uncountedSaveMs = 5_000;
 /** Each member's counted draft saves per UTC day. */
 export const defaultDailySaveLimit = 200;
@@ -120,14 +131,12 @@ async function loadMember(tx: RequestTx, user: ActingUser): Promise<Member> {
 }
 
 /**
- * Whether the member may use a form with these audiences: "all", their department, or
- * "managers" while they manage; HR may use every form. The same rule as for reading FAQs.
+ * Whether the member may use a form with these audiences, by the shared form audience rule: "all",
+ * their department, "managers" for a manager, "hr" for an HR member. HR have no wildcard here, so
+ * nobody can draft a form the reads would hide from them.
  */
 function mayUse(member: Member, audiences: readonly string[]): boolean {
-  if (member.role === "hr") return true;
-  const own = ["all", ...(member.departmentId ? [member.departmentId] : [])];
-  if (member.role === "manager") own.push("managers");
-  return audiences.some((audience) => own.includes(audience));
+  return matchesForm(formAudiencesFor(member), audiences);
 }
 
 /**
@@ -135,6 +144,11 @@ function mayUse(member: Member, audiences: readonly string[]): boolean {
  * retired or not for this member is not_found alike, so none can be told apart.
  */
 async function usableForm(tx: RequestTx, member: Member, formId: string) {
+  return (await findUsableForm(tx, member, formId)) ?? fail("not_found", "No such form.");
+}
+
+/** As usableForm, with null for a form the member can't use. */
+async function findUsableForm(tx: RequestTx, member: Member, formId: unknown) {
   const id = idOf(formId);
   const form = id
     ? await tx.forms.findOne({ _id: id }, { projection: { status: 1, current: 1 } })
@@ -146,9 +160,7 @@ async function usableForm(tx: RequestTx, member: Member, formId: string) {
           { projection: { audiences: 1, fields: 1 } },
         )
       : null;
-  if (!form || !version || !mayUse(member, version.audiences as string[])) {
-    return fail("not_found", "No such form.");
-  }
+  if (!form || !version || !mayUse(member, version.audiences as string[])) return null;
   return {
     formId: id!,
     versionId: String(form.current.versionId),
@@ -166,6 +178,17 @@ const unfinished: ReadonlySet<ProblemCode> = new Set(["required", "must_confirm"
  * value a submit would refuse for what it is.
  */
 function draftValues(fields: readonly Field[], input: unknown, today: string): Answers {
+  // A valid draft has at most one key per field: anything larger is refused before it is walked.
+  if (input !== null && typeof input === "object") {
+    let keys = 0;
+    for (const key in input) {
+      if (Object.hasOwn(input, key) && ++keys > fields.length) {
+        return fail("invalid_input", "Some answers aren't accepted.", {
+          [wholeForm]: "unknown_field",
+        });
+      }
+    }
+  }
   const first = validateAnswers(fields, input, today);
   if (first.ok) return first.values;
   const keys = Object.keys(first.problems);
@@ -264,14 +287,15 @@ export function createRequestService({
     async myDraft(user, formId) {
       return transact(async (tx) => {
         const member = await loadMember(tx, user);
-        const id = idOf(formId);
-        if (!id) return null;
-        const draft = await liveDraft(tx, member.authUserId, id, now());
+        const form = await findUsableForm(tx, member, formId);
+        if (!form) return null;
+        const draft = await liveDraft(tx, member.authUserId, form.formId, now());
         if (!draft) return null;
         return {
           draftId: String(draft._id),
           formId: String(draft.formId),
           formVersionId: String(draft.formVersionId),
+          needsReview: String(draft.formVersionId) !== form.versionId,
           values: draft.values as Answers,
           version: Number(draft.version),
           updatedAt: draft.updatedAt as Date,
@@ -306,8 +330,10 @@ export function createRequestService({
               fail("conflict", "The draft changed in another window; open it again.");
             }
 
-            // A save soon after the last one isn't counted, so autosave locks no one out. Every
-            // counted save of the day writes one document, so saves at the limit's edge conflict.
+            // A save soon after the last counted one isn't counted, so autosave locks no one out.
+            // updatedAt moves only on a counted save, so a chain of quick saves can't stay
+            // uncounted forever. Every counted save of the day writes one document, so saves at
+            // the limit's edge conflict.
             const counted =
               !live || at.getTime() - (live.updatedAt as Date).getTime() >= uncountedSaveMs;
             if (counted) {
@@ -329,9 +355,19 @@ export function createRequestService({
 
             const expiresAt = new Date(at.getTime() + draftLifetimeMs);
             if (live) {
+              // The values were checked against the current version, so the draft now names it,
+              // even when it was last saved on an older one (the page showed it for review).
               const { modifiedCount } = await tx.requestDrafts.updateOne(
                 { _id: live._id, version },
-                { $set: { values, updatedAt: at, expiresAt }, $inc: { version: 1 } },
+                {
+                  $set: {
+                    values,
+                    formVersionId: idOf(form.versionId),
+                    expiresAt,
+                    ...(counted ? { updatedAt: at } : {}),
+                  },
+                  $inc: { version: 1 },
+                },
               );
               if (modifiedCount !== 1) fail("conflict", "The draft changed; open it again.");
               return { draftId: String(live._id), version: Number(version) + 1 };
