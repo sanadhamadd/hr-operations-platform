@@ -16,6 +16,11 @@
   padding: 0.4rem 0.5rem;
 }
 
+.fields {
+  display: grid;
+  gap: 1.25rem;
+}
+
 .range {
   display: flex;
   gap: 0.5rem;

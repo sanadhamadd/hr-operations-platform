@@ -4,8 +4,9 @@ import { randomUUID } from "node:crypto";
 
 import { redirect } from "next/navigation";
 
-import { postedAnswers } from "@/components/forms/posted";
+import { postedAnswers, type Posted } from "@/components/forms/posted";
 import type { DraftResult, DraftState } from "@/components/forms/types";
+import type { Answers } from "@/lib/forms/fields";
 import { sameOriginAction } from "@/lib/auth/request-origin";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import { getForm } from "@/lib/data/access/forms";
@@ -61,13 +62,14 @@ export async function saveDraftAction(_previous: unknown, form: FormData): Promi
   let draft: DraftState;
   let formId: string;
   let submitKey: string | undefined;
-  let halfRanges: string[];
+  let posted: Posted | undefined;
+  // The member's own answers as posted, returned with every result once read.
+  const values = () => (posted ? { values: posted.values as Answers } : {});
   try {
     const opened = await getForm(capabilities, form.get("slug"));
     if (!opened) return { kind: "not_found" };
     if (form.get("formVersionId") !== opened.versionId) return { kind: "form_changed" };
-    const posted = postedAnswers(opened.fields, form);
-    halfRanges = posted.halfRanges;
+    posted = postedAnswers(opened.fields, form);
     formId = opened.formId;
     const saved = await saveDraft(capabilities, {
       formId,
@@ -78,15 +80,19 @@ export async function saveDraftAction(_previous: unknown, form: FormData): Promi
     draft = { version: saved.version };
     submitKey = saved.submitKey;
   } catch (error) {
-    return refusal(error, "draft save");
+    const refused = refusal(error, "draft save");
+    return { ...refused, ...values() } as DraftResult;
   }
-  if (form.get("intent") !== "submit") return { kind: "saved", draft, halfRanges };
+  const { halfRanges } = posted;
+  if (form.get("intent") !== "submit") {
+    return { kind: "saved", draft, halfRanges, values: posted.values as Answers };
+  }
 
   let requestId: string;
   try {
     // A save that creates the draft returns its key; a later save doesn't, so it is read back.
     submitKey ??= (await myDraft(capabilities, formId))?.submitKey;
-    if (!submitKey) return { kind: "form_changed", draft };
+    if (!submitKey) return { kind: "form_changed", draft, ...values() };
     ({ requestId } = await submitDraft(
       capabilities,
       { formId, submitKey, version: draft.version },
@@ -95,8 +101,8 @@ export async function saveDraftAction(_previous: unknown, form: FormData): Promi
   } catch (error) {
     const refused = refusal(error, "submit");
     return refused.kind === "invalid"
-      ? { ...refused, draft, halfRanges }
-      : ({ ...refused, draft } as DraftResult);
+      ? { ...refused, draft, halfRanges, ...values() }
+      : ({ ...refused, draft, ...values() } as DraftResult);
   }
   // Outside the try: a redirect ends the action by throwing.
   redirect(`/requests/${requestId}`);

@@ -4,7 +4,7 @@ import { useActionState } from "react";
 
 import type { Answers, Field } from "@/lib/forms/fields";
 
-import { problemWords } from "./posted";
+import { answerName, problemWords } from "./posted";
 import type { DraftResult, DraftState } from "./types";
 import styles from "./forms.module.css";
 
@@ -20,7 +20,7 @@ const resultWords: Partial<Record<DraftResult["kind"], string>> = {
   forbidden: "This page was opened from another site. Reload it and try again.",
 };
 
-/** The value a field shows: what was just posted is kept by the browser; this is the saved one. */
+/** The text a field starts with: the answer last posted, or the saved one. */
 function savedText(value: Answers[string] | undefined): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
@@ -32,28 +32,30 @@ function FieldInput({ field, value }: { field: Field; value: Answers[string] | u
       return (
         <textarea
           id={id}
-          name={field.key}
+          name={answerName(field.key)}
           maxLength={field.maxLength}
           defaultValue={savedText(value)}
           rows={5}
         />
       );
     case "date":
-      return <input id={id} name={field.key} type="date" defaultValue={savedText(value)} />;
+      return (
+        <input id={id} name={answerName(field.key)} type="date" defaultValue={savedText(value)} />
+      );
     case "dateRange": {
       const range = typeof value === "object" && value !== null ? value : null;
       return (
         <span className={styles.range}>
           <input
             id={id}
-            name={`${field.key}.start`}
+            name={`${answerName(field.key)}.start`}
             type="date"
             aria-label={`${field.label}: first day`}
             defaultValue={range?.start ?? ""}
           />
           <span aria-hidden="true">to</span>
           <input
-            name={`${field.key}.end`}
+            name={`${answerName(field.key)}.end`}
             type="date"
             aria-label={`${field.label}: last day`}
             defaultValue={range?.end ?? ""}
@@ -65,7 +67,7 @@ function FieldInput({ field, value }: { field: Field; value: Answers[string] | u
       return (
         <input
           id={id}
-          name={field.key}
+          name={answerName(field.key)}
           type="number"
           inputMode="numeric"
           min={field.min}
@@ -76,7 +78,7 @@ function FieldInput({ field, value }: { field: Field; value: Answers[string] | u
       );
     case "choice":
       return (
-        <select id={id} name={field.key} defaultValue={savedText(value)}>
+        <select id={id} name={answerName(field.key)} defaultValue={savedText(value)}>
           <option value="">Choose…</option>
           {field.options.map((option) => (
             <option key={option.value} value={option.value}>
@@ -86,18 +88,34 @@ function FieldInput({ field, value }: { field: Field; value: Answers[string] | u
         </select>
       );
     case "checkbox":
-      return <input id={id} name={field.key} type="checkbox" defaultChecked={value === true} />;
+      return (
+        <input
+          id={id}
+          name={answerName(field.key)}
+          type="checkbox"
+          defaultChecked={value === true}
+        />
+      );
     default:
       return (
         <input
           id={id}
-          name={field.key}
+          name={answerName(field.key)}
           type="text"
           maxLength={field.maxLength}
           defaultValue={savedText(value)}
         />
       );
   }
+}
+
+/** A short fingerprint of the answers shown, to key the fields on. */
+function fingerprint(version: number | undefined, answers: Answers): string {
+  let hash = 0x811c9dc5;
+  for (const char of JSON.stringify(answers)) {
+    hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+  }
+  return `${version ?? 0}-${hash.toString(36)}`;
 }
 
 /**
@@ -134,6 +152,11 @@ export function FormFiller({
   const problems = result?.kind === "invalid" ? result.problems : {};
   const halfRanges = result && "halfRanges" in result ? (result.halfRanges ?? []) : [];
   const message = result ? resultWords[result.kind] : undefined;
+  // What the member last posted wins over the page's saved answers, which are a load behind.
+  const shown = (saved && "values" in saved && saved.values) || values;
+  // React resets a form once its action ends, to each field's default. A new version or new
+  // answers remount the fields, so their defaults are the answers just posted, never stale ones.
+  const generation = fingerprint(current ? current.version : undefined, shown);
 
   return (
     <form action={run} className={styles.form} noValidate>
@@ -153,37 +176,40 @@ export function FormFiller({
         </p>
       ) : null}
 
-      {fields.map((field) => {
-        const problem = problems[field.key];
-        const half = halfRanges.includes(field.key);
-        const help = field.help ? `help-${field.key}` : undefined;
-        const error = problem || half ? `error-${field.key}` : undefined;
-        return (
-          <div key={field.key} className={styles.field}>
-            <label htmlFor={`field-${field.key}`}>
-              {field.label}
-              {field.required ? <span className={styles.required}> (required)</span> : null}
-            </label>
-            {field.help ? (
-              <p id={help} className={styles.help}>
-                {field.help}
-              </p>
-            ) : null}
-            <div aria-describedby={[help, error].filter(Boolean).join(" ") || undefined}>
-              <FieldInput field={field} value={values[field.key]} />
+      <div key={generation} className={styles.fields}>
+        {fields.map((field) => {
+          const problem = problems[field.key];
+          const half = halfRanges.includes(field.key);
+          const help = field.help ? `help-${field.key}` : undefined;
+          const error = problem || half ? `error-${field.key}` : undefined;
+          return (
+            <div key={field.key} className={styles.field}>
+              <label htmlFor={`field-${field.key}`}>
+                {field.label}
+                {field.required ? <span className={styles.required}> (required)</span> : null}
+              </label>
+              {field.help ? (
+                <p id={help} className={styles.help}>
+                  {field.help}
+                </p>
+              ) : null}
+              <div aria-describedby={[help, error].filter(Boolean).join(" ") || undefined}>
+                <FieldInput field={field} value={shown[field.key]} />
+              </div>
+              {half ? (
+                <p id={error} className={styles.error}>
+                  These dates were not saved: a draft keeps a range only with both days. Fill in
+                  both.
+                </p>
+              ) : problem ? (
+                <p id={error} className={styles.error}>
+                  {problemWords[problem]}
+                </p>
+              ) : null}
             </div>
-            {half ? (
-              <p id={error} className={styles.error}>
-                These dates were not saved: a draft keeps a range only with both days. Fill in both.
-              </p>
-            ) : problem ? (
-              <p id={error} className={styles.error}>
-                {problemWords[problem]}
-              </p>
-            ) : null}
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
 
       {problems[""] ? (
         <p role="alert" className={styles.message}>

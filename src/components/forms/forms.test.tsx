@@ -68,14 +68,15 @@ describe("reading a post", () => {
     return form;
   };
 
-  it("reads only the form's own fields, by their keys", () => {
+  it("reads only the form's own fields, by their prefixed keys", () => {
     const { values } = postedAnswers(
       fields,
       post({
-        reason: "Family",
+        "answer.reason": "Family",
+        reason: "not read: no prefix",
         requesterId: "someone",
-        "days.start": "2027-01-04",
-        "days.end": "2027-01-08",
+        "answer.days.start": "2027-01-04",
+        "answer.days.end": "2027-01-08",
       }),
     );
     expect(values).toEqual({
@@ -88,9 +89,20 @@ describe("reading a post", () => {
   it("leaves an empty range out, and names a range with one day as half filled", () => {
     expect(postedAnswers(fields, post({})).halfRanges).toEqual([]);
     expect(postedAnswers(fields, post({})).values).not.toHaveProperty("days");
-    expect(postedAnswers(fields, post({ "days.start": "2027-01-04" })).halfRanges).toEqual([
+    expect(postedAnswers(fields, post({ "answer.days.start": "2027-01-04" })).halfRanges).toEqual([
       "days",
     ]);
+  });
+
+  it("reads a field named like a control from its own answer, not the control", () => {
+    const named = [
+      { key: "version", label: "Version", type: "text", required: true, maxLength: 9 },
+    ];
+    const { values } = postedAnswers(
+      named as Field[],
+      post({ version: "3", "answer.version": "Mine" }),
+    );
+    expect(values).toEqual({ version: "Mine" });
   });
 
   it("has words for every problem, none repeating an answer", () => {
@@ -113,6 +125,7 @@ describe("the form", () => {
       kind: "saved",
       draft: { version: 4 },
       halfRanges: [],
+      values: {},
     });
     expect(hidden(html).version).toBe("4");
     expect(html).toContain("Draft saved.");
@@ -123,6 +136,7 @@ describe("the form", () => {
       kind: "saved",
       draft: { version: 4 },
       halfRanges: ["days"],
+      values: {},
     });
     expect(html).toContain('id="error-days"');
     expect(html).toContain("These dates were not saved");
@@ -137,6 +151,41 @@ describe("the form", () => {
     expect(html).toContain(problemWords.markup);
     expect(html).toContain(problemWords.must_confirm);
     expect(hidden(html).version).toBe("5");
+  });
+
+  it("shows the answers just saved, not the page's older ones", () => {
+    const html = render(
+      { kind: "saved", draft: { version: 4 }, halfRanges: [], values: { reason: "New words" } },
+      { reason: "Old words" },
+    );
+    expect(html).toContain('value="New words"');
+    expect(html).not.toContain("Old words");
+  });
+
+  it("keeps what the member typed after a refused submit", () => {
+    const html = render(
+      {
+        kind: "invalid",
+        problems: { agree: "must_confirm" },
+        draft: { version: 5 },
+        values: { reason: "Typed <b>again</b>", days: { start: "2027-01-04", end: "" } },
+      },
+      { reason: "Saved earlier" },
+    );
+    expect(html).toContain('value="Typed &lt;b&gt;again&lt;/b&gt;"');
+    expect(html).toContain('value="2027-01-04"');
+    expect(html).not.toContain("Saved earlier");
+    const busy = render({ kind: "busy", draft: { version: 5 }, values: { reason: "Kept" } });
+    expect(busy).toContain('value="Kept"');
+  });
+
+  it("posts every answer under answer.<key>", () => {
+    const html = render(null);
+    expect(html).toContain('name="answer.reason"');
+    expect(html).toContain('name="answer.days.start"');
+    expect(html).toContain('name="answer.days.end"');
+    expect(html).toContain('name="answer.agree"');
+    expect(html).not.toMatch(/name="(reason|days\.start|agree)"/);
   });
 
   it("shows saved answers as values, never as markup", () => {

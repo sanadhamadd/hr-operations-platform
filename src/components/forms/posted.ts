@@ -3,9 +3,14 @@ import type { ProblemCode } from "@/lib/forms/validate";
 
 /*
  * How a form's fields travel in a post, and back. Only the fields the form version names are read
- * from a post, by their keys, so nothing else a browser sends ever reaches the validator. A date
- * range posts its two days as `<key>.start` and `<key>.end`; a box posts "on" when ticked.
+ * from a post, by their keys, so nothing else a browser sends ever reaches the validator. Each is
+ * posted as `answer.<key>`, so no field can collide with the form's own controls (slug, version,
+ * intent). A date range posts its two days as `answer.<key>.start` and `answer.<key>.end`; a box
+ * posts "on" when ticked.
  */
+
+/** The name a field's answer is posted under. */
+export const answerName = (key: string) => `answer.${key}`;
 
 export type Posted = {
   /** The answers as the validator takes them: empty text and ranges left out, a box false. */
@@ -23,18 +28,18 @@ export function postedAnswers(fields: readonly Field[], form: FormData): Posted 
   for (const field of fields) {
     switch (field.type) {
       case "dateRange": {
-        const start = text(form.get(`${field.key}.start`));
-        const end = text(form.get(`${field.key}.end`));
+        const start = text(form.get(`${answerName(field.key)}.start`));
+        const end = text(form.get(`${answerName(field.key)}.end`));
         if (start === "" && end === "") break;
         if (start === "" || end === "") halfRanges.push(field.key);
         values[field.key] = { start, end };
         break;
       }
       case "checkbox":
-        values[field.key] = form.get(field.key) === "on";
+        values[field.key] = form.get(answerName(field.key)) === "on";
         break;
       default: {
-        const value = text(form.get(field.key));
+        const value = text(form.get(answerName(field.key)));
         if (value !== "") values[field.key] = value;
       }
     }
