@@ -83,6 +83,8 @@ const answer = (id: string) => ({
       body: "Up to five days carry over.",
     },
   ],
+  // The suggested form, with fields the browser must never see beside its title and page.
+  form: { slug: "leave-request", title: "Request leave", formId: "f1", audiences: ["all"] },
   citations: [
     { kind: "faq", id, version: 4 },
     { kind: "policy_section", policyId, versionId, sectionId: "0123456789abcdef" },
@@ -101,6 +103,7 @@ const shown = (id: string) => ({
       href: "/policies/leave#s-0123456789abcdef",
     },
   ],
+  form: { title: "Request leave", href: "/forms/leave-request" },
 });
 
 beforeEach(() => {
@@ -161,9 +164,23 @@ describe("asking", () => {
     const result = await askAction(null, form({ question: "How much leave?" }));
     expect(result).toEqual(expected);
     expect(JSON.stringify(result)).not.toMatch(
-      /needs_review|score|band|loweredBy|group|count|version|citation|policyId|sectionId|slug/,
+      /needs_review|score|band|loweredBy|group|count|version|citation|policyId|sectionId|slug|formId|audiences/,
     );
     expect(policyReads).not.toHaveBeenCalled();
+  });
+
+  it("sends no form when the answer suggests none the asker may use", async () => {
+    askQuestion.mockResolvedValue({
+      kind: "answered",
+      questionId: "q0",
+      answer: { ...answer("a"), form: null },
+    });
+    const result = await askAction(null, form({ question: "How much leave?" }));
+    expect(result).toEqual({
+      kind: "answered",
+      questionId: "q0",
+      faq: { ...shown("a"), form: null },
+    });
   });
 
   it("sends underReview as a plain boolean, true only for true", async () => {

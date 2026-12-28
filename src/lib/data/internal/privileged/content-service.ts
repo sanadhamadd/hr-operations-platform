@@ -172,6 +172,12 @@ export type FaqInput = {
   audiences: readonly string[];
   phrasings: readonly string[];
   linkedSections: readonly { policyId: string; sectionId: string }[];
+  /**
+   * The id of one active form the FAQ suggests, or null for none. Left out, an edit keeps the
+   * FAQ's current link and a new FAQ has none, so a caller that doesn't know about links never
+   * clears one.
+   */
+  linkedForm?: string | null;
 };
 
 const text = (value: unknown, field: string, max: number): string => {
@@ -726,6 +732,7 @@ export function createContentService({
       return transact(async (tx) => {
         const actor = await loadActor(tx, user);
         await checkReferences(tx, parsed);
+        await checkLinkedForm(tx, parsed.linkedForm ?? null, null);
         const now = new Date();
         const snapshot = withPhrasings(parsed, [], actor, now);
         const faqId = new ObjectId();
@@ -774,10 +781,18 @@ export function createContentService({
         const actor = await loadActor(tx, user);
         const faq = await faqAt(tx, faqId, expectedVersion);
         await checkReferences(tx, parsed);
+        const current = contentOf(faq);
         const now = new Date();
-        const snapshot = withPhrasings(parsed, faq.phrasings as Phrasing[], actor, now);
+        const snapshot = withPhrasings(
+          parsed,
+          faq.phrasings as Phrasing[],
+          actor,
+          now,
+          current.linkedForm,
+        );
+        await checkLinkedForm(tx, snapshot.linkedForm, current.linkedForm);
         const changed = contentKeys.filter(
-          (key) => JSON.stringify(snapshot[key]) !== JSON.stringify(faq[key]),
+          (key) => JSON.stringify(snapshot[key]) !== JSON.stringify(current[key]),
         );
         const reviewed = faq.status === "needs_review";
         const written = await writeVersion(tx, faq as never, snapshot, {
@@ -823,9 +838,7 @@ export function createContentService({
         const reason = against
           ? `Reviewed against version ${against.number} of the policy`
           : "Reviewed";
-        const snapshot = Object.fromEntries(
-          contentKeys.map((key) => [key, faq[key]]),
-        ) as unknown as Snapshot;
+        const snapshot = contentOf(faq);
         const now = new Date();
         const written = await writeVersion(tx, faq as never, snapshot, {
           actor,
@@ -861,8 +874,9 @@ export function createContentService({
         const faq = await faqAt(tx, faqId, expectedVersion);
         const chosen = await tx.faqVersions.findOne({ faqId, number: numberInput });
         if (!chosen) return fail("not_found", "This FAQ has no such version.");
-        const snapshot = chosen.snapshot as Snapshot;
-        // What was valid then may not be now: a department or a policy section may be gone.
+        const snapshot = contentOf(chosen.snapshot as Record<string, unknown>);
+        // What was valid then may not be now: a department, a policy section or the linked form
+        // may be gone.
         await checkReferences(tx, {
           audiences: snapshot.audiences,
           linkedSections: snapshot.linkedSections.map((link) => ({
@@ -870,6 +884,12 @@ export function createContentService({
             sectionId: link.sectionId,
           })),
         });
+        await checkLinkedForm(
+          tx,
+          snapshot.linkedForm,
+          contentOf(faq).linkedForm,
+          "The version to restore links a form that has since been retired; edit the FAQ instead.",
+        );
         const now = new Date();
         const written = await writeVersion(tx, faq as never, snapshot, {
           actor,
@@ -1017,6 +1037,8 @@ export function createContentService({
           fail("invalid_input", "A phrasing to move is not one of this FAQ's phrasings.");
         }
         await checkReferences(tx, parsed);
+        // The new FAQ suggests a form only if the split gives it one; the source keeps its own.
+        await checkLinkedForm(tx, parsed.linkedForm ?? null, null);
         const now = new Date();
 
         const kept = { ...contentOf(source), phrasings: own.filter((p) => !moving.includes(p)) };
@@ -1028,7 +1050,11 @@ export function createContentService({
           at: now,
         });
 
-        const snapshot: Snapshot = { ...parsed, phrasings: moving };
+        const snapshot: Snapshot = {
+          ...parsed,
+          phrasings: moving,
+          linkedForm: parsed.linkedForm ?? null,
+        };
         const versionId = new ObjectId();
         await tx.faqVersions.insertOne({
           _id: versionId,
@@ -1095,10 +1121,22 @@ type Snapshot = {
   audiences: string[];
   phrasings: Phrasing[];
   linkedSections: Link[];
+  linkedForm: ObjectId | null;
 };
-type ParsedFaq = Omit<Snapshot, "phrasings"> & { phrasings: string[] };
+/** As given: linkedForm undefined means "keep the current link" (none for a new FAQ). */
+type ParsedFaq = Omit<Snapshot, "phrasings" | "linkedForm"> & {
+  phrasings: string[];
+  linkedForm: ObjectId | null | undefined;
+};
 
-const contentKeys = ["question", "answer", "audiences", "phrasings", "linkedSections"] as const;
+const contentKeys = [
+  "question",
+  "answer",
+  "audiences",
+  "phrasings",
+  "linkedSections",
+  "linkedForm",
+] as const;
 const objectIdText = /^[0-9a-f]{24}$/;
 
 /** Room left in a version's reason for the FAQ it names, so the whole fits faqLimits.reason. */
@@ -1121,9 +1159,15 @@ export function combinedReview(kept: Review | undefined, other: Review): Review 
   return { staleSections, policyVersionId: later.policyVersionId, flaggedAt: later.flaggedAt };
 }
 
-/** An FAQ record's content fields, as a snapshot holds them. */
+/**
+ * An FAQ record's content fields, as a snapshot holds them. A record or snapshot written before
+ * FAQs could link a form has no linkedForm, which is no link.
+ */
 const contentOf = (faq: Record<string, unknown>): Snapshot =>
-  Object.fromEntries(contentKeys.map((key) => [key, faq[key]])) as unknown as Snapshot;
+  ({
+    ...Object.fromEntries(contentKeys.map((key) => [key, faq[key]])),
+    linkedForm: (faq.linkedForm as ObjectId | null | undefined) ?? null,
+  }) as unknown as Snapshot;
 
 /**
  * The survivor's content after a merge: the merged FAQ's question and phrasings added as
@@ -1243,17 +1287,55 @@ export function parseFaqInput(input: FaqInput): ParsedFaq {
     return { policyId: new ObjectId(policyId), sectionId };
   });
 
-  return { question, answer, audiences, phrasings, linkedSections };
+  const form = input?.linkedForm;
+  if (
+    form !== undefined &&
+    form !== null &&
+    !(typeof form === "string" && objectIdText.test(form))
+  ) {
+    fail("invalid_input", "The linked form is not a form.");
+  }
+  const linkedForm =
+    typeof form === "string" ? new ObjectId(form) : form === null ? null : undefined;
+
+  return { question, answer, audiences, phrasings, linkedSections, linkedForm };
+}
+
+/**
+ * Refuses a linked form that is not an active form, when the change sets one. A link the FAQ
+ * already holds is kept as it is even if its form has since been retired: the reads then hide it,
+ * and an unrelated edit is not refused for it. Read in the change's transaction.
+ */
+async function checkLinkedForm(
+  tx: ContentTx,
+  linkedForm: ObjectId | null,
+  current: ObjectId | null,
+  message = "The linked form is not an active form.",
+): Promise<void> {
+  if (linkedForm === null || (current !== null && linkedForm.equals(current))) return;
+  const form = await tx.forms.findOne(
+    { _id: linkedForm, status: "active" },
+    { projection: { _id: 1 } },
+  );
+  if (!form) fail("invalid_input", message);
 }
 
 /**
  * The snapshot for `parsed`: each phrasing that the current FAQ already has (in the same words)
  * keeps who added it and when; any other is added now by the actor.
  */
-function withPhrasings(parsed: ParsedFaq, current: Phrasing[], actor: Actor, now: Date): Snapshot {
+function withPhrasings(
+  parsed: ParsedFaq,
+  current: Phrasing[],
+  actor: Actor,
+  now: Date,
+  /** The link the FAQ already has, kept when the input leaves linkedForm out. */
+  currentLink: ObjectId | null = null,
+): Snapshot {
   const existing = new Map(current.map((phrasing) => [sameWords(phrasing.text), phrasing]));
   return {
     ...parsed,
+    linkedForm: parsed.linkedForm === undefined ? currentLink : parsed.linkedForm,
     phrasings: parsed.phrasings.map((phrasing) => {
       const kept = existing.get(sameWords(phrasing));
       return kept

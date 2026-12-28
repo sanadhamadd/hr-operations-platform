@@ -301,6 +301,8 @@ describe("data access boundary", () => {
   const mayNameRequestCollections = [
     "src/lib/data/access/forms.ts",
     "src/lib/data/access/requests.ts",
+    // An FAQ's form link: the active form, its current version and audiences, read for the viewer.
+    "src/lib/data/access/faqs.ts",
     "src/lib/data/internal/privileged/request-service.ts",
     "src/lib/data/internal/privileged/transaction.ts",
     "src/lib/data/internal/collections.ts",
