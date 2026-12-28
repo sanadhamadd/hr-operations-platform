@@ -57,6 +57,16 @@ export type World = {
   /** A question the employee asked that no FAQ answered, in its own group. */
   employeeQuestionId: string;
   questionGroupId: string;
+  /** Active forms, one for each kind of audience. */
+  formForAllSlug: string;
+  formForManagersSlug: string;
+  formForHrSlug: string;
+  formForOwnDepartmentSlug: string;
+  formForOtherDepartmentSlug: string;
+  /** A retired form for everyone. */
+  retiredFormSlug: string;
+  /** A request the employee made with the form for everyone, rejected by HR with a reason. */
+  employeeRequestId: string;
 };
 
 /**
@@ -82,7 +92,9 @@ export type Entry = {
     | "questions"
     | "ask"
     | "answers"
-    | "analytics";
+    | "analytics"
+    | "forms"
+    | "requests";
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -135,6 +147,19 @@ const faqVersionKeys = [
   "phrasings",
   "question",
   "reason",
+].sort();
+
+const formListingKeys = ["description", "slug", "title"];
+const formKeys = [...formListingKeys, "chain", "fields", "formId", "number", "versionId"].sort();
+const myRequestListingKeys = ["finalAt", "formTitle", "id", "state", "submittedAt", "waitingOn"];
+const myRequestKeys = [
+  ...myRequestListingKeys,
+  "answers",
+  "decisions",
+  "fields",
+  "form",
+  "steps",
+  "version",
 ].sort();
 
 const forged: Outcome = { deny: "TypeError" };
@@ -825,6 +850,119 @@ export const matrix: Entry[] = [
     case: "the viewer's own account",
     call: (fn, caps) => fn(caps as never),
     expect: everyone(allow(["authUserId"])),
+  },
+  {
+    module: "forms",
+    fn: "listForms",
+    case: "the active forms for the viewer's audiences",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      // Everyone sees the forms for everyone and their department; managers see the managers'
+      // form; HR see the HR form but not the managers'. Nobody sees another department's or a
+      // retired one, HR included.
+      const listed = (managing: boolean, inHr: boolean) =>
+        allow(formListingKeys, (result, world) => {
+          const slugs = (result as { slug: string }[]).map((form) => form.slug);
+          return (
+            slugs.includes(world.formForAllSlug) &&
+            slugs.includes(world.formForOwnDepartmentSlug) &&
+            slugs.includes(world.formForManagersSlug) === managing &&
+            slugs.includes(world.formForHrSlug) === inHr &&
+            !slugs.includes(world.formForOtherDepartmentSlug) &&
+            !slugs.includes(world.retiredFormSlug)
+          );
+        });
+      const manager = listed(true, false);
+      return {
+        ...everyone(listed(false, false)),
+        teamManager: manager,
+        otherManager: manager,
+        lonelyManager: manager,
+        hr: listed(false, true),
+        peopleHr: listed(false, true),
+      };
+    })(),
+  },
+  {
+    module: "forms",
+    fn: "getForm",
+    case: "the form for HR",
+    call: (fn, caps, world) => fn(caps as never, world.formForHrSlug as never),
+    expect: {
+      ...everyone(hidden),
+      hr: allow(formKeys),
+      peopleHr: allow(formKeys),
+    },
+  },
+  {
+    module: "forms",
+    fn: "getForm",
+    case: "the form for another department, which HR may not fill in either",
+    call: (fn, caps, world) => fn(caps as never, world.formForOtherDepartmentSlug as never),
+    expect: everyone(hidden),
+  },
+  {
+    module: "forms",
+    fn: "getForm",
+    case: "a retired form",
+    call: (fn, caps, world) => fn(caps as never, world.retiredFormSlug as never),
+    expect: everyone(hidden),
+  },
+  {
+    module: "forms",
+    fn: "getForm",
+    case: "a path-shaped slug",
+    call: (fn, caps) => fn(caps as never, "../forms" as never),
+    expect: everyone(hidden),
+  },
+  {
+    module: "requests",
+    fn: "listMyRequests",
+    case: "the viewer's own requests, of which only the employee has one",
+    call: async (fn, caps) =>
+      ((await fn(caps as never)) as { requests: unknown[] } | undefined)?.requests,
+    expect: {
+      ...everyone(hidden),
+      ...unresolved,
+      employee: allow(
+        myRequestListingKeys,
+        (result, world) =>
+          ids(result).join() === world.employeeRequestId &&
+          (result as { waitingOn: unknown }[])[0]?.waitingOn === null,
+      ),
+    },
+  },
+  {
+    module: "requests",
+    fn: "getMyRequest",
+    case: "the employee's request, rejected with a reason",
+    call: (fn, caps, world) => fn(caps as never, world.employeeRequestId as never),
+    expect: {
+      ...everyone(hidden),
+      ...unresolved,
+      employee: allow(myRequestKeys, (result) => {
+        const request = result as {
+          answers: unknown;
+          decisions: { note: unknown; stepKind: unknown }[];
+        };
+        return (
+          request.answers !== null &&
+          request.decisions.length === 2 &&
+          request.decisions[1]?.stepKind === "hr" &&
+          request.decisions[1]?.note === "Not this week." &&
+          Object.keys(request.decisions[0] ?? {})
+            .sort()
+            .join() === "at,note,outcome,stepIndex,stepKind"
+        );
+      }),
+    },
+  },
+  {
+    module: "requests",
+    fn: "getMyRequest",
+    case: "an id that is not a UUID",
+    call: (fn, caps) => fn(caps as never, "../requests" as never),
+    expect: { ...everyone(hidden), ...unresolved },
   },
 ];
 
