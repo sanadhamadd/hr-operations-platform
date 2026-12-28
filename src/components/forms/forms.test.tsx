@@ -6,14 +6,15 @@ import type { Field } from "@/lib/forms/fields";
 import type { DraftResult } from "./types";
 
 // Each form's state is set by the test, in render order, so a result is shown without posting.
-const state = vi.hoisted(() => ({ queue: [] as unknown[] }));
+// Each form's state function is kept, so a test can run the steps a browser would.
+type Step = (previous: unknown, form: FormData) => Promise<DraftResult>;
+const state = vi.hoisted(() => ({ queue: [] as unknown[], steps: [] as unknown[] }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
-  useActionState: () => [
-    state.queue.length > 0 ? state.queue.shift() : null,
-    () => undefined,
-    false,
-  ],
+  useActionState: (step: unknown) => {
+    state.steps.push(step);
+    return [state.queue.length > 0 ? state.queue.shift() : null, () => undefined, false];
+  },
 }));
 
 const { FormFiller } = await import("./form-filler");
@@ -59,6 +60,7 @@ const hidden = (html: string) =>
 
 beforeEach(() => {
   state.queue = [];
+  state.steps = [];
 });
 
 describe("reading a post", () => {
@@ -177,6 +179,41 @@ describe("the form", () => {
     expect(html).not.toContain("Saved earlier");
     const busy = render({ kind: "busy", draft: { version: 5 }, values: { reason: "Kept" } });
     expect(busy).toContain('value="Kept"');
+  });
+
+  it("keeps the last saved version through a refused save, so the next save is no conflict", async () => {
+    render(null);
+    const step = state.steps[0] as Step;
+    const posted = new FormData();
+    posted.set("answer.reason", "Typed");
+    action.mockResolvedValueOnce({
+      kind: "saved",
+      draft: { version: 4 },
+      halfRanges: [],
+      values: { reason: "Typed" },
+    });
+    const first = await step(null, posted);
+    for (const refused of [
+      { kind: "busy" },
+      { kind: "unavailable" },
+      { kind: "conflict" },
+      { kind: "invalid", problems: { reason: "markup" } },
+    ] as DraftResult[]) {
+      action.mockResolvedValueOnce(refused);
+      const second = await step(first, posted);
+      expect(second).toMatchObject({ kind: refused.kind, draft: { version: 4 } });
+      expect(hidden(render(second)).version).toBe("4");
+      // A refusal that couldn't read the post still shows what was typed.
+      expect(render(second, { reason: "Old" })).toContain('value="Typed"');
+    }
+  });
+
+  it("starts from the page's version when nothing has been saved yet", async () => {
+    render(null);
+    action.mockResolvedValueOnce({ kind: "busy" });
+    const result = await (state.steps[0] as Step)(null, new FormData());
+    expect(result).not.toHaveProperty("draft");
+    expect(hidden(render(result)).version).toBe("3");
   });
 
   it("posts every answer under answer.<key>", () => {

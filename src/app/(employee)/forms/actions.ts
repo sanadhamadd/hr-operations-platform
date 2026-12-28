@@ -23,7 +23,9 @@ import {
  * order: refuses a post from another site, asks the session for an active member, and only then
  * reads its form. The form version is read again for the viewer, so a post can only answer the
  * fields of a form the viewer may open, by their keys; the request service checks everything again
- * in its transaction. What is returned is built here key by key, and never repeats an answer.
+ * in its transaction. What is returned is built here key by key. It never includes the submit key,
+ * and the only answers it carries are the member's own, as they posted them, so the form can show
+ * them again.
  */
 
 /** Logs that an action failed, by the error's name alone: never an answer. */
@@ -68,6 +70,7 @@ export async function saveDraftAction(_previous: unknown, form: FormData): Promi
   try {
     const opened = await getForm(capabilities, form.get("slug"));
     if (!opened) return { kind: "not_found" };
+    // A stale form's answers are left to the page, which reads them with the fields it shows.
     if (form.get("formVersionId") !== opened.versionId) return { kind: "form_changed" };
     posted = postedAnswers(opened.fields, form);
     formId = opened.formId;

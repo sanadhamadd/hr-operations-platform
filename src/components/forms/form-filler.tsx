@@ -4,7 +4,7 @@ import { useActionState } from "react";
 
 import type { Answers, Field } from "@/lib/forms/fields";
 
-import { answerName, problemWords } from "./posted";
+import { answerName, postedAnswers, problemWords } from "./posted";
 import type { DraftResult, DraftState } from "./types";
 import styles from "./forms.module.css";
 
@@ -119,6 +119,22 @@ function fingerprint(version: number | undefined, answers: Answers): string {
 }
 
 /**
+ * Carries what a refusal doesn't say forward from the result before it. A refused save leaves the
+ * draft where the last good save put it, so its version stays the one the next save posts; and
+ * the answers stay the ones just posted, read here from the post when the action could not.
+ */
+function carryForward(
+  previous: DraftResult | null,
+  next: DraftResult,
+  posted: Answers,
+): DraftResult {
+  const draft =
+    ("draft" in next && next.draft) || (previous && "draft" in previous && previous.draft);
+  const values = ("values" in next && next.values) || posted;
+  return { ...next, ...(draft ? { draft } : {}), values } as DraftResult;
+}
+
+/**
  * One form to fill in, save, submit or discard. Saving keeps a draft for 30 days; submitting saves
  * first, then submits what was saved, so what is sent is always what the member last saw. Every
  * button posts the draft version the page last saw, so a change from another window is a
@@ -143,7 +159,15 @@ export function FormFiller({
   action: Action;
   discardAction: Action;
 }) {
-  const [saved, run, saving] = useActionState(action, null);
+  const [saved, run, saving] = useActionState(
+    async (previous: DraftResult | null, form: FormData) =>
+      carryForward(
+        previous,
+        await action(previous, form),
+        postedAnswers(fields, form).values as Answers,
+      ),
+    null,
+  );
   const [discarded, discard, discarding] = useActionState(discardAction, null);
   // The latest answer from either button is the one shown; a discard redirects when it succeeds.
   const result = discarded ?? saved;

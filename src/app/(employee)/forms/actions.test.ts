@@ -71,7 +71,8 @@ beforeEach(() => {
     versionId,
     fields: [{ key: "reason", label: "Reason", type: "text", required: true, maxLength: 200 }],
   });
-  mocks.saveDraft.mockResolvedValue({ draftId: "d", version: 4 });
+  // The save that creates a draft returns its key; a later save returns none.
+  mocks.saveDraft.mockResolvedValue({ draftId: "d", version: 4, submitKey: key });
   mocks.myDraft.mockResolvedValue({ submitKey: key, version: 4 });
 });
 
@@ -118,7 +119,21 @@ describe("the save-and-submit action", () => {
     });
   });
 
-  it("submits with the key read back on the server, then opens the request", async () => {
+  it("submits a new draft with the key its save returned, reading nothing back", async () => {
+    mocks.submitDraft.mockResolvedValue({ requestId: "00000000-0000-4000-8000-000000000002" });
+    await expect(
+      saveDraftAction(null, post("submit", { "answer.reason": "Done" })),
+    ).rejects.toThrow("redirect /requests/00000000-0000-4000-8000-000000000002");
+    expect(mocks.myDraft).not.toHaveBeenCalled();
+    expect(mocks.submitDraft).toHaveBeenCalledWith(
+      expect.anything(),
+      { formId, submitKey: key, version: 4 },
+      { requestId: expect.any(String) },
+    );
+  });
+
+  it("submits a saved draft with the key read back on the server, then opens the request", async () => {
+    mocks.saveDraft.mockResolvedValue({ draftId: "d", version: 4 });
     mocks.submitDraft.mockResolvedValue({ requestId: "00000000-0000-4000-8000-000000000001" });
     await expect(
       saveDraftAction(null, post("submit", { "answer.reason": "Done" })),
