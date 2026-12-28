@@ -158,6 +158,18 @@ export type QuestionTx = {
   auditEvents: Pick<Handle, "insertOne">;
 };
 
+/** The request service's context: drafts and daily counts to write, forms and members to read. */
+export type RequestTx = {
+  memberships: ReadHandle;
+  people: ReadHandle;
+  forms: ReadHandle;
+  formVersions: ReadHandle;
+  requestDrafts: Pick<Handle, "findOne" | "insertOne" | "updateOne"> & {
+    deleteOne(filter: Filter<StoredDocument>): Promise<{ deletedCount: number }>;
+  };
+  dailyCounts: Pick<Handle, "findOne" | "updateOne">;
+};
+
 function bind(
   collection: Collection<StoredDocument>,
   session: ClientSession,
@@ -350,6 +362,36 @@ export function questionContext(
   });
 }
 
+export function requestContext(
+  db: Db,
+  session: ClientSession,
+  assertOpen: () => void = () => {},
+): RequestTx {
+  const collection = (name: string) => db.collection<StoredDocument>(name);
+  const handle = (name: string) => bind(collection(name), session, assertOpen);
+  const drafts = handle(collections.requestDrafts);
+  const daily = handle(collections.dailyCounts);
+  return Object.freeze({
+    memberships: readOnly(handle(collections.memberships)),
+    people: readOnly(handle(collections.people)),
+    forms: readOnly(handle(collections.forms)),
+    formVersions: readOnly(handle(collections.formVersions)),
+    requestDrafts: Object.freeze({
+      findOne: drafts.findOne,
+      insertOne: drafts.insertOne,
+      updateOne: drafts.updateOne,
+      async deleteOne(filter: Filter<StoredDocument>) {
+        assertOpen();
+        const { deletedCount } = await collection(collections.requestDrafts).deleteOne(filter, {
+          session,
+        });
+        return { deletedCount };
+      },
+    }),
+    dailyCounts: Object.freeze({ findOne: daily.findOne, updateOne: daily.updateOne }),
+  });
+}
+
 /** The most question vectors one nearest search returns. */
 export const maxNearestQuestions = 50;
 
@@ -494,6 +536,19 @@ export function inQuestionTransaction<T>(
   options: { timeLimitMs?: number } = {},
 ): Promise<T> {
   return run(client, database, questionContext, work, options);
+}
+
+/**
+ * The same transaction for the request service, over the request user's client. Nothing else may
+ * call it (scan in transaction.test.ts).
+ */
+export function inRequestTransaction<T>(
+  client: MongoClient,
+  database: string,
+  work: (tx: RequestTx) => Promise<T>,
+  options: { timeLimitMs?: number } = {},
+): Promise<T> {
+  return run(client, database, requestContext, work, options);
 }
 
 async function run<C, T>(

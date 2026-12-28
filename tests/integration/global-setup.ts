@@ -107,6 +107,8 @@ function setUpMongo(): Record<string, string> {
       // The content service's connection, for the HR policy pages' changes.
       MONGODB_CONTENT_ADMIN_URL: settings.contentAdminUrl,
       MONGODB_QUESTIONS_URL: settings.questionsUrl,
+      // The request service's connection, for drafts and requests.
+      MONGODB_REQUESTS_URL: settings.requestsUrl,
       MONGODB_DATABASE: settings.database,
       provisionerUrl: settings.provisionerUrl,
       indexerUrl: settings.indexerUrl,

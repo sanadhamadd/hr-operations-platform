@@ -135,25 +135,31 @@ describe("privileged credential isolation", () => {
   });
 
   it("lets only the indexer read the indexer's connection string", () => {
-    // run-setup.ts writes it into .env.data for the indexer's commands; nothing else names it.
+    // run-setup.ts writes it into .env.data for the indexer's commands; the application's client
+    // names it only to refuse it.
     const readers = allFiles.filter((path) =>
       readFileSync(path, "utf8").includes("MONGODB_INDEXER_URL"),
     );
     expect(readers.sort()).toEqual(
       [
+        join("src", "lib", "data", "internal", "client.ts"),
         join("src", "lib", "data", "internal", "indexer", "indexer.ts"),
         join("src", "lib", "data", "internal", "run-setup.ts"),
       ].sort(),
     );
   });
 
-  it("lets nothing but setup name the request user's connection string yet", () => {
-    // run-setup.ts writes it into .env.local for the server; the request service, its one reader,
-    // adds itself here when it is built.
+  it("lets only the request service read the request user's connection string", () => {
+    // run-setup.ts writes it into .env.local for the server; nothing else names it.
     const readers = allFiles.filter((path) =>
       readFileSync(path, "utf8").includes("MONGODB_REQUESTS_URL"),
     );
-    expect(readers).toEqual([join("src", "lib", "data", "internal", "run-setup.ts")]);
+    expect(readers.sort()).toEqual(
+      [
+        join("src", "lib", "data", "internal", "privileged", "request-service.ts"),
+        join("src", "lib", "data", "internal", "run-setup.ts"),
+      ].sort(),
+    );
   });
 
   it("keeps the form publisher's and retention command's connection strings to setup", () => {
