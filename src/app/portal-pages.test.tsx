@@ -89,6 +89,8 @@ describe("portal pages", () => {
         "(employee)/forms/[slug]/page.tsx",
         "(employee)/requests/page.tsx",
         "(employee)/requests/[id]/page.tsx",
+        "(employee)/approvals/page.tsx",
+        "(employee)/approvals/[id]/page.tsx",
         "(employee)/questions/page.tsx",
         "(employee)/policies/page.tsx",
         "(employee)/policies/[slug]/page.tsx",

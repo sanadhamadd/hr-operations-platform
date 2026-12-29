@@ -96,6 +96,9 @@ export const plainActionNames: readonly string[] = [
   // A member's own draft: saving, discarding and submitting it change nothing about anyone else.
   "saveDraftAction",
   "discardDraftAction",
+  // A manager's decision on a report's request: managers have no second factor (decision 8), and
+  // the request service checks in its transaction that the requester reports to them now.
+  "decideManagerStepAction",
 ];
 
 const dataAccess = /^(?:@\/lib\/data\/access|(?:\.\.\/)+(?:lib\/)?data\/access)(?:\/|$)/;
