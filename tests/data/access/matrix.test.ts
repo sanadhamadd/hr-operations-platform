@@ -16,6 +16,7 @@ import * as questionsModule from "@/lib/data/access/questions";
 import * as answersModule from "@/lib/data/access/answers";
 import * as formsModule from "@/lib/data/access/forms";
 import * as requestsModule from "@/lib/data/access/requests";
+import * as approvalsModule from "@/lib/data/access/approvals";
 import * as analyticsModule from "@/lib/data/access/analytics";
 import * as askModule from "@/lib/data/access/ask";
 import * as matchingModule from "@/lib/data/access/matching";
@@ -66,6 +67,7 @@ const modules: Record<string, Record<string, unknown>> = {
   answers: answersModule,
   forms: formsModule,
   requests: requestsModule,
+  approvals: approvalsModule,
 };
 
 type Member = Awaited<ReturnType<typeof addMember>>;
@@ -73,9 +75,8 @@ type Member = Awaited<ReturnType<typeof addMember>>;
 async function addWorldForms(
   root: Db,
   org: Org,
-  employee: Member,
-  teamManager: Member,
-  hr: Member,
+  { employee, colleague, teamManager, otherManager, hr }: Record<string, Member>,
+  leaver: Document,
 ) {
   const field = {
     key: "note",
@@ -182,7 +183,92 @@ async function addWorldForms(
     updatedAt: finalAt,
     finalAt,
   });
-  return { ...forms, employeeRequestId: requestId };
+
+  // Three pending requests with the form for everyone, for the queues and decision reads.
+  const atManagerStep = async (
+    requester: { authUserId: string; personId: unknown },
+    hoursAgo = 2,
+  ) => {
+    const step = 0;
+    const id = randomUUID();
+    const at = new Date(Date.now() - hoursAgo * 3_600_000);
+    await root.collection<Document>(collections.requestAnswers).insertOne({
+      _id: id as never,
+      values: { note: "Pending" },
+    });
+    await root.collection<Document>(collections.requests).insertOne({
+      _id: id as never,
+      formId: forAll.formId,
+      formVersionId: forAll.versionId,
+      requesterId: requester.authUserId,
+      requesterPersonId: requester.personId,
+      chain: ["manager", "hr"],
+      state: "pending",
+      step,
+      currentKind: "manager",
+      steps: [
+        { kind: "manager", state: "pending" },
+        { kind: "hr", state: "waiting" },
+      ],
+      submitKey: randomUUID().replaceAll("-", ""),
+      version: step + 1,
+      submittedAt: at,
+      updatedAt: at,
+    });
+    return id;
+  };
+  // At the employee's manager's step; at the HR step after the colleague's manager approved; and
+  // waiting on a manager who has left, so HR sees it as needing a manager.
+  const pendingAtManagerId = await atManagerStep({
+    authUserId: employee.authUserId,
+    personId: employee.person._id,
+  });
+  const pendingAtHrId = randomUUID();
+  {
+    const at = new Date(Date.now() - 3 * 3_600_000);
+    await root.collection<Document>(collections.requestAnswers).insertOne({
+      _id: pendingAtHrId as never,
+      values: { note: "Pending" },
+    });
+    await root.collection(collections.requestDecisions).insertOne({
+      ...decision(0, "manager", "approved", otherManager),
+      requestId: pendingAtHrId,
+    } as never);
+    await root.collection<Document>(collections.requests).insertOne({
+      _id: pendingAtHrId as never,
+      formId: forAll.formId,
+      formVersionId: forAll.versionId,
+      requesterId: colleague.authUserId,
+      requesterPersonId: colleague.person._id,
+      chain: ["manager", "hr"],
+      state: "pending",
+      step: 1,
+      currentKind: "hr",
+      steps: [
+        { kind: "manager", state: "approved" },
+        { kind: "hr", state: "pending" },
+      ],
+      submitKey: randomUUID().replaceAll("-", ""),
+      version: 2,
+      submittedAt: at,
+      updatedAt: at,
+    });
+  }
+  const stranded = await addPerson(root, org, { managerId: leaver._id });
+  const strandedRequestId = await atManagerStep({
+    authUserId: randomUUID(),
+    personId: stranded._id,
+  });
+  // The leaver's request, still at their manager's (teamManager's) step: HR's to close.
+  const leftRequestId = await atManagerStep({ authUserId: randomUUID(), personId: leaver._id }, 1);
+  return {
+    ...forms,
+    employeeRequestId: requestId,
+    pendingAtManagerId,
+    pendingAtHrId,
+    strandedRequestId,
+    leftRequestId,
+  };
 }
 
 let db: TestDatabase;
@@ -262,7 +348,12 @@ beforeAll(async () => {
   const faqForManagersId = await faq(["managers"]);
   const faqForOwnDepartmentId = await faq([String(org.departmentId)]);
   const faqForOtherDepartmentId = await faq([String(org.newId())]);
-  const worldForms = await addWorldForms(root, org, employee, teamManager, hr);
+  const worldForms = await addWorldForms(
+    root,
+    org,
+    { employee, colleague, teamManager, otherManager, hr },
+    leaver,
+  );
 
   // Their searchable chunks, as the indexer builds them, once the search index has them all.
   const indexerDb = await db.as("indexer");

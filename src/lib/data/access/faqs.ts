@@ -311,7 +311,6 @@ export async function listLinkableForms(caps: Capabilities): Promise<LinkableFor
       .aggregate(
         [
           { $match: { status: "active" } },
-          { $limit: linkableFormLimit },
           {
             $lookup: {
               from: collections.formVersions,
@@ -322,9 +321,12 @@ export async function listLinkableForms(caps: Capabilities): Promise<LinkableFor
           },
           { $unwind: "$version" },
           { $project: { _id: 1, slug: 1, title: "$version.title" } },
+          // Sorted before the limit, so a long list is cut at the end of the titles, not anywhere.
           { $sort: { title: 1, _id: 1 } },
+          { $limit: linkableFormLimit },
         ],
-        { maxTimeMS: readTimeLimitMs },
+        // The slug index keeps the read off a collection scan, as the catalog's read does.
+        { hint: "slug_unique", maxTimeMS: readTimeLimitMs },
       )
       .toArray(),
   );

@@ -6,10 +6,18 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 // hoisted above the imports.
 vi.mock("server-only", () => ({}));
 
+import { listLinkableForms } from "@/lib/data/access/faqs";
 import { getForm, listForms } from "@/lib/data/access/forms";
+import {
+  hrQueue,
+  managerQueue,
+  queuePageSize,
+  requestForDecision,
+} from "@/lib/data/access/approvals";
 import { getMyRequest, listMyRequests, myRequestsPageSize } from "@/lib/data/access/requests";
 import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
+import { userNames } from "@/lib/data/internal/setup";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import type { Capabilities } from "@/lib/data/internal/policy";
 
@@ -17,6 +25,7 @@ import type { TestDatabase } from "./support";
 import {
   addMember,
   addOrg,
+  addPerson,
   capsFor,
   useAppDatabase,
   type Org,
@@ -27,6 +36,8 @@ import {
  * The reads a member makes of forms and of their own requests: a slug or id the viewer may not
  * use answers exactly as a missing one, a page of requests is bounded and resumes where it ended,
  * the requester never sees a decider or the submit key, and every read is served by an index.
+ * The decision reads list only requests waiting on the viewer, flag manager steps that wait on
+ * nobody, and open a request for a decider exactly as the matrix allows.
  */
 
 let db: TestDatabase;
@@ -67,12 +78,27 @@ async function addForm(slug: string, audiences: string[], status = "active") {
 
 /** A pending request of the employee's, submitted at this time, as the request service writes it. */
 async function addRequest(submittedAt: Date, answers = true): Promise<string> {
+  return addPendingRequest(
+    { authUserId: employeeAccount, personId: employeePerson },
+    submittedAt,
+    "hr",
+    answers,
+  );
+}
+
+/** A pending request of anyone's, waiting at this kind of step. */
+async function addPendingRequest(
+  requester: { authUserId: string; personId: unknown },
+  submittedAt: Date,
+  kind: "manager" | "hr",
+  answers = true,
+): Promise<string> {
   const id = randomUUID();
   const shared = {
     formId: form.all.formId,
     formVersionId: form.all.versionId,
-    requesterId: employeeAccount,
-    requesterPersonId: employeePerson,
+    requesterId: requester.authUserId,
+    requesterPersonId: requester.personId,
   };
   await root
     .collection<Document>(collections.requestRecords)
@@ -85,11 +111,17 @@ async function addRequest(submittedAt: Date, answers = true): Promise<string> {
   await root.collection<Document>(collections.requests).insertOne({
     _id: id as never,
     ...shared,
-    chain: ["hr"],
+    chain: kind === "hr" ? ["hr"] : ["manager", "hr"],
     state: "pending",
     step: 0,
-    currentKind: "hr",
-    steps: [{ kind: "hr", state: "pending" }],
+    currentKind: kind,
+    steps:
+      kind === "hr"
+        ? [{ kind: "hr", state: "pending" }]
+        : [
+            { kind: "manager", state: "pending" },
+            { kind: "hr", state: "waiting" },
+          ],
     submitKey: randomUUID().replaceAll("-", ""),
     version: 1,
     submittedAt,
@@ -264,11 +296,392 @@ describe("my requests", () => {
   });
 });
 
+describe("the decision reads", () => {
+  const d = {} as Record<"manager" | "report" | "hr" | "otherHr", Capabilities>;
+  let report: { authUserId: string; personId: unknown };
+  let strandedId: string;
+  let strandedAtHrId: string;
+  let leftAtManagerId: string;
+  let leftAtHrId: string;
+  let leftAloneId: string;
+  let decidedByHrId: string;
+  let hrOwnId: string;
+  let hrRehireId: string;
+  const start = Date.UTC(2026, 9, 1);
+
+  beforeAll(async () => {
+    const manager = await addMember(root, org, { role: "manager" });
+    const reportMember = await addMember(root, org, {}, { managerId: manager.person._id });
+    const hr = await addMember(root, org, { role: "hr", permissions: [] });
+    const otherHr = await addMember(root, org, { role: "hr", permissions: [] });
+    d.otherHr = await capsFor(sessionFor(otherHr.authUserId));
+    d.manager = await capsFor(sessionFor(manager.authUserId));
+    d.report = await capsFor(sessionFor(reportMember.authUserId));
+    d.hr = await capsFor(sessionFor(hr.authUserId));
+    report = { authUserId: reportMember.authUserId, personId: reportMember.person._id };
+    // A page and a half at the manager's step, newest last.
+    for (let i = 0; i < queuePageSize + 5; i += 1) {
+      await addPendingRequest(report, new Date(start + i * 60_000), "manager");
+    }
+    // A manager step whose manager has left, and the HR member's own request at the HR step.
+    const leaver = await addPerson(root, org, { employmentStatus: "terminated" });
+    const stranded = await addPerson(root, org, { managerId: leaver._id });
+    strandedId = await addPendingRequest(
+      { authUserId: randomUUID(), personId: stranded._id },
+      new Date(start - 60_000),
+      "manager",
+    );
+    // The same stranded person's request at the HR step: no manager step is waiting there.
+    strandedAtHrId = await addPendingRequest(
+      { authUserId: randomUUID(), personId: stranded._id },
+      new Date(start - 30_000),
+      "hr",
+    );
+    hrOwnId = await addPendingRequest(
+      { authUserId: hr.authUserId, personId: hr.person._id },
+      new Date(start - 120_000),
+      "hr",
+    );
+    // The same HR member's request from an earlier account: still theirs, by person.
+    hrRehireId = await addPendingRequest(
+      { authUserId: randomUUID(), personId: hr.person._id },
+      new Date(start - 110_000),
+      "hr",
+    );
+    // A report who has left, with a request at their (still active) manager's step and one at HR's.
+    const left = await addPerson(root, org, {
+      managerId: manager.person._id,
+      employmentStatus: "terminated",
+    });
+    const leftRequester = { authUserId: randomUUID(), personId: left._id };
+    leftAtManagerId = await addPendingRequest(leftRequester, new Date(start - 180_000), "manager");
+    leftAtHrId = await addPendingRequest(leftRequester, new Date(start - 170_000), "hr");
+    // A leaver whose manager has left too: still closed, never moved on.
+    const leftAlone = await addPerson(root, org, {
+      managerId: leaver._id,
+      employmentStatus: "terminated",
+    });
+    leftAloneId = await addPendingRequest(
+      { authUserId: randomUUID(), personId: leftAlone._id },
+      new Date(start - 160_000),
+      "manager",
+    );
+    // A request at the HR step whose manager step this HR member decided, as the report's manager.
+    decidedByHrId = await addPendingRequest(report, new Date(start - 90_000), "manager");
+    await root.collection<Document>(collections.requests).updateOne(
+      { _id: decidedByHrId as never },
+      {
+        $set: {
+          step: 1,
+          currentKind: "hr",
+          steps: [
+            { kind: "manager", state: "approved" },
+            { kind: "hr", state: "pending" },
+          ],
+          version: 2,
+        },
+      },
+    );
+    await root.collection(collections.requestDecisions).insertOne({
+      _id: org.newId() as never,
+      requestId: decidedByHrId,
+      stepIndex: 0,
+      stepKind: "manager",
+      outcome: "approved",
+      deciderId: hr.authUserId,
+      deciderPersonId: hr.person._id,
+      sawVersion: 1,
+      at: new Date(start - 80_000),
+    } as never);
+  });
+
+  it("gives a manager their reports' requests, oldest first, a bounded page", async () => {
+    const queue = await managerQueue(d.manager);
+    expect(queue.requests).toHaveLength(queuePageSize);
+    expect(queue.full).toBe(true);
+    const times = queue.requests.map((request) => request.submittedAt.getTime());
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(queue.requests.every((request) => request.stepKind === "manager")).toBe(true);
+    expect(JSON.stringify(queue)).not.toMatch(/requesterId|submitKey|"note"|A made-up reason/);
+  });
+
+  it("gives an employee and HR an empty manager queue for people they don't manage", async () => {
+    expect(await managerQueue(d.report)).toEqual({ requests: [], full: false });
+    expect((await managerQueue(d.hr)).requests).toEqual([]);
+  });
+
+  it("lists for HR the manager steps HR must act on, and leaves out HR's own requests", async () => {
+    const queue = await hrQueue(d.hr, { strandedOnly: true });
+    expect(queue.requests.map((request) => request.id)).toEqual([
+      leftAtManagerId,
+      leftAloneId,
+      strandedId,
+    ]);
+    expect(queue.requests[0]).toMatchObject({
+      needsManager: false,
+      requesterLeft: true,
+      stepKind: "manager",
+    });
+    expect(queue.requests[2]).toMatchObject({
+      needsManager: true,
+      requesterLeft: false,
+      stepKind: "manager",
+    });
+    const all = await hrQueue(d.hr);
+    const ids = all.requests.map((request) => request.id);
+    // By account and by person: an earlier account's request is still the viewer's own.
+    expect(ids).not.toContain(hrOwnId);
+    expect(ids).not.toContain(hrRehireId);
+    expect((await hrQueue(d.otherHr)).requests.map((request) => request.id)).toContain(hrRehireId);
+    // The report's requests have an active manager who is in the queue: not HR's to move on.
+    expect(
+      all.requests.some(
+        (request) =>
+          request.stepKind === "manager" && !request.needsManager && !request.requesterLeft,
+      ),
+    ).toBe(false);
+    expect(await hrQueue(d.manager)).toEqual({ requests: [], full: false });
+  });
+
+  it("never puts answers, notes or account ids in HR's queue", async () => {
+    for (const queue of [await hrQueue(d.hr), await hrQueue(d.hr, { strandedOnly: true })]) {
+      expect(queue.requests.length).toBeGreaterThan(0);
+      expect(JSON.stringify(queue)).not.toMatch(/requesterId|submitKey|"note"|A made-up reason/);
+    }
+  });
+
+  it("offers HR every action but skip on a leaver's request at the HR step", async () => {
+    // The service lets HR decide it; requesterLeft is the page's warning.
+    expect(await requestForDecision(d.hr, leftAtHrId)).toMatchObject({
+      stepKind: "hr",
+      requesterLeft: true,
+      needsManager: false,
+      may: { approve: true, reject: true, skip: false, close: true },
+    });
+  });
+
+  it("flags a leaver's request at any step, and needsManager only on a manager step", async () => {
+    const all = (await hrQueue(d.hr)).requests;
+    const row = (id: string) => all.find((request) => request.id === id);
+    expect(row(leftAtHrId)).toMatchObject({ stepKind: "hr", requesterLeft: true });
+    expect(row(strandedAtHrId)).toMatchObject({ stepKind: "hr", needsManager: false });
+    expect(row(strandedId)).toMatchObject({ needsManager: true });
+    // No manager queue lists a leaver: a manager's direct reports are current people.
+    expect((await managerQueue(d.manager)).requests.map((request) => request.id)).not.toContain(
+      leftAtManagerId,
+    );
+  });
+
+  it("offers HR the close, never the skip, for a leaver's request, whatever their manager", async () => {
+    for (const id of [leftAtManagerId, leftAloneId]) {
+      expect(await requestForDecision(d.hr, id)).toMatchObject({
+        requesterLeft: true,
+        needsManager: false,
+        may: { approve: false, reject: false, skip: false, close: true },
+      });
+    }
+    const row = (await hrQueue(d.hr)).requests.find((request) => request.id === leftAloneId);
+    expect(row).toMatchObject({ requesterLeft: true, needsManager: false });
+  });
+
+  it("keeps the HR step from the HR member who decided the manager step", async () => {
+    expect(await requestForDecision(d.hr, decidedByHrId)).toMatchObject({
+      stepKind: "hr",
+      may: { approve: false, reject: false, skip: false, close: true },
+    });
+    expect(await requestForDecision(d.otherHr, decidedByHrId)).toMatchObject({
+      may: { approve: true, reject: true, skip: false, close: true },
+    });
+  });
+
+  it("opens a request for its manager and HR, and answers anyone else as a missing one", async () => {
+    const id = (await managerQueue(d.manager)).requests[0]!.id;
+    expect(await requestForDecision(d.manager, id)).toMatchObject({
+      may: { approve: true, reject: true, skip: false, close: false },
+      requesterPersonId: null,
+    });
+    expect(await requestForDecision(d.hr, id)).toMatchObject({
+      may: { approve: false, reject: false, skip: false, close: true },
+    });
+    for (const [viewer, target] of [
+      [d.report, id],
+      [v.colleague, id],
+      [d.manager, randomUUID()],
+      [d.manager, strandedId],
+      [d.manager, { $ne: null }],
+    ] as const) {
+      expect(await requestForDecision(viewer, target)).toBeNull();
+    }
+  });
+
+  it("lets HR read their own request but act on it in no way", async () => {
+    expect(await requestForDecision(d.hr, hrOwnId)).toMatchObject({
+      may: { approve: false, reject: false, skip: false, close: false },
+    });
+  });
+
+  it("offers HR the skip only for a manager step that waits on nobody", async () => {
+    expect(await requestForDecision(d.hr, strandedId)).toMatchObject({
+      needsManager: true,
+      may: { approve: false, reject: false, skip: true, close: true },
+    });
+  });
+
+  /** A viewer's person id as stored: capabilities hold it as text. */
+  const personIdOf = (id: string) => {
+    const ObjectIdClass = (org.newId() as object).constructor as new (hex: string) => unknown;
+    return new ObjectIdClass(id);
+  };
+
+  /** Moves a fresh request of the report's to the HR step, its manager step ended by `decider`. */
+  async function atHrStepAfter(
+    outcome: "approved" | "skipped",
+    decider: Capabilities,
+    at: number,
+  ): Promise<string> {
+    const id = await addPendingRequest(report, new Date(at), "manager");
+    await root.collection<Document>(collections.requests).updateOne(
+      { _id: id as never },
+      {
+        $set: {
+          step: 1,
+          currentKind: "hr",
+          steps: [
+            { kind: "manager", state: outcome },
+            { kind: "hr", state: "pending" },
+          ],
+          version: 2,
+        },
+      },
+    );
+    await root.collection(collections.requestDecisions).insertOne({
+      _id: org.newId() as never,
+      requestId: id,
+      stepIndex: 0,
+      stepKind: "manager",
+      outcome,
+      deciderId: decider.authUserId,
+      deciderPersonId: personIdOf(decider.personId),
+      sawVersion: 1,
+      at: new Date(at + 10_000),
+    } as never);
+    return id;
+  }
+
+  it("keeps the HR step from the HR member who skipped the manager step, and offers it to another", async () => {
+    const id = await atHrStepAfter("skipped", d.hr, start - 400_000);
+    expect(await requestForDecision(d.hr, id)).toMatchObject({
+      stepKind: "hr",
+      may: { approve: false, reject: false, skip: false, close: true },
+    });
+    expect(await requestForDecision(d.otherHr, id)).toMatchObject({
+      stepKind: "hr",
+      may: { approve: true, reject: true, skip: false, close: true },
+    });
+  });
+
+  it("shows a manager their own note and every outcome, never HR's note or reason", async () => {
+    const id = await addPendingRequest(report, new Date(start - 500_000), "manager");
+    const managerDecision = org.newId();
+    const hrDecision = org.newId();
+    const ended = new Date(start - 480_000);
+    await root.collection<Document>(collections.requests).updateOne(
+      { _id: id as never },
+      {
+        $set: {
+          state: "rejected",
+          step: null,
+          currentKind: null,
+          steps: [
+            { kind: "manager", state: "approved" },
+            { kind: "hr", state: "rejected" },
+          ],
+          version: 3,
+          finalAt: ended,
+        },
+      },
+    );
+    await root.collection(collections.requestDecisions).insertMany([
+      {
+        _id: managerDecision,
+        requestId: id,
+        stepIndex: 0,
+        stepKind: "manager",
+        outcome: "approved",
+        deciderId: d.manager.authUserId,
+        deciderPersonId: personIdOf(d.manager.personId),
+        sawVersion: 1,
+        at: new Date(start - 490_000),
+      },
+      {
+        _id: hrDecision,
+        requestId: id,
+        stepIndex: 1,
+        stepKind: "hr",
+        outcome: "rejected",
+        deciderId: d.hr.authUserId,
+        deciderPersonId: personIdOf(d.hr.personId),
+        sawVersion: 2,
+        at: ended,
+      },
+    ] as never[]);
+    await root.collection(collections.requestNotes).insertMany([
+      { _id: managerDecision, requestId: id, note: "Fine by me." },
+      { _id: hrDecision, requestId: id, note: "The budget for this is closed." },
+    ] as never[]);
+
+    const managerView = await requestForDecision(d.manager, id);
+    expect(managerView?.decisions).toMatchObject([
+      { stepKind: "manager", outcome: "approved", note: "Fine by me." },
+      { stepKind: "hr", outcome: "rejected", note: null },
+    ]);
+    expect(JSON.stringify(managerView)).not.toContain("budget");
+    expect((await requestForDecision(d.hr, id))?.decisions).toMatchObject([
+      { note: "Fine by me." },
+      { note: "The budget for this is closed." },
+    ]);
+  });
+
+  it("leaves an anonymised report out of their manager's queue and decision page", async () => {
+    // The schema makes every anonymised person terminated as well, so this case holds through the
+    // report list and the current-person rule alike: neither may let them through.
+    const boss = await addMember(root, org, { role: "manager" });
+    const current = await addPerson(root, org, { managerId: boss.person._id });
+    // An anonymised person is a terminated one with no name, email or account, by the schema.
+    const anonymised = await addPerson(root, org, { managerId: boss.person._id });
+    const listed = await addPendingRequest(
+      { authUserId: randomUUID(), personId: current._id },
+      new Date(start),
+      "manager",
+    );
+    const hidden = await addPendingRequest(
+      { authUserId: randomUUID(), personId: anonymised._id },
+      new Date(start),
+      "manager",
+    );
+    await root.collection(collections.people).updateOne({ _id: anonymised._id } as Document, {
+      $set: {
+        employmentStatus: "terminated",
+        leftOn: new Date(start),
+        anonymisedAt: new Date(start),
+      },
+      $unset: { name: "", workEmail: "", authUserId: "" },
+    });
+    const caps = await capsFor(sessionFor(boss.authUserId));
+    expect((await managerQueue(caps)).requests.map((request) => request.id)).toEqual([listed]);
+    expect(await requestForDecision(caps, listed)).not.toBeNull();
+    expect(await requestForDecision(caps, hidden)).toBeNull();
+  });
+});
+
 /*
  * The profiler records the plan the server chose for exactly the access layer's own queries:
  * each must use an index, and never scan the collection.
  */
 describe("every read is served by an index", () => {
+  /** The user the reads under test connect as; the fixtures and the profiler connect as root. */
+  const appUser = () => `${userNames.app}@${db.name}`;
+
   async function plansOf(read: () => Promise<unknown>): Promise<Document[]> {
     await root.command({ profile: 0 });
     await root
@@ -281,29 +694,64 @@ describe("every read is served by an index", () => {
     } finally {
       await root.command({ profile: 0 });
     }
-    return root
+    const logged = await root
       .collection<Document>("system.profile")
-      .find({ ns: { $regex: `^${db.name}\\.` }, op: "query" })
+      // A find is logged as a query and an aggregate as a command, so both are looked at.
+      .find({
+        ns: { $regex: `^${db.name}\\.` },
+        $or: [{ op: "query" }, { op: "command", "command.aggregate": { $exists: true } }],
+      })
       .toArray();
+    // Only the client under test: the fixtures, the profiler and the server itself connect as
+    // other users, so nothing of theirs that lands in the window is taken for one of these reads.
+    return logged.filter((entry) => entry.user === appUser());
   }
 
+  // Each case's reads, at least: a filter that caught nothing would otherwise pass. The two reads
+  // of one request count the page of requests that finds it, too.
   it.each([
-    ["the catalog", () => listForms(v.employee)],
-    ["a form", () => getForm(v.employee, "leave-request")],
-    ["a page of my requests", () => listMyRequests(v.employee)],
+    ["the catalog", 2, () => listForms(v.employee)],
+    ["a form", 2, () => getForm(v.employee, "leave-request")],
+    ["the forms an FAQ may link", 1, () => listLinkableForms(v.hr)],
+    ["a page of my requests", 2, () => listMyRequests(v.employee)],
     [
       "one of my requests",
+      8,
       async () => getMyRequest(v.employee, (await listMyRequests(v.employee)).requests[0]!.id),
     ],
-  ])("%s", async (_, read) => {
-    const plans = await plansOf(read);
-    expect(plans.length).toBeGreaterThan(0);
-    for (const plan of plans) {
-      expect(plan.planSummary, String(plan.ns)).toMatch(/IXSCAN|IDHACK|EXPRESS_IXSCAN/);
-      expect(plan.planSummary, String(plan.ns)).not.toMatch(/COLLSCAN/);
-      expect(plan.command?.maxTimeMS, String(plan.ns)).toBeGreaterThan(0);
-    }
+    ["HR's queue, with the needs-a-manager check", 7, () => hrQueue(v.hr)],
+    [
+      "a request opened by HR",
+      11,
+      async () => requestForDecision(v.hr, (await listMyRequests(v.employee)).requests[0]!.id),
+    ],
+  ] as const)("%s", async (_, reads, read) => {
+    expectIndexed(await plansOf(read), reads);
   });
+
+  it("the manager's queue, with the direct reports read", async () => {
+    const boss = await addMember(root, org, { role: "manager" });
+    const report = await addPerson(root, org, { managerId: boss.person._id });
+    await addPendingRequest(
+      { authUserId: randomUUID(), personId: report._id },
+      new Date(Date.now() - 60_000),
+      "manager",
+    );
+    const caps = await capsFor(sessionFor(boss.authUserId));
+    expect((await managerQueue(caps)).requests).toHaveLength(1);
+    expectIndexed(await plansOf(() => managerQueue(caps)), 4);
+  });
+
+  function expectIndexed(plans: Document[], reads: number) {
+    expect(plans.length).toBeGreaterThanOrEqual(reads);
+    for (const plan of plans) {
+      // Names the read in a failure: its collection, operation and command, never a value.
+      const read = `${String(plan.ns)} ${String(plan.op)} ${Object.keys(plan.command ?? {}).join(",")}`;
+      expect(plan.planSummary, read).toMatch(/IXSCAN|IDHACK|EXPRESS_IXSCAN/);
+      expect(plan.planSummary, read).not.toMatch(/COLLSCAN/);
+      expect(plan.command?.maxTimeMS, read).toBeGreaterThan(0);
+    }
+  }
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

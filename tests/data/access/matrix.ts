@@ -72,6 +72,14 @@ export type World = {
   retiredFormId: string;
   /** A request the employee made with the form for everyone, rejected by HR with a reason. */
   employeeRequestId: string;
+  /** The employee's pending request, at their manager's (teamManager's) step. */
+  pendingAtManagerId: string;
+  /** The colleague's pending request at the HR step; otherManager approved the manager step. */
+  pendingAtHrId: string;
+  /** A pending request at the manager step of a requester whose manager has left. */
+  strandedRequestId: string;
+  /** The leaver's pending request, at their manager's (teamManager's) step; the newest pending. */
+  leftRequestId: string;
 };
 
 /**
@@ -99,7 +107,9 @@ export type Entry = {
     | "answers"
     | "analytics"
     | "forms"
-    | "requests";
+    | "requests"
+    | "approvals";
+  // request-changes holds only writes, which matrix-meta lists apart: no entry here.
   fn: string;
   case: string;
   call: (fn: (...args: never[]) => unknown, caps: unknown, world: World) => unknown;
@@ -165,6 +175,45 @@ const myRequestKeys = [
   "fields",
   "form",
   "steps",
+  "version",
+].sort();
+
+/** Whether a list of my requests holds exactly these ids, each waiting on this step. */
+const sameWaiting = (result: unknown, expected: [string, string | null][]) => {
+  const rows = (result as { id: string; waitingOn: unknown }[]).map(
+    (row) => `${row.id}:${String(row.waitingOn)}`,
+  );
+  const wanted = expected.map(([id, step]) => `${id}:${String(step)}`);
+  return JSON.stringify(rows.sort()) === JSON.stringify(wanted.sort());
+};
+
+const queuedKeys = [
+  "formTitle",
+  "id",
+  "needsManager",
+  "requesterLeft",
+  "requesterName",
+  "stepKind",
+  "submittedAt",
+].sort();
+const forDecisionKeys = [
+  "answers",
+  "decisions",
+  "fields",
+  "finalAt",
+  "form",
+  "formTitle",
+  "id",
+  "may",
+  "needsManager",
+  "requesterLeft",
+  "requesterName",
+  "requesterPersonId",
+  "state",
+  "stepIndex",
+  "stepKind",
+  "steps",
+  "submittedAt",
   "version",
 ].sort();
 
@@ -984,17 +1033,21 @@ export const matrix: Entry[] = [
   {
     module: "requests",
     fn: "listMyRequests",
-    case: "the viewer's own requests, of which only the employee has one",
+    case: "the viewer's own requests: the employee's ended one and pending one, the colleague's",
     call: async (fn, caps) =>
       ((await fn(caps as never)) as { requests: unknown[] } | undefined)?.requests,
     expect: {
       ...everyone(hidden),
       ...unresolved,
-      employee: allow(
-        myRequestListingKeys,
-        (result, world) =>
-          ids(result).join() === world.employeeRequestId &&
-          (result as { waitingOn: unknown }[])[0]?.waitingOn === null,
+      // Each request with what it waits on, in any order: a pending one names its step.
+      employee: allow(myRequestListingKeys, (result, world) =>
+        sameWaiting(result, [
+          [world.employeeRequestId, null],
+          [world.pendingAtManagerId, "manager"],
+        ]),
+      ),
+      colleague: allow(myRequestListingKeys, (result, world) =>
+        sameWaiting(result, [[world.pendingAtHrId, "hr"]]),
       ),
     },
   },
@@ -1029,6 +1082,192 @@ export const matrix: Entry[] = [
     case: "an id that is not a UUID",
     call: (fn, caps) => fn(caps as never, "../requests" as never),
     expect: { ...everyone(hidden), ...unresolved },
+  },
+  {
+    module: "approvals",
+    fn: "managerQueue",
+    case: "requests waiting at the viewer's manager step, for their direct reports only",
+    call: async (fn, caps) => ((await fn(caps as never)) as { requests: unknown[] }).requests,
+    expect: {
+      ...everyone(hidden),
+      teamManager: allow(
+        queuedKeys,
+        (result, world) => ids(result).join() === world.pendingAtManagerId,
+      ),
+    },
+  },
+  {
+    module: "approvals",
+    fn: "hrQueue",
+    case: "the HR step and the manager steps HR must act on, oldest first, for HR only",
+    call: async (fn, caps) => ((await fn(caps as never)) as { requests: unknown[] }).requests,
+    expect: (() => {
+      // The employee's request has an active manager, so it is not HR's to move on.
+      const queue = allow(queuedKeys, (result, world) => {
+        const requests = result as {
+          id: string;
+          needsManager: boolean;
+          requesterLeft: boolean;
+          stepKind: string;
+        }[];
+        return (
+          ids(result).join() ===
+            [world.pendingAtHrId, world.strandedRequestId, world.leftRequestId].join() &&
+          requests[0]?.needsManager === false &&
+          requests[1]?.needsManager === true &&
+          requests[1]?.stepKind === "manager" &&
+          requests[2]?.needsManager === false &&
+          requests[2]?.requesterLeft === true &&
+          requests[2]?.stepKind === "manager"
+        );
+      });
+      return { ...everyone(hidden), hr: queue, peopleHr: queue };
+    })(),
+  },
+  {
+    module: "approvals",
+    fn: "hrQueue",
+    case: "only the stranded manager steps: waiting on nobody, or from a leaver",
+    call: async (fn, caps) =>
+      ((await fn(caps as never, { strandedOnly: true } as never)) as { requests: unknown[] })
+        .requests,
+    expect: (() => {
+      const queue = allow(
+        queuedKeys,
+        (result, world) =>
+          ids(result).join() === [world.strandedRequestId, world.leftRequestId].join(),
+      );
+      return { ...everyone(hidden), hr: queue, peopleHr: queue };
+    })(),
+  },
+  {
+    module: "approvals",
+    fn: "requestForDecision",
+    case: "a request at the manager step: its manager decides, HR may only close",
+    call: (fn, caps, world) => fn(caps as never, world.pendingAtManagerId as never),
+    expect: (() => {
+      const may = (decide: boolean, skip: boolean, close: boolean) =>
+        allow(forDecisionKeys, (result) => {
+          const request = result as {
+            may: object;
+            requesterPersonId: unknown;
+            decisions: unknown[];
+          };
+          return (
+            JSON.stringify(request.may) ===
+              JSON.stringify({ approve: decide, reject: decide, skip, close }) &&
+            (decide
+              ? request.requesterPersonId === null
+              : typeof request.requesterPersonId === "string")
+          );
+        });
+      return {
+        ...everyone(hidden),
+        teamManager: may(true, false, false),
+        hr: may(false, false, true),
+        peopleHr: may(false, false, true),
+      };
+    })(),
+  },
+  {
+    module: "approvals",
+    fn: "requestForDecision",
+    case: "a request at the HR step: HR decides; the manager who approved sees it, by step only",
+    call: (fn, caps, world) => fn(caps as never, world.pendingAtHrId as never),
+    expect: (() => {
+      const hrView = allow(forDecisionKeys, (result) => {
+        const request = result as {
+          may: { approve: boolean; reject: boolean; close: boolean };
+          decisions: { deciderName: unknown }[];
+        };
+        return (
+          request.may.approve &&
+          request.may.reject &&
+          request.may.close &&
+          request.decisions[0]?.deciderName !== null
+        );
+      });
+      return {
+        ...everyone(hidden),
+        otherManager: allow(forDecisionKeys, (result) => {
+          const request = result as {
+            may: object;
+            requesterPersonId: unknown;
+            decisions: { deciderName: unknown }[];
+          };
+          return (
+            JSON.stringify(request.may) ===
+              JSON.stringify({ approve: false, reject: false, skip: false, close: false }) &&
+            request.requesterPersonId === null &&
+            request.decisions[0]?.deciderName === null
+          );
+        }),
+        hr: hrView,
+        peopleHr: hrView,
+      };
+    })(),
+  },
+  {
+    module: "approvals",
+    fn: "requestForDecision",
+    case: "a request waiting on a manager who has left: HR may move it on",
+    call: (fn, caps, world) => fn(caps as never, world.strandedRequestId as never),
+    expect: (() => {
+      const hrView = allow(forDecisionKeys, (result) => {
+        const request = result as { needsManager: boolean; may: object };
+        return (
+          request.needsManager &&
+          JSON.stringify(request.may) ===
+            JSON.stringify({ approve: false, reject: false, skip: true, close: true })
+        );
+      });
+      return { ...everyone(hidden), hr: hrView, peopleHr: hrView };
+    })(),
+  },
+  {
+    module: "approvals",
+    fn: "requestForDecision",
+    case: "a leaver's request at the manager step: HR may close it, never move it on; their manager is not shown it",
+    call: (fn, caps, world) => fn(caps as never, world.leftRequestId as never),
+    expect: (() => {
+      const hrView = allow(forDecisionKeys, (result) => {
+        const request = result as { needsManager: boolean; requesterLeft: boolean; may: object };
+        return (
+          request.requesterLeft &&
+          !request.needsManager &&
+          JSON.stringify(request.may) ===
+            JSON.stringify({ approve: false, reject: false, skip: false, close: true })
+        );
+      });
+      return { ...everyone(hidden), hr: hrView, peopleHr: hrView };
+    })(),
+  },
+  {
+    module: "approvals",
+    fn: "requestForDecision",
+    case: "an ended request: the manager who decided it and HR read it; nobody may act",
+    call: (fn, caps, world) => fn(caps as never, world.employeeRequestId as never),
+    expect: (() => {
+      const ended = allow(forDecisionKeys, (result) => {
+        const request = result as { may: object; stepIndex: unknown; answers: unknown };
+        return (
+          JSON.stringify(request.may) ===
+            JSON.stringify({ approve: false, reject: false, skip: false, close: false }) &&
+          request.stepIndex === null &&
+          request.answers !== null
+        );
+      });
+      return { ...everyone(hidden), teamManager: ended, hr: ended, peopleHr: ended };
+    })(),
+  },
+  {
+    module: "approvals",
+    fn: "requestForDecision",
+    case: "an id that is not a UUID, and a missing one",
+    call: async (fn, caps) =>
+      (await fn(caps as never, "../requests" as never)) ??
+      (await fn(caps as never, "00000000-0000-4000-8000-00000000dead" as never)),
+    expect: everyone(hidden),
   },
 ];
 
