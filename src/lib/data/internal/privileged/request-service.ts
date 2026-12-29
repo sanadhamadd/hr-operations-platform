@@ -135,6 +135,30 @@ export type RequestService = {
     binding: DecisionBinding,
     options: DecisionOptions,
   ): Promise<{ version: number }>;
+  /**
+   * The requester withdraws their own pending request, bound to the version their page showed.
+   * Anyone else is told there is no such request.
+   */
+  withdraw(
+    user: ActingUser,
+    binding: WithdrawBinding,
+    options: { requestId: string },
+  ): Promise<{ version: number }>;
+  /**
+   * An HR member moves on a manager step whose requester has no active manager, with a reason
+   * shown to the requester. The HR step then needs another HR member.
+   */
+  skipManagerStep(
+    user: ActingUser,
+    binding: SkipBinding,
+    options: ReasonOptions,
+  ): Promise<{ version: number }>;
+  /** An HR member closes a pending request that isn't their own, with a reason shown to the requester. */
+  closeRequest(
+    user: ActingUser,
+    binding: CloseBinding,
+    options: ReasonOptions,
+  ): Promise<{ version: number }>;
 };
 
 const dayMs = 86_400_000;
@@ -269,14 +293,45 @@ export type DecisionBinding = {
 
 export type DecisionOptions = { note?: string; requestId: string };
 
+/** A withdraw is bound to the request's version alone: it ends whichever step is current. */
+export type WithdrawBinding = { requestId: string; version: number };
+/** A skip is of the manager step, the first. */
+export type SkipBinding = { requestId: string; version: number; stepIndex: 0; stepKind: "manager" };
+/** A close is bound to the step the closer's page showed as current. */
+export type CloseBinding = {
+  requestId: string;
+  version: number;
+  stepIndex: number;
+  stepKind: StepKind;
+};
+/** A skip or a close needs a reason, which the requester reads. */
+export type ReasonOptions = { reason: string; requestId: string };
+
+/** What a call does to a request: a decision of either step, or one of the three endings. */
+type Action = "manager" | "hr" | "withdraw" | "skip" | "close";
+type Outcome = "approved" | "rejected" | "skipped" | "withdrawn" | "closed";
+/** A binding of any action, checked: stepIndex and stepKind are null for a withdraw. */
+type Bound = {
+  requestId: string;
+  version: number;
+  stepIndex: number | null;
+  stepKind: StepKind | null;
+  outcome: Outcome;
+};
+
 /**
  * The service's methods by whose request they act on. othersOnly: someone else's request, so the
  * actor's account and person must both differ from the requester's. requesterOnly: only the
  * requester's own. ownOnly: no one's request (drafts, submit and the member's own reads). A test
  * fails when a method is in none of them, so a new action can't skip the rule.
  */
-export const othersOnly = Object.freeze(["decideManagerStep", "decideHrStep"] as const);
-export const requesterOnly = Object.freeze([] as const);
+export const othersOnly = Object.freeze([
+  "decideManagerStep",
+  "decideHrStep",
+  "skipManagerStep",
+  "closeRequest",
+] as const);
+export const requesterOnly = Object.freeze(["withdraw"] as const);
 export const ownOnly = Object.freeze([
   "myDraft",
   "myDrafts",
@@ -323,9 +378,12 @@ export async function managerEligibility(
  * A decision's note: required to reject, optional to approve, plain text within the limit. It is
  * shown to the requester, so it holds only what the decider wrote for them.
  */
-function checkedNote(outcome: DecisionBinding["outcome"], note: unknown): string | null {
+function checkedNote(outcome: Outcome, note: unknown): string | null {
   if (note === undefined || note === null || note === "") {
     if (outcome === "rejected") fail("invalid_input", "A reason is needed to reject a request.");
+    if (outcome === "skipped" || outcome === "closed") {
+      fail("invalid_input", "A reason is needed, and the requester will read it.");
+    }
     return null;
   }
   if (typeof note !== "string") return fail("invalid_input", "The note must be text.");
@@ -341,29 +399,63 @@ function checkedNote(outcome: DecisionBinding["outcome"], note: unknown): string
   return text;
 }
 
-function checkedBinding(binding: DecisionBinding, kind: StepKind): DecisionBinding {
-  const ok =
-    typeof binding?.requestId === "string" &&
+/** The binding of `action`, checked and reduced to the fields that action uses. */
+function checkedBinding(action: Action, input: unknown): Bound {
+  const binding = (input ?? {}) as Partial<DecisionBinding>;
+  const request =
+    typeof binding.requestId === "string" &&
     userIdPattern.test(binding.requestId) &&
     Number.isSafeInteger(binding.version) &&
-    binding.version >= 1 &&
+    binding.version! >= 1;
+  const step =
     Number.isSafeInteger(binding.stepIndex) &&
-    binding.stepIndex >= 0 &&
-    binding.stepIndex < formLimits.steps &&
-    binding.stepKind === kind &&
-    (binding.outcome === "approved" || binding.outcome === "rejected");
-  if (!ok) fail("invalid_input", "The decision is not well formed.");
-  return binding;
+    binding.stepIndex! >= 0 &&
+    binding.stepIndex! < formLimits.steps;
+  const outcome: Outcome | null =
+    action === "withdraw"
+      ? "withdrawn"
+      : action === "skip"
+        ? "skipped"
+        : action === "close"
+          ? "closed"
+          : binding.outcome === "approved" || binding.outcome === "rejected"
+            ? binding.outcome
+            : null;
+  const ok =
+    request &&
+    outcome !== null &&
+    (action === "withdraw" ||
+      (step &&
+        (action === "close"
+          ? binding.stepKind === "manager" || binding.stepKind === "hr"
+          : action === "skip"
+            ? binding.stepIndex === 0 && binding.stepKind === "manager"
+            : binding.stepKind === action)));
+  if (!ok) fail("invalid_input", "The change is not well formed.");
+  return {
+    requestId: binding.requestId!,
+    version: binding.version!,
+    stepIndex: action === "withdraw" ? null : binding.stepIndex!,
+    stepKind: action === "withdraw" ? null : binding.stepKind!,
+    outcome: outcome!,
+  };
 }
 
-/** The request's change after `outcome` at its current step, for the conditional update. */
-function afterDecision(request: Document, outcome: DecisionBinding["outcome"], at: Date) {
+/**
+ * The request's change after `outcome` at its current step, for the conditional update. An
+ * approval or a skip moves it on, and an approval of the last step ends it approved; a reject,
+ * withdraw or close ends it with that outcome. A skip is never of the last step: it is only of
+ * the manager step, which HR always follows.
+ */
+function afterDecision(request: Document, outcome: Outcome, at: Date) {
   const steps = (request.steps as { kind: StepKind; state: string }[]).map((step) => ({ ...step }));
   const index = Number(request.step);
   steps[index]!.state = outcome;
-  if (outcome === "rejected" || index === steps.length - 1) {
+  const movesOn = outcome === "approved" || outcome === "skipped";
+  if (!movesOn || index === steps.length - 1) {
+    const state = movesOn ? "approved" : outcome;
     return {
-      set: { steps, state: outcome, step: null, currentKind: null, updatedAt: at, finalAt: at },
+      set: { steps, state, step: null, currentKind: null, updatedAt: at, finalAt: at },
       final: true,
     };
   }
@@ -539,57 +631,78 @@ export function createRequestService({
   }
 
   /**
-   * One decision transaction, for either step, checked in this order so that nothing tells a
-   * viewer more than they may know:
+   * One transaction for a decision of either step, a withdraw, a skip or a close, checked in this
+   * order so that nothing tells a viewer more than they may know:
    * 1. the actor again, and the request (none: not_found);
    * 2. an identical repeat by the same actor (same step, outcome and version seen): success, with
    *    no write;
-   * 3. never the actor's own request, by account or by person (a rehire with two accounts);
-   * 4. an actor who may not decide this step and didn't decide it: not_found, as a missing request;
+   * 3. whose request: a withdraw only the requester's own (anyone else: not_found); every other
+   *    action never the actor's own, by account or by person (a rehire with two accounts);
+   * 4. an actor who may not act on this step and didn't: not_found, as a missing request. The
+   *    manager step is decided by the requester's manager now; the HR step, a skip and a close
+   *    by an HR member;
    * 5. ended, or the step already has its outcome: already_decided; the version, step or kind the
    *    page showed differ: changed;
-   * 6. the HR step: not whoever decided the manager step, by account or by person;
-   * 7. the daily decision limit, counted in the transaction;
-   * 8. the decision (unique on request and step, so one outcome per step), its note, the request
-   *    moved on conditionally, the step's guards, the audit event and the outbox events.
+   * 6. a skip: the requester must still be a current person (a leaver's request is closed, not
+   *    skipped: not_authorized) with no active manager (one who has decides: changed); the HR
+   *    step: not whoever decided the manager step, by account or by person;
+   * 7. the daily limit, counted in the transaction;
+   * 8. the decision at the current step (unique on request and step, so a withdraw, a close and a
+   *    decision racing each other end with one outcome), its note, the request moved on
+   *    conditionally, the step's guards, the audit event and the outbox events.
    * No person, membership or form is written.
    */
-  async function decide(
+  async function act(
     user: ActingUser,
-    kind: StepKind,
-    input: DecisionBinding,
-    options: DecisionOptions,
+    action: Action,
+    input: unknown,
+    options: { note?: string; reason?: string; requestId: string },
   ): Promise<{ version: number }> {
-    const binding = checkedBinding(input, kind);
-    const note = checkedNote(binding.outcome, options?.note);
+    const binding = checkedBinding(action, input);
+    // A withdraw stores no note, so one passed to it is refused rather than silently dropped.
+    if (action === "withdraw" && (options?.note !== undefined || options?.reason !== undefined)) {
+      fail("invalid_input", "A withdraw takes no note.");
+    }
+    const note = checkedNote(
+      binding.outcome,
+      action === "skip" || action === "close" ? options?.reason : options?.note,
+    );
     if (typeof options?.requestId !== "string" || !httpRequestIdPattern.test(options.requestId)) {
       fail("invalid_input", "The HTTP request id is not valid.");
     }
-    let decider: string | null = null;
+    let actor: string | null = null;
 
-    /** Whether `decision` is this actor's own identical decision of the bound step. */
+    /** Whether `decision` is this actor's own identical change of the bound step. */
     const identical = (decision: Document | null, authUserId: string) =>
       decision !== null &&
       decision.deciderId === authUserId &&
       decision.outcome === binding.outcome &&
       Number(decision.sawVersion) === binding.version;
 
-    const stepDecision = (tx: RequestTx) =>
+    /**
+     * The decision this call would collide with: the bound step's, or for a withdraw, which ends
+     * whichever step is current, the request's withdraw.
+     */
+    const earlierDecision = (tx: RequestTx) =>
       tx.requestDecisions.findOne(
-        { requestId: binding.requestId, stepIndex: binding.stepIndex },
+        binding.stepIndex === null
+          ? { requestId: binding.requestId, outcome: "withdrawn" }
+          : { requestId: binding.requestId, stepIndex: binding.stepIndex },
         { projection: { deciderId: 1, deciderPersonId: 1, outcome: 1, sawVersion: 1 } },
       );
 
     /**
-     * After a duplicate key: this actor's identical decision is a success; any other decision of
-     * the step is already_decided; none (the duplicate was the daily count's) runs again.
+     * After a duplicate key: this actor's identical change is a success; any other decision of
+     * the step, or a request that has ended, is already_decided; neither (the duplicate was the
+     * daily count's) runs again.
      */
     const settled = () =>
       transact(async (tx) => {
         const member = await loadMember(tx, user);
-        const decision = await stepDecision(tx);
-        if (!decision) return null;
+        const decision = await earlierDecision(tx);
         if (identical(decision, member.authUserId)) return { version: binding.version + 1 };
+        const request = await tx.requests.findOne({ _id: binding.requestId });
+        if (!decision && request?.state === "pending") return null;
         return fail("already_decided", "This request has already been decided.");
       });
 
@@ -598,48 +711,67 @@ export function createRequestService({
         transact(async (tx) => {
           const at = now();
           const member = await loadMember(tx, user);
-          decider = member.authUserId;
+          actor = member.authUserId;
           const request = await tx.requests.findOne({ _id: binding.requestId });
           if (!request) return fail("not_found", "No such request.");
 
-          const earlier = await stepDecision(tx);
+          const earlier = await earlierDecision(tx);
           if (identical(earlier, member.authUserId)) return { version: binding.version + 1 };
 
-          if (
+          const own =
             request.requesterId === member.authUserId ||
-            sameId(request.requesterPersonId, member.personId)
-          ) {
+            sameId(request.requesterPersonId, member.personId);
+          if (action === "withdraw") {
+            if (request.requesterId !== member.authUserId) fail("not_found", "No such request.");
+          } else if (own) {
             fail("not_authorized", "Nobody decides their own request.");
           }
 
-          // A manager step is decided only on a chain that has one, by the requester's manager now;
-          // anyone else, a manager of the requester included, is told there is no such request.
           const eligible =
-            kind === "manager"
-              ? Array.isArray(request.chain) &&
+            action === "withdraw" ||
+            (action === "manager"
+              ? // Only on a chain that has a manager step, by the requester's manager now; anyone
+                // else, a manager of the requester included, is told there is no such request.
+                Array.isArray(request.chain) &&
                 request.chain[0] === "manager" &&
                 sameId(
                   (await managerEligibility(tx, request.requesterPersonId))?.personId,
                   member.personId,
                 )
-              : member.role === "hr";
+              : member.role === "hr");
           // The decider of this step may still hear "already decided" about their own outcome.
           if (!eligible && earlier?.deciderId !== member.authUserId) {
             fail("not_found", "No such request.");
           }
 
-          if (earlier || request.state !== "pending") {
+          if (request.state !== "pending" || (earlier && action !== "withdraw")) {
             fail("already_decided", "This request has already been decided.");
           }
           if (
             Number(request.version) !== binding.version ||
-            Number(request.step) !== binding.stepIndex ||
-            request.currentKind !== binding.stepKind
+            (binding.stepIndex !== null &&
+              (Number(request.step) !== binding.stepIndex ||
+                request.currentKind !== binding.stepKind))
           ) {
             fail("changed", "The request changed since you opened it.");
           }
+          const stepIndex = Number(request.step);
+          const stepKind = request.currentKind as StepKind;
 
-          if (kind === "hr" && binding.stepIndex > 0) {
+          if (action === "skip") {
+            // A leaver's request is ended by a close, never moved on to another HR member.
+            const requesterNow = await tx.people.findOne(
+              { _id: request.requesterPersonId, ...currentPeople },
+              { projection: { _id: 1 } },
+            );
+            if (!requesterNow) {
+              fail("not_authorized", "The requester has left; close the request instead.");
+            }
+            if (await managerEligibility(tx, request.requesterPersonId)) {
+              fail("changed", "The requester has an active manager, who decides this step.");
+            }
+          }
+          if (action === "hr" && stepIndex > 0) {
             const first = await tx.requestDecisions.findOne(
               { requestId: binding.requestId, stepIndex: 0 },
               { projection: { deciderId: 1, deciderPersonId: 1 } },
@@ -662,8 +794,8 @@ export function createRequestService({
           await tx.requestDecisions.insertOne({
             _id: decisionId,
             requestId: binding.requestId,
-            stepIndex: binding.stepIndex,
-            stepKind: binding.stepKind,
+            stepIndex,
+            stepKind,
             outcome: binding.outcome,
             deciderId: member.authUserId,
             deciderPersonId: member.personId,
@@ -679,23 +811,28 @@ export function createRequestService({
           }
           const { set, final } = afterDecision(request, binding.outcome, at);
           const { modifiedCount } = await tx.requests.updateOne(
-            { _id: binding.requestId, version: binding.version, step: binding.stepIndex },
+            { _id: binding.requestId, version: binding.version, step: stepIndex },
             { $set: set, $inc: { version: 1 } },
           );
           if (modifiedCount !== 1) fail("changed", "The request changed since you opened it.");
 
-          // The manager step depends on the reporting line and on the manager's membership. A
-          // reassignment or termination touches reportingLines, as does a manager's disable or
-          // demotion (leaveManagement); every people-service write also ends by touching
-          // activePeopleManagers (people-writes-guard.test.ts holds that). Touching both, a change
-          // that reaches either conflicts with the decision.
-          // The HR step depends on the HR member's membership only.
-          await tx.touchGuards(
-            kind === "manager"
+          // The manager step, decided or skipped, depends on the reporting line and on the
+          // manager's membership. A reassignment or termination touches reportingLines, as does a
+          // manager's disable or demotion (leaveManagement); every people-service write also ends
+          // by touching activePeopleManagers (people-writes-guard.test.ts holds that). Touching
+          // both, a change that reaches either conflicts. The HR step and a close depend on
+          // the HR member's membership only. A withdraw touches no guard: it reads the requester's
+          // own membership, so a withdraw by someone disabled at the same moment may still commit,
+          // which is harmless (the request ends withdrawn).
+          const guards: ("reportingLines" | "activePeopleManagers")[] =
+            action === "manager" || action === "skip"
               ? ["reportingLines", "activePeopleManagers"]
-              : ["activePeopleManagers"],
-          );
+              : action === "withdraw"
+                ? []
+                : ["activePeopleManagers"];
+          if (guards.length > 0) await tx.touchGuards(guards);
 
+          const state = final ? String(set.state) : "pending";
           await tx.auditEvents.insertOne({
             at,
             actor: {
@@ -704,36 +841,38 @@ export function createRequestService({
               authUserId: member.authUserId,
               role: member.role,
             },
-            action: "requests.step_decided",
+            action:
+              action === "withdraw"
+                ? "requests.withdrawn"
+                : action === "close"
+                  ? "requests.closed"
+                  : "requests.step_decided",
             target: { type: "request", id: binding.requestId },
-            before: { state: "pending", step: binding.stepIndex, stepKind: binding.stepKind },
-            after: {
-              state: final ? binding.outcome : "pending",
-              step: set.step,
-              stepKind: binding.stepKind,
-              outcome: binding.outcome,
-            },
+            before: { state: "pending", step: stepIndex, stepKind },
+            after: { state, step: set.step, stepKind, outcome: binding.outcome },
             requestId: options.requestId,
           });
           // The outbox is written only beside the unique decision (one outcome per step).
-          await tx.requestEvents.insertOne({
-            _id: new ObjectId(),
-            requestRef: binding.requestId,
-            kind: "step_decided",
-            stepKind: binding.stepKind,
-            at,
-          });
+          if (action !== "withdraw" && action !== "close") {
+            await tx.requestEvents.insertOne({
+              _id: new ObjectId(),
+              requestRef: binding.requestId,
+              kind: "step_decided",
+              stepKind,
+              at,
+            });
+          }
           if (final) {
             await tx.requestEvents.insertOne({
               _id: new ObjectId(),
               requestRef: binding.requestId,
-              kind: binding.outcome,
+              kind: state as "approved" | "rejected" | "withdrawn" | "closed",
               at,
             });
           }
           return { version: binding.version + 1 };
         }),
-      () => atLimit(decider, "decide", dailyDecisionLimit),
+      () => atLimit(actor, "decide", dailyDecisionLimit),
       "decisions",
       settled,
     );
@@ -1063,8 +1202,11 @@ export function createRequestService({
       );
     },
 
-    decideManagerStep: (user, binding, options) => decide(user, "manager", binding, options),
-    decideHrStep: (user, binding, options) => decide(user, "hr", binding, options),
+    decideManagerStep: (user, binding, options) => act(user, "manager", binding, options),
+    decideHrStep: (user, binding, options) => act(user, "hr", binding, options),
+    withdraw: (user, binding, options) => act(user, "withdraw", binding, options),
+    skipManagerStep: (user, binding, options) => act(user, "skip", binding, options),
+    closeRequest: (user, binding, options) => act(user, "close", binding, options),
   };
 }
 
