@@ -29,6 +29,7 @@ import {
   type Org,
 } from "./access/fixtures";
 import type { TestDatabase } from "./support";
+import { chunksVectorSearchable } from "./vector-search-ready";
 
 // The access modules are server-only; outside Next.js the marker would throw.
 vi.mock("server-only", () => ({}));
@@ -405,31 +406,13 @@ describe("vector search", () => {
     return created;
   }
 
-  /** Waits until the vector index holds an embedded chunk of each source, for `model`. */
+  /** Waits until the vector index holds every embedded chunk of each source, for `model`. */
   async function vectorSearchable(sourceIds: string[], model = fake.model) {
-    const wanted = sourceIds.map(String);
-    await vi.waitFor(
-      async () => {
-        const found = await root
-          .collection(collections.knowledgeChunks)
-          .aggregate([
-            {
-              $vectorSearch: {
-                index: chunkVectorIndexName,
-                path: "embedding",
-                queryVector: await fake.embedQuery("zeppelin"),
-                numCandidates: 1_000,
-                limit: 1_000,
-                filter: { embeddingModel: { $eq: model } },
-              },
-            },
-            { $project: { sourceId: 1 } },
-          ])
-          .toArray();
-        const ids = new Set(found.map((chunk) => String(chunk.sourceId)));
-        expect(wanted.every((id) => ids.has(id))).toBe(true);
-      },
-      { timeout: 60_000, interval: 250 },
+    await chunksVectorSearchable(
+      root,
+      sourceIds.map((id) => oid(id)),
+      model,
+      await fake.embedQuery("zeppelin"),
     );
   }
 
