@@ -1,6 +1,11 @@
+import { NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { safeReturnTo } from "@/lib/auth/redirect";
+import { freshChallengePath } from "@/lib/auth/two-factor";
+
 vi.mock("server-only", () => ({}));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
 const mocks = vi.hoisted(() => {
   class RequestChangeRefused extends Error {
@@ -15,23 +20,29 @@ const mocks = vi.hoisted(() => {
     RequestChangeRefused,
     sameOrigin: true,
     requireEmployeeAccess: vi.fn(),
+    requireHrAction: vi.fn(),
     decideManagerStep: vi.fn(),
   };
 });
 
 vi.mock("@/lib/auth/request-origin", () => ({ sameOriginAction: async () => mocks.sameOrigin }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
-vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
+vi.mock("@/lib/auth/session", () => ({
+  requireEmployeeAccess: mocks.requireEmployeeAccess,
+  requireHrAction: mocks.requireHrAction,
+}));
 vi.mock("@/lib/data/access/request-changes", () => ({
   RequestChangeRefused: mocks.RequestChangeRefused,
   decideManagerStep: mocks.decideManagerStep,
+  requestFreshChanges: { decideManagerStep: 300 },
 }));
 
 const { decideManagerStepAction } = await import("./actions");
 
 /*
- * The manager's decision: the origin, then the session (no code: managers have no second factor),
- * then exactly the listed fields. Whether this member may decide is the service's to say, in its
+ * The manager's decision: the origin, then the session (no code for a manager: managers have no
+ * second factor; a code from the last five minutes for an HR member), then exactly the listed
+ * fields. Whether this member may decide is the service's to say, in its
  * transaction: a self-decision (F8) or a request that isn't waiting on them arrives as a refusal.
  */
 
@@ -63,12 +74,15 @@ describe("a manager's decision", () => {
     const result = await post({ ...fields, note: "Enjoy the trip." });
     expect(result).toMatchObject({ kind: "ok", version: 3 });
     expect(mocks.decideManagerStep).toHaveBeenCalledWith(
+      null,
       caps,
       { requestId: id, version: 2, stepIndex: 0, stepKind: "manager", outcome: "approved" },
       { note: "Enjoy the trip.", requestId: (result as { requestId: string }).requestId },
     );
     await post({ ...fields, note: "" });
-    expect(mocks.decideManagerStep.mock.calls[1]![2]).toMatchObject({ note: undefined });
+    expect(mocks.decideManagerStep.mock.calls[1]![3]).toMatchObject({ note: undefined });
+    // A manager who isn't HR is never asked for a code.
+    expect(mocks.requireHrAction).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -116,6 +130,81 @@ describe("a manager's decision", () => {
     expect(await post(fields)).toEqual({ kind: "unavailable" });
     expect(JSON.stringify(warn.mock.calls)).not.toContain("db.internal");
     warn.mockRestore();
+  });
+});
+
+describe("an HR member's decision as the requester's manager", () => {
+  const hrCaps = { authUserId: "hr-manager", role: "hr", isHr: true };
+  const page = `/approvals/${id}`;
+  const reauthenticate = () => ({
+    response: NextResponse.json({ error: "reauthenticate" }, { status: 403 }),
+  });
+
+  beforeEach(() => {
+    mocks.requireEmployeeAccess.mockResolvedValue({ capabilities: hrCaps });
+  });
+
+  it("asks for a code when there is none, returning to this request's page", async () => {
+    mocks.requireHrAction.mockResolvedValue(reauthenticate());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await post(fields)).toEqual({ kind: "reauthenticate", to: freshChallengePath(page) });
+    expect(mocks.requireHrAction).toHaveBeenCalledExactlyOnceWith({
+      freshWithin: 300,
+      returnTo: page,
+    });
+    expect(mocks.decideManagerStep).not.toHaveBeenCalled();
+    // The challenge sends the member back only to a page it accepts.
+    expect(safeReturnTo(page, "/home")).toBe(page);
+    warn.mockRestore();
+  });
+
+  it("asks again when the code is older than five minutes, and reads no field first", async () => {
+    // requireHrAction answers the same for no code and an old one; what it is asked is the window.
+    mocks.requireHrAction.mockResolvedValue(reauthenticate());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await post({ ...fields, reason: "an unlisted field" })).toMatchObject({
+      kind: "reauthenticate",
+    });
+    expect(mocks.requireHrAction.mock.calls[0]![0]).toMatchObject({ freshWithin: 300 });
+    expect(mocks.decideManagerStep).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("returns a bad id to the queue, not to a page made from it", async () => {
+    mocks.requireHrAction.mockResolvedValue(reauthenticate());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await post({ ...fields, id: "../admin" });
+    expect(mocks.requireHrAction.mock.calls[0]![0]).toMatchObject({ returnTo: "/approvals" });
+    warn.mockRestore();
+  });
+
+  it("decides with a fresh code, passing its proof and the session's capabilities", async () => {
+    const proof = { at: 1 };
+    const gateCaps = { ...hrCaps };
+    mocks.requireHrAction.mockResolvedValue({ capabilities: gateCaps, proof });
+    expect(await post(fields)).toMatchObject({ kind: "ok", version: 3 });
+    expect(mocks.decideManagerStep.mock.calls[0]![0]).toBe(proof);
+    expect(mocks.decideManagerStep.mock.calls[0]![1]).toBe(gateCaps);
+  });
+
+  it.each([
+    ["signed out", 401, "unauthenticated", "signed-out"],
+    ["a second factor out of order", 403, "second-factor", "second-factor"],
+    ["refused", 403, "forbidden", "forbidden"],
+  ])("passes on the session's answer when %s", async (_label, status, error, kind) => {
+    mocks.requireHrAction.mockResolvedValue({
+      response: NextResponse.json({ error }, { status }),
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await post(fields)).toEqual({ kind });
+    expect(mocks.decideManagerStep).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("refuses a post from another site before asking for a code", async () => {
+    mocks.sameOrigin = false;
+    expect(await post(fields)).toEqual({ kind: "forbidden" });
+    expect(mocks.requireHrAction).not.toHaveBeenCalled();
   });
 });
 

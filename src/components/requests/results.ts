@@ -63,6 +63,22 @@ export function bindingOf(
   };
 }
 
+/** The session's refusal of an action as a decision result; anything unexpected is forbidden. */
+export function fromGate(result: { kind: string; to?: string }): DecisionResult {
+  switch (result.kind) {
+    case "signed-out":
+    case "second-factor":
+    case "unavailable":
+      return { kind: result.kind };
+    case "reauthenticate":
+      return typeof result.to === "string"
+        ? { kind: "reauthenticate", to: result.to }
+        : { kind: "forbidden" };
+    default:
+      return { kind: "forbidden" };
+  }
+}
+
 /** The request page a form's id names, or the fallback; nothing is said about the id. */
 export function pageOf(id: FormDataEntryValue | null, base: string): string {
   return typeof id === "string" && uuidPattern.test(id) ? `${base}/${id}` : base;
