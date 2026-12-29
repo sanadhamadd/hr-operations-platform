@@ -67,6 +67,7 @@ describe("portal navigation", () => {
     ]);
     expect(adminPortal.navigation.map((item) => item.label)).toEqual([
       "HR Inbox",
+      "Requests",
       "People",
       "Policies",
       "FAQ",

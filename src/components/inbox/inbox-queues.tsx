@@ -3,10 +3,12 @@ import type { ReactNode } from "react";
 
 import styles from "@/components/analytics/analytics.module.css";
 import { figure, NotAvailable, underFiveNote } from "@/components/analytics/analytics-sections";
+import { hrFlag } from "@/components/requests/queue-list";
+import type { RequestQueue } from "@/lib/data/access/approvals";
 import type { QuestionGroupListing } from "@/lib/data/access/questions";
 
 /*
- * HR's inbox: three queues of work that already exists as data, each plain text, each saying
+ * HR's inbox: four queues of work that already exists as data, each plain text, each saying
  * "Nothing waiting." when it is empty and "Not available right now." when it could not be read.
  * Nothing here is a form: each item links to the page where the work is done.
  */
@@ -176,6 +178,59 @@ export function UnhelpfulAnswers({
         nothingWaiting
       ) : (
         <FaqList faqs={faqs} />
+      )}
+    </Queue>
+  );
+}
+
+/**
+ * The requests waiting on HR: a count; how many have no manager to decide, which HR may move on or
+ * close; how many are from people who have left; and the oldest few, each with its flag.
+ */
+export function RequestsToDecide({ queue }: { queue: RequestQueue | null }) {
+  const left = queue?.requests.filter((request) => request.requesterLeft).length ?? 0;
+  const noManager =
+    queue?.requests.filter((request) => !request.requesterLeft && request.needsManager).length ?? 0;
+  const ofWhich = [
+    noManager > 0 ? `${noManager} with no manager to decide (move on or close)` : "",
+    left > 0 ? `${left} from people who have left` : "",
+  ].filter(Boolean);
+  const count = queue ? `${queue.requests.length}${queue.full ? " or more" : ""}` : "";
+  return (
+    <Queue
+      id="requests-to-decide"
+      title="Requests to decide"
+      note={
+        <>
+          Requests at the HR step, and those only HR can end, oldest first.{" "}
+          <Link href="/admin/requests" prefetch={false}>
+            All requests
+          </Link>
+        </>
+      }
+    >
+      {queue === null ? (
+        <NotAvailable />
+      ) : queue.requests.length === 0 ? (
+        nothingWaiting
+      ) : (
+        <>
+          <p>
+            {count} waiting
+            {ofWhich.length > 0 ? `, of which ${ofWhich.join(" and ")}` : ""}.
+          </p>
+          <ul>
+            {queue.requests.slice(0, 5).map((request) => (
+              <li key={request.id}>
+                <Link href={`/admin/requests/${request.id}`} prefetch={false}>
+                  {request.formTitle}
+                </Link>
+                , submitted {dayFormat.format(request.submittedAt)}
+                {hrFlag(request) ? ` (${hrFlag(request)})` : ""}
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </Queue>
   );
