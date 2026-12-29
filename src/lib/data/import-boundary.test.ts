@@ -306,7 +306,9 @@ describe("data access boundary", () => {
     // The approvals queues and a request opened for a decision, read for the viewer.
     "src/lib/data/access/approvals.ts",
     "src/lib/data/internal/privileged/request-service.ts",
+    "src/lib/data/internal/retention.ts",
     "src/lib/data/internal/privileged/transaction.ts",
+    "src/lib/data/internal/reconcile-requests.ts",
     "src/lib/data/internal/collections.ts",
     "src/lib/data/internal/migrations/0023-forms-and-requests.ts",
     "src/lib/data/internal/security/roles.ts",
@@ -440,6 +442,8 @@ describe("data access boundary", () => {
         !file.startsWith("src/lib/data/internal/") &&
         !file.startsWith("tests/data/") &&
         file !== "src/lib/data/import-boundary.test.ts" &&
+        // Names the migration user's password to pin the files that read it.
+        file !== "src/lib/auth/secret-isolation.test.ts" &&
         // Generates the local container's root password; exactly this one script may name it.
         file !== "scripts/data-env.mjs" &&
         setupOnly.test(readFileSync(join(root, file), "utf8")),

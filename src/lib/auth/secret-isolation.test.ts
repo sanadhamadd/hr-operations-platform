@@ -162,13 +162,13 @@ describe("privileged credential isolation", () => {
     );
   });
 
-  it("keeps the form publisher's and retention command's connection strings to setup", () => {
+  it("keeps the form publisher's and retention command's connection strings to setup and each command", () => {
     // run-setup.ts writes them into .env.data for the command line; the application's client names
-    // them only to refuse them. Each command adds itself here when it is built: the form publisher's
-    // command reads its own from .env.data.
+    // them only to refuse them. Each command reads its own: the form publisher's command and the
+    // retention command.
     const commands: Record<string, string[]> = {
       MONGODB_FORMS_URL: [join("src", "lib", "data", "internal", "seed", "forms.ts")],
-      MONGODB_RETENTION_URL: [],
+      MONGODB_RETENTION_URL: [join("src", "lib", "data", "internal", "retention.ts")],
     };
     for (const [name, command] of Object.entries(commands)) {
       const readers = allFiles.filter((path) => readFileSync(path, "utf8").includes(name));
@@ -180,6 +180,20 @@ describe("privileged credential isolation", () => {
         ].sort(),
       );
     }
+  });
+
+  it("keeps the migration user's password to setup and the reconciliation check", () => {
+    // run-setup.ts creates the migration user; the reconciliation check signs in as it to read audit
+    // events, held to reading by its source pin and recording.
+    const readers = allFiles.filter((path) =>
+      readFileSync(path, "utf8").includes("MONGODB_ADMIN_PASSWORD"),
+    );
+    expect(readers.sort()).toEqual(
+      [
+        join("src", "lib", "data", "internal", "reconcile-requests.ts"),
+        join("src", "lib", "data", "internal", "run-setup.ts"),
+      ].sort(),
+    );
   });
 
   const peopleServiceModule = "src/lib/data/internal/privileged/people-service";
