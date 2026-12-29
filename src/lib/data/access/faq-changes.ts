@@ -55,13 +55,17 @@ async function change<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The FAQ's own fields, and nothing else the caller added. */
+/**
+ * The FAQ's own fields, and nothing else the caller added. linkedForm is passed only when given:
+ * left out, an edit keeps the FAQ's link, which the content service tells apart from null.
+ */
 const contentOf = (input: FaqInput): FaqInput => ({
   question: input.question,
   answer: input.answer,
   audiences: input.audiences,
   phrasings: input.phrasings,
   linkedSections: input.linkedSections,
+  ...(input.linkedForm === undefined ? {} : { linkedForm: input.linkedForm }),
 });
 
 function actorFor(proof: FreshProof, caps: Capabilities, window: number) {

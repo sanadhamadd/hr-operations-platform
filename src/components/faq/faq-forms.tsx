@@ -17,9 +17,11 @@ import {
 import styles from "./faq.module.css";
 import { FaqResult } from "./faq-result";
 import {
+  inactiveForm,
   linkKey,
   missingSection,
   namedAudiences,
+  noForm,
   type LinkedSectionView,
   type Option,
   type SectionOption,
@@ -52,7 +54,22 @@ export type FaqContent = {
   audiences: readonly string[];
   phrasings: readonly string[];
   linkedSections: readonly LinkedSectionView[];
+  /** The id of the form the FAQ suggests, or null. */
+  linkedForm: string | null;
 };
+
+/**
+ * The picker's choices: no form, then the active forms by title. A linked form that is no longer
+ * active is kept as a choice, so saving an unrelated change keeps it rather than clearing it.
+ */
+export function formChoices(forms: readonly Option[], linked: string | null): Option[] {
+  const none = { value: noForm, label: "No form" };
+  const kept =
+    linked !== null && !forms.some((form) => form.value === linked)
+      ? [{ value: linked, label: inactiveForm }]
+      : [];
+  return [none, ...kept, ...forms];
+}
 
 /** The audiences checked, in the order they are offered. */
 export function toggled(current: readonly string[], value: string, on: boolean): string[] {
@@ -92,12 +109,15 @@ export function FaqEditor({
   initial,
   departments,
   sections,
+  forms,
 }: {
   id?: string;
   version?: number;
   initial: FaqContent;
   departments: readonly Option[];
   sections: readonly SectionOption[];
+  /** The active forms HR may link, as id and title. */
+  forms: readonly Option[];
 }) {
   const editing = id !== undefined && version !== undefined;
   const [result, submit, pending] = useActionState(
@@ -110,6 +130,7 @@ export function FaqEditor({
   const [phrasings, setPhrasings] = useState<string[]>([...initial.phrasings]);
   const [links, setLinks] = useState<LinkedSectionView[]>([...initial.linkedSections]);
   const [chosen, setChosen] = useState("");
+  const [linkedForm, setLinkedForm] = useState(initial.linkedForm ?? noForm);
   const [reason, setReason] = useState("");
   const page = editing ? faqPage(id) : "/admin/faq/new";
   useDone(result, (done) =>
@@ -260,6 +281,22 @@ export function FaqEditor({
           <p>No policy has been published, so there is nothing to link yet.</p>
         )}
       </fieldset>
+      <div className={styles.field}>
+        <label htmlFor="faq-form">Form to suggest with the answer</label>
+        <select
+          id="faq-form"
+          name="linkedForm"
+          value={linkedForm}
+          onChange={(event) => setLinkedForm(event.target.value)}
+        >
+          {formChoices(forms, initial.linkedForm).map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <p>Members see the link only if the form is for them.</p>
+      </div>
       {editing ? (
         <div className={styles.field}>
           <label htmlFor="faq-reason">Why it changed</label>
@@ -412,7 +449,7 @@ export function SplitForm({
   id: string;
   version: number;
   phrasings: readonly string[];
-  initial: Omit<FaqContent, "phrasings">;
+  initial: Omit<FaqContent, "phrasings" | "linkedForm">;
   departments: readonly Option[];
 }) {
   const [result, submit, pending] = useActionState(splitFaqAction as Action, null);

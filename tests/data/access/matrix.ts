@@ -54,6 +54,7 @@ export type World = {
   faqForOwnDepartmentId: string;
   /** An FAQ for a department no member of the world is in. */
   faqForOtherDepartmentId: string;
+  /** The world's one active form. */
   /** A question the employee asked that no FAQ answered, in its own group. */
   employeeQuestionId: string;
   questionGroupId: string;
@@ -65,6 +66,10 @@ export type World = {
   formForOtherDepartmentSlug: string;
   /** A retired form for everyone. */
   retiredFormSlug: string;
+  formForAllId: string;
+  formForHrId: string;
+  formForOtherDepartmentId: string;
+  retiredFormId: string;
   /** A request the employee made with the form for everyone, rejected by HR with a reason. */
   employeeRequestId: string;
 };
@@ -128,6 +133,7 @@ const faqListKeys = ["audiences", "id", "number", "question", "status", "updated
 const faqEditKeys = [
   ...faqKeys,
   "audiences",
+  "linkedForm",
   "mergedInto",
   "number",
   "phrasings",
@@ -720,6 +726,28 @@ export const matrix: Entry[] = [
   },
   {
     module: "faqs",
+    fn: "listLinkableForms",
+    case: "the forms HR may link an FAQ to",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      // Every active form, whatever its audience, since HR link FAQs to forms for others; never a
+      // retired one.
+      const linkable = allow(["id", "slug", "title"], (result, world) => {
+        const forms = result as { id: string; slug: string }[];
+        const slugs = forms.map((form) => form.slug);
+        return (
+          forms.every((form) => /^[0-9a-f]{24}$/.test(form.id)) &&
+          slugs.includes(world.formForAllSlug) &&
+          slugs.includes(world.formForManagersSlug) &&
+          slugs.includes(world.formForOtherDepartmentSlug) &&
+          !slugs.includes(world.retiredFormSlug)
+        );
+      });
+      return { ...everyone(refused), ...unresolved, hr: linkable, peopleHr: linkable };
+    })(),
+  },
+  {
+    module: "faqs",
     fn: "listFaqVersions",
     case: "the history of the FAQ for everyone",
     call: (fn, caps, world) => fn(caps as never, world.faqForAllId as never),
@@ -882,6 +910,44 @@ export const matrix: Entry[] = [
         peopleHr: listed(false, true),
       };
     })(),
+  },
+  {
+    module: "forms",
+    fn: "formLinkFor",
+    case: "the link to the form for everyone",
+    call: (fn, caps, world) => fn(caps as never, world.formForAllId as never),
+    expect: {
+      ...everyone(
+        allow(
+          ["slug", "title"],
+          (result, world) => (result as { slug: string }).slug === world.formForAllSlug,
+        ),
+      ),
+    },
+  },
+  {
+    module: "forms",
+    fn: "formLinkFor",
+    case: "the link to the form for HR, which only HR may follow",
+    call: (fn, caps, world) => fn(caps as never, world.formForHrId as never),
+    expect: {
+      ...everyone(hidden),
+      hr: allow(["slug", "title"]),
+      peopleHr: allow(["slug", "title"]),
+    },
+  },
+  {
+    module: "forms",
+    fn: "formLinkFor",
+    case: "a link to another department's form or a retired one, followed by nobody",
+    call: async (fn, caps, world) => {
+      const [elsewhere, retired] = await Promise.all([
+        fn(caps as never, world.formForOtherDepartmentId as never),
+        fn(caps as never, world.retiredFormId as never),
+      ]);
+      return elsewhere ?? retired;
+    },
+    expect: everyone(hidden),
   },
   {
     module: "forms",

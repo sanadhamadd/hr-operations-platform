@@ -8,11 +8,11 @@ import { ReviewNotice } from "@/components/faq/faq-views";
 import { statusWords } from "@/components/faq/labels";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
-import { getFaqForEdit } from "@/lib/data/access/faqs";
+import { getFaqForEdit, listLinkableForms } from "@/lib/data/access/faqs";
 import { listDepartments } from "@/lib/data/access/org";
 import { getPublishedPolicy, listPublishedPolicies } from "@/lib/data/access/policies";
 
-import { departmentOptions, firstValue, linkedViews, sectionOptions } from "../shared";
+import { departmentOptions, firstValue, formOptions, linkedViews, sectionOptions } from "../shared";
 
 export const metadata: Metadata = { title: "FAQ" };
 export const dynamic = "force-dynamic";
@@ -23,9 +23,10 @@ export default async function FaqPage({ params, searchParams }: PageProps<"/admi
   const saved = firstValue((await searchParams).saved) === "1";
   const faq = await getFaqForEdit(capabilities, id);
   if (!faq) notFound();
-  const [departmentRows, policies] = await Promise.all([
+  const [departmentRows, policies, linkable] = await Promise.all([
     listDepartments(capabilities),
     listPublishedPolicies(capabilities),
+    listLinkableForms(capabilities),
   ]);
   const published = await Promise.all(
     policies.map((policy) => getPublishedPolicy(capabilities, policy.slug)),
@@ -93,9 +94,11 @@ export default async function FaqPage({ params, searchParams }: PageProps<"/admi
               audiences: faq.audiences,
               phrasings: faq.phrasings.map((phrasing) => phrasing.text),
               linkedSections: linkedViews(faq.linkedSections, sections),
+              linkedForm: faq.linkedForm,
             }}
             departments={departments}
             sections={sections}
+            forms={formOptions(linkable)}
           />
         </>
       )}
