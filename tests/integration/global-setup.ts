@@ -37,6 +37,8 @@ declare module "vitest" {
     agedSessions: Record<AgedSessionKind, AgedSession>;
     /** The indexer's URL, for the ask box's tests to index with the model; never the app's env. */
     indexerUrl: string;
+    /** The form publisher's URL, for a test to retire and reactivate a sample; never the app's env. */
+    formsUrl: string;
     /** The local model's folder when it was fetched by hand, else "": the ask box needs it. */
     askModelDirectory: string;
   }
@@ -122,6 +124,7 @@ function setUpMongo(): Record<string, string> {
       MONGODB_DATABASE: settings.database,
       provisionerUrl: settings.provisionerUrl,
       indexerUrl: settings.indexerUrl,
+      formsUrl: settings.formsUrl,
     };
   } catch {
     throw new Error(
@@ -276,7 +279,7 @@ export default async function setup(project: TestProject) {
         stdio: ["ignore", "pipe", "pipe"],
       }),
     );
-    const { provisionerUrl, indexerUrl, ...mongo } = setUpMongo();
+    const { provisionerUrl, indexerUrl, formsUrl, ...mongo } = setUpMongo();
     // The ask box runs with the local model only where it was fetched by hand; CI never has it,
     // and the ask box is then unavailable, which its tests check instead.
     const modelRoot = process.env.EMBEDDING_MODEL_DIR || join(process.cwd(), ".models");
@@ -356,6 +359,7 @@ export default async function setup(project: TestProject) {
     project.provide("fixtureHrTotpSecret", fixtureHr.totpSecret);
     project.provide("agedSessions", aged.sessions);
     project.provide("indexerUrl", indexerUrl!);
+    project.provide("formsUrl", formsUrl!);
     project.provide("askModelDirectory", askModelDirectory);
 
     return () => undo.run();
