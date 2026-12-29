@@ -6,14 +6,25 @@ import type { Field } from "@/lib/forms/fields";
 import type { DraftResult } from "./types";
 
 // Each form's state is set by the test, in render order, so a result is shown without posting.
-// Each form's state function is kept, so a test can run the steps a browser would.
+// Each form's state function is kept, so a test can run the steps a browser would. Other state is
+// kept across renders in hook order, as React keeps it for a mounted form, until the next test.
 type Step = (previous: unknown, form: FormData) => Promise<DraftResult>;
-const state = vi.hoisted(() => ({ queue: [] as unknown[], steps: [] as unknown[] }));
+const state = vi.hoisted(() => ({
+  queue: [] as unknown[],
+  steps: [] as unknown[],
+  kept: [] as unknown[],
+  hook: 0,
+}));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useActionState: (step: unknown) => {
     state.steps.push(step);
     return [state.queue.length > 0 ? state.queue.shift() : null, () => undefined, false];
+  },
+  useState: (initial: unknown) => {
+    const at = state.hook++;
+    if (!(at in state.kept)) state.kept[at] = initial;
+    return [state.kept[at], (next: unknown) => (state.kept[at] = next)];
   },
 }));
 
@@ -43,6 +54,7 @@ const render = (
   discarded: DraftResult | null = null,
 ) => {
   state.queue = [saved, discarded];
+  state.hook = 0;
   return renderToStaticMarkup(
     <FormFiller
       formId="507f1f77bcf86cd799439011"
@@ -67,6 +79,7 @@ const hidden = (html: string) =>
 beforeEach(() => {
   state.queue = [];
   state.steps = [];
+  state.kept = [];
 });
 
 describe("reading a post", () => {
@@ -239,6 +252,43 @@ describe("the form", () => {
     );
     expect(listed).toContain(words);
     expect(listed).not.toMatch(/couldn(&#x27;|')t be discarded/);
+  });
+
+  it("shows the answer to a save or submit made after a refused discard, not the discard's", () => {
+    const refused: DraftResult = { kind: "unavailable" };
+    for (const later of [
+      { kind: "invalid", problems: { reason: "required" }, values: { reason: "" } },
+      { kind: "conflict", values: { reason: "Typed" } },
+      { kind: "saved", draft: { version: 4 }, halfRanges: [], values: { reason: "Typed" } },
+    ] as DraftResult[]) {
+      state.kept = [];
+      render(null);
+      expect(render(null, {}, { version: 3 }, refused)).toContain("may not have been discarded");
+      const html = render(later, {}, { version: 3 }, refused);
+      expect(html, later.kind).not.toContain("may not have been discarded");
+      if (later.kind === "invalid") expect(html).toContain(problemWords.required);
+      if (later.kind === "conflict") expect(html).toContain("changed in another window");
+      if (later.kind === "saved") expect(html).toContain("Draft saved.");
+    }
+  });
+
+  it("shows a discard refused after a save, and the next save's answer after that", () => {
+    const first: DraftResult = {
+      kind: "saved",
+      draft: { version: 4 },
+      halfRanges: [],
+      values: { reason: "Typed" },
+    };
+    const refused: DraftResult = { kind: "busy" };
+    render(first);
+    const discardedLast = render(first, {}, { version: 3 }, refused);
+    expect(discardedLast).toContain("Many changes are being made at once.");
+    expect(discardedLast).not.toContain("Draft saved.");
+    // Rendering again with nothing new keeps the discard's answer.
+    expect(render(first, {}, { version: 3 }, refused)).toContain("Many changes");
+    const next = render({ ...first, draft: { version: 5 } }, {}, { version: 3 }, refused);
+    expect(next).toContain("Draft saved.");
+    expect(next).not.toContain("Many changes");
   });
 
   it("starts from the page's version when nothing has been saved yet", async () => {
