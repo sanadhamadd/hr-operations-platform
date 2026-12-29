@@ -70,6 +70,23 @@ describe("every access read, when the database settings are missing or refused",
   });
 });
 
+describe("a read reported as unavailable", () => {
+  it("logs the error's name alone, never its message", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    database.stub = () => {
+      throw Object.assign(new Error("mongodb://hr-app:secret@db.internal refused"), {
+        name: "MongoServerSelectionError",
+      });
+    };
+    await expect(listDirectory(hr)).rejects.toBeInstanceOf(DataUnavailable);
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("MongoServerSelectionError");
+    expect(logged).not.toContain("secret");
+    expect(logged).not.toContain("db.internal");
+    warn.mockRestore();
+  });
+});
+
 describe("every access read, when a query runs past its time limit", () => {
   it("is DataUnavailable on MaxTimeMSExpired (code 50)", async () => {
     const expired = Object.assign(new Error("operation exceeded time limit"), {

@@ -5,10 +5,12 @@ import { notFound } from "next/navigation";
 import styles from "@/components/forms/forms.module.css";
 import { WithdrawRequest } from "@/components/forms/withdraw-request";
 import { dayFormat, stateLine, stepStateWords, stepWords } from "@/components/forms/words";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import type { MyDecision } from "@/lib/data/access/requests";
 import { getMyRequest } from "@/lib/data/access/requests";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 import { answerText } from "@/lib/forms/validate";
 
 import { withdrawRequestAction } from "../actions";
@@ -35,7 +37,8 @@ const noteLabel = (outcome: MyDecision["outcome"]) => (outcome === "approved" ? 
 export default async function RequestPage({ params }: PageProps<"/requests/[id]">) {
   const { capabilities } = await requireEmployeeAccess();
   const { id } = await params;
-  const request = await getMyRequest(capabilities, id);
+  const request = await orUnavailable(getMyRequest(capabilities, id));
+  if (request === unavailable) return <ReadUnavailable title="Request" />;
   if (!request) notFound();
   const decisionAt = new Map(request.decisions.map((decision) => [decision.stepIndex, decision]));
 

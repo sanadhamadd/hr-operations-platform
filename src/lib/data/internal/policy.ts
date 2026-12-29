@@ -246,7 +246,9 @@ type PersonRecord = {
 export async function readAccessData<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
-  } catch {
+  } catch (error) {
+    // The error's name alone, never its message or data, so a bug isn't silent as an outage.
+    console.warn(JSON.stringify({ event: "data-unavailable", error: (error as Error)?.name }));
     throw new DataUnavailable();
   }
 }

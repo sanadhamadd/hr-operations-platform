@@ -6,12 +6,14 @@ import formStyles from "@/components/forms/forms.module.css";
 import { dayFormat } from "@/components/forms/words";
 import { DecisionForm, ReasonForm } from "@/components/requests/decision-forms";
 import { FreshCodeNotice } from "@/components/requests/fresh-code";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { deciderStateLine, nameOf, RequestSummary } from "@/components/requests/request-summary";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
 import { freshProof } from "@/lib/auth/two-factor";
 import { requestForDecision } from "@/lib/data/access/approvals";
 import { requestFreshChanges } from "@/lib/data/access/request-changes";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { closeRequestAction, decideHrStepAction, skipManagerStepAction } from "../actions";
 
@@ -32,7 +34,8 @@ const addressChange = "address-change";
 export default async function HrRequestPage({ params }: PageProps<"/admin/requests/[id]">) {
   const { capabilities, assurance } = await requireHrAccess();
   const { id } = await params;
-  const request = await requestForDecision(capabilities, id);
+  const request = await orUnavailable(requestForDecision(capabilities, id));
+  if (request === unavailable) return <ReadUnavailable title="Request" />;
   if (!request) notFound();
   const page = `/admin/requests/${request.id}`;
   const binding =

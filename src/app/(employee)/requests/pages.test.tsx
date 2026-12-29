@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: vi.fn() }));
 vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
 vi.mock("./actions", () => ({ withdrawRequestAction: vi.fn() }));
@@ -71,6 +74,26 @@ beforeEach(() => {
   mocks.requireEmployeeAccess.mockResolvedValue({ capabilities });
   mocks.listMyRequests.mockResolvedValue({ requests: [], next: null });
   mocks.getMyRequest.mockResolvedValue(request());
+});
+
+describe("an outage", () => {
+  it("says the records can't be reached: never an empty list, never not found", async () => {
+    mocks.listMyRequests.mockRejectedValue(new outage.DataUnavailable());
+    mocks.getMyRequest.mockRejectedValue(new outage.DataUnavailable());
+    for (const html of [await list(), await show()]) {
+      expect(html).toContain("Not available right now.");
+      expect(html).not.toContain("submitted any requests");
+    }
+    expect(mocks.notFound).not.toHaveBeenCalled();
+    // A request the read doesn't find is still not found, and a bug is never an outage.
+    mocks.getMyRequest.mockResolvedValue(null);
+    await expect(show()).rejects.toThrow("not found");
+    const bug = new TypeError("x is undefined");
+    mocks.listMyRequests.mockRejectedValue(bug);
+    mocks.getMyRequest.mockRejectedValue(bug);
+    await expect(list()).rejects.toBe(bug);
+    await expect(show()).rejects.toBe(bug);
+  });
 });
 
 describe("my requests", () => {
