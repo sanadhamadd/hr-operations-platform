@@ -208,6 +208,27 @@ describe("decisions", () => {
     expect(service.decideManagerStep).not.toHaveBeenCalled();
   });
 
+  it("pass a decision on one's own request as that member, and its refusal back", async () => {
+    // The service refuses one's own request; the wrapper must neither swap the actor nor soften
+    // the answer, at either step.
+    const hrBinding = { ...binding, stepIndex: 1, stepKind: "hr" as const };
+    for (const [call, decide] of [
+      [service.decideManagerStep, () => changes.decideManagerStep(manager(), binding, options)],
+      [
+        service.decideHrStep,
+        () => changes.decideHrStep(freshProof(), hrMember(), hrBinding, options),
+      ],
+    ] as const) {
+      call.mockRejectedValueOnce(
+        new RequestServiceError("not_authorized", "Not your own request."),
+      );
+      const refusal = await decide().catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(changes.RequestChangeRefused);
+      expect((refusal as { code: string }).code).toBe("not_authorized");
+      expect(call).toHaveBeenCalledExactlyOnceWith(user, expect.anything(), options);
+    }
+  });
+
   it("map the service's decision refusals to the one refusal class", async () => {
     for (const code of ["already_decided", "changed", "not_found"] as const) {
       service.decideManagerStep.mockRejectedValueOnce(new RequestServiceError(code, "No."));

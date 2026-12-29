@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
@@ -149,6 +153,16 @@ async function written(requestId: string) {
       .collection(collections.requestEvents)
       .countDocuments({ requestRef: requestId, kind: { $ne: "submitted" } }),
   };
+}
+
+/** The member's decision count for the clock's day, as the service keys it; 0 when none. */
+async function decisionCount(member: { authUserId: string }) {
+  const day = clock.at.toISOString().slice(0, 10);
+  const key = createHash("sha256").update(`${member.authUserId}:decide:${day}`).digest("hex");
+  const row = await root
+    .collection<Document>(collections.dailyCounts)
+    .findOne({ _id: key } as never);
+  return Number(row?.count ?? 0);
 }
 
 async function refused(work: Promise<unknown>, code: RequestServiceError["code"]) {
@@ -349,6 +363,32 @@ describe("a request through its steps", () => {
     expect(await written(id)).toEqual({ decisions: 1, notes: 1, audits: 1, events: 2 });
   });
 
+  it("keeps an approval's note and a reject's reason out of the audit and the outbox (F12)", async () => {
+    const employee = await addReport();
+    const id = await requestOf(employee);
+    await service.decideManagerStep(as(boss), managerStep(id), {
+      note: "Enjoy the trip to Lisbon.",
+      requestId: "req-note",
+    });
+    await service.decideHrStep(as(hrOne), hrStep(id, 2, 1, "rejected"), {
+      note: "A budget freeze covers those dates.",
+      requestId: "req-reason",
+    });
+    const audits = await root
+      .collection<Document>(collections.auditEvents)
+      .find({ "target.id": id })
+      .toArray();
+    const events = await root
+      .collection<Document>(collections.requestEvents)
+      .find({ requestRef: id })
+      .toArray();
+    expect(audits.length).toBeGreaterThan(0);
+    expect(events.length).toBeGreaterThan(0);
+    for (const record of [...audits, ...events]) {
+      expect(JSON.stringify(record)).not.toMatch(/Lisbon|budget freeze/);
+    }
+  });
+
   it("stores an approval's optional note, and refuses a reject with no reason or a bad note, writing nothing", async () => {
     const employee = await addReport();
     const id = await requestOf(employee);
@@ -481,6 +521,27 @@ describe("nobody decides their own request (F8)", () => {
     await refused(service.decideHrStep(as(hrManager), hrStep(own, 1, 1), http), "not_authorized");
     expect(await written(id)).toEqual({ decisions: 0, notes: 0, audits: 0, events: 0 });
   });
+
+  it("refuses one's own request at either step, to approve or to reject", async () => {
+    const reason = { note: "Not needed after all.", requestId: "req-own" };
+    // The requester at their own manager step, which only their manager decides.
+    const employee = await addReport();
+    const id = await requestOf(employee);
+    await refused(service.decideManagerStep(as(employee), managerStep(id), http), "not_authorized");
+    await refused(
+      service.decideManagerStep(as(employee), managerStep(id, "rejected"), reason),
+      "not_authorized",
+    );
+    // An HR member rejecting their own HR-only request.
+    const own = await requestOf(hrThree, hrOnly);
+    await refused(
+      service.decideHrStep(as(hrThree), hrStep(own, 1, 0, "rejected"), reason),
+      "not_authorized",
+    );
+    for (const requestId of [id, own]) {
+      expect(await written(requestId)).toEqual({ decisions: 0, notes: 0, audits: 0, events: 0 });
+    }
+  });
 });
 
 describe("the manager step's decider is the manager now", () => {
@@ -551,8 +612,16 @@ describe("the manager step's decider is the manager now", () => {
       );
       expect(existing.message).toBe(absent.message);
     }
-    // An employee at the HR step is not found too.
-    await refused(service.decideHrStep(as(colleague), hrStep(id, 1, 0), http), "not_found");
+    // An employee at the HR step is not found too, in the same words as a missing request.
+    const atHrStep = await refused(
+      service.decideHrStep(as(colleague), hrStep(id, 1, 0), http),
+      "not_found",
+    );
+    const missingAtHrStep = await refused(
+      service.decideHrStep(as(colleague), hrStep(missing, 1, 0), http),
+      "not_found",
+    );
+    expect(atHrStep.message).toBe(missingAtHrStep.message);
     expect(await written(id)).toEqual({ decisions: 0, notes: 0, audits: 0, events: 0 });
   });
 
@@ -812,6 +881,37 @@ describe("the HR step's decider", () => {
     expect(await requestDoc(id)).toMatchObject({ state: "approved" });
   });
 
+  it.each([
+    ["disabled", { status: "disabled" }, "not_authorized"],
+    ["demoted", { role: "employee" }, "not_found"],
+  ] as const)(
+    "never lets an HR decision commit after its HR member is %s, over 20 rounds (F10)",
+    async (_name, change, after) => {
+      const race = stagger();
+      for (let round = 0; race.more(round); round++) {
+        const hr = await addMember(root, org, { role: "hr", permissions: [] });
+        const id = await requestOf(await addReport(), hrOnly);
+        const [decision, sawDecision] = await Promise.allSettled([
+          service.decideHrStep(as(hr), hrStep(id, 1, 0), http),
+          race.late(round, () =>
+            peopleChange(id, ["activePeopleManagers"], async (session) => {
+              await root
+                .collection(collections.memberships)
+                .updateOne({ _id: hr.authUserId } as Document, { $set: change }, {
+                  session,
+                } as never);
+            }),
+          ),
+        ]);
+        const decisionFirst = (sawDecision as PromiseFulfilledResult<boolean>).value;
+        race.saw(decisionFirst);
+        expect(codeOf(decision), `round ${round}`).toBe(decisionFirst ? "ok" : after);
+      }
+      expect(race.orders).toEqual(new Set([true, false]));
+    },
+    raceTimeout,
+  );
+
   it("must be an HR member: a manager at the HR step is not found", async () => {
     const employee = await addReport();
     const id = await requestOf(employee, hrOnly);
@@ -881,7 +981,50 @@ describe("what a decision writes", () => {
 });
 
 describe("the daily decision limit", () => {
+  it("lets one member's second decision commit while their first of the day is still open, over 5 rounds", async () => {
+    // The first decision is held inside its transaction, its new day's count written but not
+    // committed, while the second runs. The second's count meets that write, conflicts and runs
+    // again once the first commits; neither is refused. The overlap is made by the hold, not left
+    // to timing, and the time limit is generous so a loaded machine can't turn the hold into busy.
+    for (let round = 0; round < 5; round++) {
+      const hr = await addMember(root, org, { role: "hr", permissions: [] });
+      const first = await requestOf(await addReport(), hrOnly);
+      const second = await requestOf(await addReport(), hrOnly);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let reached!: () => void;
+      const firstOpen = new Promise<void>((resolve) => (reached = resolve));
+      const holding = serviceWith({
+        transactionTimeLimitMs: 60_000,
+        beforeDecisionWritten: async (requestId) => {
+          if (requestId !== first) return;
+          reached();
+          await held;
+        },
+      });
+      const firstDecision = holding.decideHrStep(as(hr), hrStep(first, 1, 0), http);
+      await firstOpen;
+      const secondDecision = holding.decideHrStep(as(hr), hrStep(second, 1, 0), http);
+      // The second can't commit while the first holds the day's count.
+      const early = await Promise.race([
+        secondDecision.then(() => "committed"),
+        new Promise((resolve) => setTimeout(() => resolve("waiting"), 300)),
+      ]);
+      expect(early, `round ${round}`).toBe("waiting");
+      release();
+      const results = await Promise.allSettled([firstDecision, secondDecision]);
+      expect(results.map(codeOf), `round ${round}`).toEqual(["ok", "ok"]);
+      for (const requestId of [first, second]) {
+        expect((await written(requestId)).decisions, `round ${round}`).toBe(1);
+      }
+      expect(await decisionCount(hr), `round ${round}`).toBe(2);
+    }
+  });
+
   it("refuses a decision past the limit and writes nothing for it", async () => {
+    // At the limit the count's filter no longer matches, so its upsert is a duplicate key. With no
+    // decision of the step yet, settled answers null and the limit, read afresh, refuses it: this
+    // is the test that reaches that branch.
     const limited = serviceWith({ dailyDecisionLimit: 2 });
     const member = await addMember(root, org, { role: "hr", permissions: [] });
     const ids = [];
@@ -893,6 +1036,104 @@ describe("the daily decision limit", () => {
     // Another member is not affected.
     const fresh = await addMember(root, org, { role: "hr", permissions: [] });
     await limited.decideHrStep(as(fresh), hrStep(ids[2]!, 1, 0), http);
+  });
+});
+
+describe("the shared retry and failure paths, for decisions", () => {
+  it("leaves one of each when a write conflict makes a decision run again (F16)", async () => {
+    let calls = 0;
+    const retrying = serviceWith({
+      beforeDecisionWritten: async () => {
+        calls += 1;
+        // On the first attempt only, move the guard the decision touches from outside its
+        // transaction, so its touch conflicts and the whole transaction runs again.
+        if (calls === 1) {
+          await root
+            .collection(collections.orgGuards)
+            .updateOne({ _id: "activePeopleManagers" } as Document, {
+              $inc: { version: 1 },
+              $set: { updatedAt: new Date() },
+            });
+        }
+      },
+    });
+    const id = await requestOf(await addReport(), hrOnly);
+    const counted = await decisionCount(hrOne);
+    expect(await retrying.decideHrStep(as(hrOne), hrStep(id, 1, 0), http)).toEqual({ version: 2 });
+    expect(calls).toBeGreaterThanOrEqual(2);
+    // The retried attempt's count is undone with it: the member's count rose by one.
+    expect(await decisionCount(hrOne)).toBe(counted + 1);
+    expect(await written(id)).toEqual({ decisions: 1, notes: 0, audits: 1, events: 2 });
+    expect(await requestDoc(id)).toMatchObject({ state: "approved", version: 2 });
+  });
+
+  it("undoes everything when a decision fails midway, after its count and before its writes (F15)", async () => {
+    const member = await addMember(root, org, { role: "hr", permissions: [] });
+    const failing = serviceWith({
+      beforeDecisionWritten: async () => {
+        throw new Error("The connection was lost.");
+      },
+    });
+    const id = await requestOf(await addReport(), hrOnly);
+    await expect(failing.decideHrStep(as(member), hrStep(id, 1, 0), http)).rejects.toThrow(
+      "The connection was lost.",
+    );
+    expect(await decisionCount(member)).toBe(0);
+    expect(await written(id)).toEqual({ decisions: 0, notes: 0, audits: 0, events: 0 });
+    expect(await requestDoc(id)).toMatchObject({ state: "pending", version: 1 });
+  });
+
+  it("fails closed when the database can't be reached, writing nothing (F15)", async () => {
+    const cut = await db.connect("requests");
+    const offline = createRequestService({ client: cut.client, database: db.name });
+    await cut.client.close();
+    const id = await requestOf(await addReport(), hrOnly);
+    const error = await offline.decideHrStep(as(hrOne), hrStep(id, 1, 0), http).then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+    // Not a success, and not one of the service's answers about the request: the action shows it
+    // as unavailable.
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(RequestServiceError);
+    expect(await written(id)).toEqual({ decisions: 0, notes: 0, audits: 0, events: 0 });
+    expect(await requestDoc(id)).toMatchObject({ state: "pending", version: 1 });
+  });
+
+  it("keeps a pending request decidable after its form is retired (F26)", async () => {
+    const form = await publish();
+    const id = await requestOf(await addReport(), form);
+    await root
+      .collection(collections.forms)
+      .updateOne({ _id: idOf(form.formId) } as Document, { $set: { status: "retired" } });
+    await service.decideManagerStep(as(boss), managerStep(id), http);
+    await service.decideHrStep(as(hrOne), hrStep(id, 2, 1), http);
+    expect(await requestDoc(id)).toMatchObject({ state: "approved" });
+  });
+});
+
+describe("the test-only decision hook", () => {
+  const hook = async () => {};
+
+  it("is refused outside tests, when the service is created", () => {
+    for (const environment of ["production", "development"]) {
+      vi.stubEnv("NODE_ENV", environment);
+      try {
+        expect(() => serviceWith({ beforeDecisionWritten: hook })).toThrow(/test hook/);
+        expect(() => serviceWith()).not.toThrow();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  });
+
+  it("is named by no application file but the request service", () => {
+    const source = join(process.cwd(), "src");
+    const files = readdirSync(source, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.(ts|tsx)$/.test(file) && !/\.test\.tsx?$/.test(file))
+      .filter((file) => readFileSync(join(source, file), "utf8").includes("beforeDecisionWritten"))
+      .map((file) => relative(process.cwd(), join(source, file)));
+    expect(files).toEqual(["src/lib/data/internal/privileged/request-service.ts"]);
   });
 });
 
