@@ -562,9 +562,12 @@ describe("a manager step with no active manager (F21)", () => {
           $set: set,
           ...(Object.keys(unset).length ? { $unset: unset } : {}),
         });
+      // Anyone but HR is told there is no such request, before the requester's departure is read.
+      await refused(service.skipManagerStep(as(boss), skip(id), reason), "not_found");
+      await refused(service.skipManagerStep(as(await addReport()), skip(id), reason), "not_found");
       const refusal = await refused(
         service.skipManagerStep(as(hrOne), skip(id), reason),
-        "not_authorized",
+        "requester_left",
       );
       expect(refusal.message).toMatch(/close the request/);
       expect(await wrote(id)).toEqual({ decisions: 0, notes: 0, audits: 0, events: 0 });
