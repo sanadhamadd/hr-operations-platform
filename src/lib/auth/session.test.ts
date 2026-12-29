@@ -2,6 +2,8 @@ import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { redirect } from "next/navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { FreshProofExpired } from "./fresh-code";
+
 // The session and policy modules are server-only; outside Next.js the marker package would throw.
 vi.mock("server-only", () => ({}));
 
@@ -512,7 +514,7 @@ describe("the fresh proof", () => {
     hrAt(30);
     expect((await requireHrAction({ now })).proof).toBeUndefined();
     const { proof } = await requireHrAction({ freshWithin: 300, now });
-    expect(proof).toEqual({ authUserId: userId, at: now - 30 });
+    expect(proof).toEqual({ authUserId: userId, at: now - 30, returnTo: "/admin/inbox" });
     expect(Object.isFrozen(proof)).toBe(true);
     hrAt(301);
     const stale = await requireHrAction({ freshWithin: 300, now });
@@ -526,6 +528,30 @@ describe("the fresh proof", () => {
     expect(() => assertFreshProof(proof!, hrCaps, 60, now)).not.toThrow();
     expect(() => assertFreshProof(proof!, hrCaps, 60, now + 31)).toThrow(TypeError);
     expect(() => assertFreshProof(proof!, hrCaps, 300, now + 31)).not.toThrow();
+  });
+
+  it("names a code that ran out after the session's check, with the page to return to", async () => {
+    hrAt(30);
+    const { proof } = await requireHrAction({ freshWithin: 300, returnTo: "/admin/faq/new", now });
+    const ranOut = (() => {
+      try {
+        assertFreshProof(proof!, hrCaps, 300, now + 271);
+      } catch (error) {
+        return error;
+      }
+    })();
+    expect(ranOut).toBeInstanceOf(FreshProofExpired);
+    expect(ranOut).toBeInstanceOf(TypeError);
+    expect((ranOut as FreshProofExpired).returnTo).toBe("/admin/faq/new");
+    // Anything else wrong with a proof is not an expired code.
+    const lookAlike = Object.freeze({ authUserId: userId, at: now - 10, returnTo: "/" }) as never;
+    for (const refused of [
+      () => assertFreshProof(lookAlike, hrCaps, 300, now),
+      () => assertFreshProof(proof!, otherCaps, 300, now),
+    ]) {
+      expect(refused).toThrow(TypeError);
+      expect(refused).not.toThrow(FreshProofExpired);
+    }
   });
 
   it("refuses a look-alike and another account's proof, and asserts the capabilities", async () => {

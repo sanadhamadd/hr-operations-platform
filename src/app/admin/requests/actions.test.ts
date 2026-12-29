@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { FreshProofExpired } from "@/lib/auth/fresh-code";
+
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
@@ -239,6 +241,26 @@ describe("HR's request actions", () => {
     mocks.closeRequest.mockRejectedValue(new RequestChangeRefused(code, "Too long."));
     expect(await call("closeRequestAction", valid.closeRequestAction)).toEqual(result);
   });
+
+  it.each(names)(
+    "%s asks for a new code when the code runs out after the session's check",
+    async (name) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      mocks.requireHrAction.mockResolvedValueOnce({
+        response: NextResponse.json({ error: "reauthenticate" }, { status: 403 }),
+      });
+      const asked = await call(name, valid[name]);
+      change[name]!.mockImplementationOnce(async () => {
+        throw new FreshProofExpired(mocks.requireHrAction.mock.calls.at(-1)![0].returnTo);
+      });
+      const ranOut = await call(name, valid[name]);
+      expect(ranOut).toEqual(asked);
+      expect(ranOut).toMatchObject({ kind: "reauthenticate" });
+      change[name]!.mockRejectedValueOnce(new TypeError("A fresh proof is required."));
+      expect(await call(name, valid[name])).toEqual({ kind: "unavailable" });
+      warn.mockRestore();
+    },
+  );
 
   it("answers unavailable for an unexpected failure, and logs no note", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { FreshProofExpired } from "@/lib/auth/fresh-code";
+
 import { safeReturnTo } from "@/lib/auth/redirect";
 import { freshChallengePath } from "@/lib/auth/two-factor";
 
@@ -169,6 +171,21 @@ describe("an HR member's decision as the requester's manager", () => {
     expect(mocks.decideManagerStep).not.toHaveBeenCalled();
     // The challenge sends the member back only to a page it accepts.
     expect(safeReturnTo(page, "/home")).toBe(page);
+    warn.mockRestore();
+  });
+
+  it("asks for a new code when the code runs out after the session's check, as for an old one", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mocks.requireHrAction.mockResolvedValue(reauthenticate());
+    const asked = await post(fields);
+    mocks.requireHrAction.mockResolvedValue({ capabilities: hrCaps, proof: { at: 1 } });
+    mocks.decideManagerStep.mockImplementationOnce(async () => {
+      throw new FreshProofExpired(page);
+    });
+    expect(await post(fields)).toEqual(asked);
+    expect(asked).toEqual({ kind: "reauthenticate", to: freshChallengePath(page) });
+    mocks.decideManagerStep.mockRejectedValueOnce(new TypeError("A fresh proof is required."));
+    expect(await post(fields)).toEqual({ kind: "unavailable" });
     warn.mockRestore();
   });
 

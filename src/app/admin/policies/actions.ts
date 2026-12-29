@@ -15,7 +15,12 @@ import {
   savePolicyDraft,
 } from "@/lib/data/access/policy-changes";
 
-import { logAction, sameOriginAction, toGateResult } from "../people/action-gate";
+import {
+  expiredCodeResult,
+  logAction,
+  sameOriginAction,
+  toGateResult,
+} from "../people/action-gate";
 import { readFields, type ActionResult } from "../people/action-results";
 
 /*
@@ -137,6 +142,8 @@ async function run<T>(
       logAction(action, error.code, requestId);
       return refusal(error);
     }
+    const expired = expiredCodeResult(error);
+    if (expired) return refused(action, expired);
     logAction(action, "failed", requestId);
     return { kind: "unavailable" };
   }
