@@ -96,25 +96,33 @@ export async function submitDraft(
 
 /*
  * Decisions on someone else's request. A manager decides with their session alone: managers have
- * no second factor. An HR decision needs a recent code, as other sensitive changes do. The service
- * decides who may act, in its transaction. A note given with a decision is shown to the requester,
- * so the page says so beside the field.
+ * no second factor. An HR member decides with a recent code, as for other sensitive changes, at
+ * either step: the HR step, or the manager step of someone they manage. The service decides who
+ * may act, in its transaction. A note given with a decision is shown to the requester, so the page
+ * says so beside the field.
  */
 
-/** How recent the code behind an HR request change must be, in seconds. */
+/** How recent the code behind an HR member's request change must be, in seconds. */
 export const requestFreshChanges = Object.freeze({
+  decideManagerStep: sensitiveChangeFreshSeconds,
   decideHrStep: sensitiveChangeFreshSeconds,
   skipManagerStep: sensitiveChangeFreshSeconds,
   closeRequest: sensitiveChangeFreshSeconds,
 });
 
-/** A manager approves or rejects the manager step of a request from someone they manage now. */
+/**
+ * A manager approves or rejects the manager step of a request from someone they manage now. A
+ * manager who is an HR member needs a recent code for it, as for their HR step; anyone else passes
+ * null, and has no second factor to give.
+ */
 export async function decideManagerStep(
+  proof: FreshProof | null,
   caps: Capabilities,
   binding: DecisionBinding,
   options: DecisionOptions,
 ) {
   const user = actorFor(caps);
+  if (caps.isHr) assertFreshProof(proof as FreshProof, caps, requestFreshChanges.decideManagerStep);
   return change(() => requestService().decideManagerStep(user, binding, options));
 }
 

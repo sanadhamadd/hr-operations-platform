@@ -103,7 +103,9 @@ export const plainActionNames: readonly string[] = [
   "saveDraftAction",
   "discardDraftAction",
   // A manager's decision on a report's request: managers have no second factor (decision 8), and
-  // the request service checks in its transaction that the requester reports to them now.
+  // the request service checks in its transaction that the requester reports to them now. An HR
+  // member deciding as the requester's manager needs a recent code: decideManagerStep's window
+  // makes the scan check that the action asks for it.
   "decideManagerStepAction",
 ];
 
@@ -718,6 +720,7 @@ describe("the action scan (fixtures)", () => {
       windowTables[1],
     );
     expect(Object.fromEntries(table)).toEqual({
+      decideManagerStep: 300,
       decideHrStep: 300,
       skipManagerStep: 300,
       closeRequest: 300,
@@ -726,6 +729,17 @@ describe("the action scan (fixtures)", () => {
       expect(classifyAction(name)).toBe("fresh");
     }
     expect(classifyAction("decideManagerStepAction")).toBe("plain");
+  });
+
+  it("requires the manager's decision to ask for the code an HR member needs", () => {
+    // A plain manager decides with no code, so the action is plain; an HR member deciding as the
+    // requester's manager needs one, and the change's window holds the action to asking for it.
+    const file = "src/app/(employee)/approvals/actions.ts";
+    const source = readFileSync(join(root, file), "utf8");
+    expect(actionViolations(file, source)).toEqual([]);
+    expect(actionViolations(file, source.replaceAll("requireHrAction(", "otherGate("))).toContain(
+      `${file}: decideManagerStepAction asks for no code as recent as decideManagerStep needs`,
+    );
   });
 
   it("covers every sensitive name the session documents", () => {

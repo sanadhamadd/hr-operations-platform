@@ -23,6 +23,9 @@ vi.mock("@/lib/data/access/approvals", () => ({
   managerQueue: mocks.managerQueue,
   requestForDecision: mocks.requestForDecision,
 }));
+vi.mock("@/lib/data/access/request-changes", () => ({
+  requestFreshChanges: { decideManagerStep: 300 },
+}));
 vi.mock("./actions", () => ({ decideManagerStepAction: vi.fn() }));
 
 const { default: QueuePage } = await import("./page");
@@ -62,8 +65,8 @@ const request = (overrides: Partial<RequestForDecision> = {}): RequestForDecisio
   ...overrides,
 });
 
-const open = async (caps: object, value: RequestForDecision | null) => {
-  mocks.requireEmployeeAccess.mockResolvedValue({ capabilities: caps });
+const open = async (caps: object, value: RequestForDecision | null, assurance?: object) => {
+  mocks.requireEmployeeAccess.mockResolvedValue({ capabilities: caps, assurance });
   mocks.requestForDecision.mockResolvedValue(value);
   return renderToStaticMarkup(await ApprovalPage({ params: Promise.resolve({ id }) } as never));
 };
@@ -205,7 +208,51 @@ describe("a request opened by its manager", () => {
         }),
       ),
     ).rejects.toBeInstanceOf(NotFound);
-    expect(await open(hr, request())).toContain('data-action="decide"');
+    expect(await open(hr, request(), codeFrom(10))).toContain('data-action="decide"');
+  });
+});
+
+/** A session whose last code was entered `ago` seconds ago. */
+const codeFrom = (ago: number) => ({ aal: "aal2", freshTotpAt: Date.now() / 1000 - ago });
+
+describe("a request opened by an HR member as the requester's manager", () => {
+  const hr = { authUserId: "hr", role: "hr", isHr: true };
+  const page = `/approvals/${id}`;
+  const fields = (html: string) =>
+    [...html.matchAll(/<(?:input|textarea|button)[^>]*name="([^"]+)"/g)].map((m) => m[1]);
+
+  it.each([
+    ["no code", { aal: "aal2" }],
+    ["a code older than five minutes", codeFrom(301)],
+    ["a session at aal1", { aal: "aal1", freshTotpAt: Date.now() / 1000 }],
+  ])("asks for a code first, with no field, when the session has %s", async (_label, assurance) => {
+    const html = await open(hr, request(), assurance);
+    expect(html).toContain("Enter a code to act on this request");
+    expect(html).toContain(
+      `href="/auth/two-factor?reason=fresh&amp;returnTo=${encodeURIComponent(page)}"`,
+    );
+    expect(fields(html)).toEqual([]);
+    expect(html).not.toContain('data-action="decide"');
+  });
+
+  it("shows the decision form once the code is fresh", async () => {
+    const html = await open(hr, request(), codeFrom(299));
+    expect(html).not.toContain("Enter a code to act on this request");
+    expect(fields(html)).toEqual([
+      "id",
+      "version",
+      "stepIndex",
+      "stepKind",
+      "note",
+      "outcome",
+      "outcome",
+    ]);
+  });
+
+  it("asks a manager who isn't HR for no code", async () => {
+    const html = await open(manager, request(), undefined);
+    expect(html).not.toContain("Enter a code");
+    expect(html).toContain('data-action="decide"');
   });
 });
 

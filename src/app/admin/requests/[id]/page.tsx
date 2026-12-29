@@ -5,10 +5,11 @@ import { notFound } from "next/navigation";
 import formStyles from "@/components/forms/forms.module.css";
 import { dayFormat } from "@/components/forms/words";
 import { DecisionForm, ReasonForm } from "@/components/requests/decision-forms";
+import { FreshCodeNotice } from "@/components/requests/fresh-code";
 import { deciderStateLine, nameOf, RequestSummary } from "@/components/requests/request-summary";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
-import { freshChallengePath, freshProof } from "@/lib/auth/two-factor";
+import { freshProof } from "@/lib/auth/two-factor";
 import { requestForDecision } from "@/lib/data/access/approvals";
 import { requestFreshChanges } from "@/lib/data/access/request-changes";
 
@@ -84,21 +85,7 @@ export default async function HrRequestPage({ params }: PageProps<"/admin/reques
       ) : null}
       <RequestSummary request={request} />
 
-      {acting && !fresh ? (
-        <section aria-labelledby="code">
-          <h2 id="code">Enter a code to act on this request</h2>
-          <p>
-            HR&apos;s decisions need a code from the last five minutes. Enter one first, then write
-            your note or reason here: what you type isn&apos;t kept if you&apos;re sent for a code
-            afterwards.
-          </p>
-          <p>
-            <Link href={freshChallengePath(page)} prefetch={false}>
-              Enter a code
-            </Link>
-          </p>
-        </section>
-      ) : null}
+      {acting && !fresh ? <FreshCodeNotice page={page} /> : null}
       <DecisionForm
         action={decideHrStepAction}
         binding={binding}
