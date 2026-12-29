@@ -25,9 +25,10 @@ https://github.com/user-attachments/assets/fd79ea2b-7536-4b6d-b059-20dcc641d17b
 
 A 1:35 narrated explainer of how the platform is designed to work: why repeated questions cost HR
 hours, how questions with the same meaning are matched to one answer, why HR data lives in MongoDB
-while PostgreSQL only serves sign-in, and how forms and requests move through their approvals. The
-assistant, forms and automations it shows are planned and not implemented yet; the status table
-below says what exists today. Everything shown is synthetic example data.
+while PostgreSQL only serves sign-in, and how forms and requests move through their approvals.
+Forms and their approvals now work locally; the generated answers and the automations it shows are
+still planned. The status table below says what exists today. Everything shown is synthetic
+example data.
 
 ## Planned product experience
 
@@ -115,8 +116,9 @@ without access to a page are redirected to `/access-denied`; API routes answer `
 ## Technical approach
 
 **In use today:** Next.js (App Router) with React and TypeScript, CSS modules with design tokens,
-Supabase Auth and PostgreSQL run locally through the pinned Supabase CLI, SQL migrations, pgTAP
-database tests, Vitest, ESLint, Prettier and GitHub Actions.
+MongoDB for memberships and HR data (run locally with Docker Compose), Supabase Auth and
+PostgreSQL (run locally through the pinned Supabase CLI), SQL migrations, pgTAP database tests,
+Vitest, ESLint, Prettier and GitHub Actions.
 
 **Under consideration:** source-grounded AI generation over a curated policy knowledge base, with
 evaluation of answer quality and citations, and possibly n8n for selected external automations.
@@ -135,8 +137,8 @@ clear, accessible interface.
 ### Authentication and authorization
 
 - **Invitation only.** Public sign-up and anonymous sign-in are disabled in the Auth service
-  (`supabase/config.toml`), not only hidden in the interface. Accounts are created with the
-  provisioning command below.
+  (`supabase/config.toml`), not only hidden in the interface. Accounts are created by an
+  invitation from HR's People pages or with the provisioning command below.
 - **Memberships decide access.** Each account's membership, its role (`employee`, `manager` or
   `hr`) and status (`active` or `disabled`), lives in MongoDB. The application reads it as a
   read-only database user; only the people service and the provisioning command can change it.
@@ -156,8 +158,9 @@ clear, accessible interface.
 - **No Supabase client or key in the browser.** Sign-in, sign-out and password changes are HTML
   forms handled by route handlers, which reject submissions from other sites. Redirect targets
   from requests are limited to paths on this site.
-- **The secret key** is used only by `src/lib/auth/provisioning.ts`, which the application never
-  imports.
+- **The secret key** is read only by the provisioning command (`src/lib/auth/provisioning.ts`)
+  and by `src/lib/auth/admin.ts`, which only the people service imports, for HR's account actions
+  on the People pages.
 
 ### Forms and approvals
 
@@ -175,20 +178,23 @@ Implemented for local use; the rules are in [decision 0004](docs/decisions/0004-
 
 ## Development roadmap
 
-The next milestones build on the current foundation. Their order and scope may change as the
-project develops.
+The milestones build on the foundation; the first ones are now largely in place. Their order and
+scope may change as the project develops.
 
-1. **HR data model:** the MongoDB data model for memberships, policies, forms, requests and review
-   items, with authorization enforced and tested as described in the
+1. **HR data model** (implemented): the MongoDB data model for memberships, policies, forms,
+   requests and review items, with authorization enforced and tested as described in the
    [decision record](docs/decisions/0001-mongodb-for-hr-data.md).
-2. **Policy knowledge and assistant:** a curated policy and FAQ knowledge base with source-grounded
-   answers, citations, a clear response when no policy applies, and an evaluation set to measure
-   answer quality.
-3. **Forms and approvals:** digital forms with access rules, submission and an HR approval
-   workflow, as set out in [decision 0004](docs/decisions/0004-approvals.md).
-4. **Tracking, review and notifications:** employee request tracking, the HR inbox for flagged
-   answers and pending requests, and notifications for decisions and corrections.
-5. **Administration and analytics:** people management in the interface and operational reporting.
+2. **Policy knowledge and assistant** (the knowledge base, the ask box that matches published FAQs
+   and a retrieval evaluation are in place; generated answers are not): a curated policy and FAQ
+   knowledge base with source-grounded answers, citations, a clear response when no policy applies,
+   and an evaluation set to measure answer quality.
+3. **Forms and approvals** (implemented locally): digital forms with access rules, submission and an
+   HR approval workflow, as set out in [decision 0004](docs/decisions/0004-approvals.md).
+4. **Tracking, review and notifications** (tracking and the HR inbox are in place; notifications are
+   not): employee request tracking, the HR inbox for flagged answers and pending requests, and
+   notifications for decisions and corrections.
+5. **Administration and analytics** (implemented for HR): people management in the interface and
+   operational reporting.
 6. **Deployment:** a hosted demonstration environment with synthetic data.
 
 ## Project structure
@@ -215,7 +221,7 @@ project develops.
 
 - Node.js 24 (see `.nvmrc`)
 - npm 11
-- Docker Desktop, for the local Supabase services
+- Docker Desktop, for the local Supabase services and MongoDB
 
 ### Setup
 
@@ -290,8 +296,8 @@ expiry and the five-minute code only govern the application's form. HR access ne
 password: it needs aal2 with a trusted authenticator, so a changed password can lock a member out
 but does not open HR data.
 
-The session reads memberships from MongoDB. An account that has a PostgreSQL membership but none
-in MongoDB is refused, whatever PostgreSQL says; give it one with
+The session reads memberships from MongoDB only; PostgreSQL no longer holds any. An account with
+no membership in MongoDB is refused; give it one with
 `npm run auth:provision -- create <email> <role> --person <employee number>`.
 
 Only synthetic `example.com` addresses are accepted. Invitation emails are captured by the local
@@ -340,34 +346,35 @@ images. Everything runs locally; no hosted Supabase project is used.
   redirect and request-origin checks, the provisioning command, and a check that no Supabase
   settings are exposed to browser code through `NEXT_PUBLIC_` variables.
 - **Database tests** (`npm run db:test`) use pgTAP.
-  `supabase/tests/database/auth-memberships.test.sql` checks the memberships migration: owner role
-  attributes, privileges, that the caller's identity is read exactly as `auth.uid()` reads it, and
-  the access employees, HR administrators, disabled accounts, accounts without a membership,
-  anonymous callers and the provisioning role each have.
+  `supabase/tests/database/retired-memberships.test.sql` checks that PostgreSQL's former membership
+  schema, table, functions and owner roles are gone. `end-user-sessions.test.sql` checks who may
+  end an account's sessions and that exactly that account's sessions end, and
+  `mfa-verification-attempts.test.sql` checks the two-factor attempt hook's privileges and rule.
   `supabase/tests/database/authorization-feasibility.test.sql` checks the planned authorization
   approach for future HR data: separate non-login roles that own the tables and the privileged
   functions, forced row level security, narrowly scoped `SECURITY DEFINER` functions, explicit
   privileges, and positive and negative access checks that run as the non-privileged
   `authenticated`, `anon` and owner roles. It uses a temporary synthetic schema and rolls back
   every change.
-- **Integration tests** (`npm run test:integration`) run against the local Supabase services and a
-  production build. They cover route access by role and status, sign-in outcomes, rejection of forged role
+- **Integration tests** (`npm run test:integration`) run against the local Supabase services,
+  MongoDB and a production build. They cover route access by role and status, sign-in outcomes, rejection of forged role
   information, provisioning, session cookies, refresh, expiry
   and sign-out, role and status changes taking effect on the next request, invitations, refused
   public and anonymous sign-up, and browser bundles that contain no Supabase keys.
 
-`.github/workflows/ci.yml` runs three jobs. The first runs `npm ci`, linting, the formatting check,
-type checking, unit tests and a production build. The second starts the local database, applies
-the migrations and runs the database tests. The third starts the local Supabase services, builds
-the application and runs the integration tests against `next start`.
+`.github/workflows/ci.yml` runs four jobs. The first runs `npm ci`, a dependency audit, linting,
+the formatting check, type checking, unit tests and a production build. The second starts the
+local database, applies the migrations and runs the database tests. The third starts the local
+Supabase services and MongoDB, builds the application and runs the integration tests against
+`next start`. The fourth starts MongoDB and runs the data tests.
 
 ## Current limitations
 
-- All employee and HR portal pages are placeholders. There is no AI assistant, policy content,
-  form, request, approval, notification, people-management screen or analytics yet.
-- The only application data is account memberships. The HR data model has not been built; the
-  broader authorization approach has been tested only on a temporary synthetic schema.
-- Accounts are managed with a command-line tool, not through the interface.
+- HR's Questions page is still a placeholder, and there are no notifications yet.
+- HR's People pages invite people as employees or managers and change, disable and enable their
+  accounts. The command line is still needed for the first account, for making someone an HR
+  member, for granting or revoking people management, and for resetting an authenticator or
+  issuing an enrolment code.
 - Enrolment codes are issued but not yet accepted: the page that takes one comes next. Only an HR
   account the command line created as hr, which holds its first code, may set a first password
   before enrolling. An HR account created before codes existed, with no authenticator, now has to
