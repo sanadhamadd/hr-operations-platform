@@ -1020,13 +1020,14 @@ describe("what a decision writes", () => {
   });
 });
 
-describe("the daily decision limit", () => {
-  it("lets one member's second decision commit while their first of the day is still open, over 5 rounds", async () => {
+describe("the daily decision limit (F17)", () => {
+  it("lets one member's second decision commit while their first of the day is still open, over 20 rounds", async () => {
     // The first decision is held inside its transaction, its new day's count written but not
     // committed, while the second runs. The second's count meets that write, conflicts and runs
     // again once the first commits; neither is refused. The overlap is made by the hold, not left
-    // to timing, and the time limit is generous so a loaded machine can't turn the hold into busy.
-    for (let round = 0; round < 5; round++) {
+    // to timing. Each round runs within the service's own 10-second transaction limit: the hold
+    // lasts a little over the 300 ms the test waits for it.
+    for (let round = 0; round < 20; round++) {
       const hr = await addMember(root, org, { role: "hr", permissions: [] });
       const first = await requestOf(await addReport(), hrOnly);
       const second = await requestOf(await addReport(), hrOnly);
@@ -1039,7 +1040,6 @@ describe("the daily decision limit", () => {
       // after the first is held are the second's attempts, plus any such re-read.
       let clockReads = 0;
       const holding = serviceWith({
-        transactionTimeLimitMs: 60_000,
         now: () => {
           clockReads += 1;
           return clock.at;
@@ -1072,7 +1072,7 @@ describe("the daily decision limit", () => {
       }
       expect(await decisionCount(hr), `round ${round}`).toBe(2);
     }
-  });
+  }, 120_000);
 
   it("refuses a decision past the limit and writes nothing for it", async () => {
     // At the limit the count's filter no longer matches, so its upsert is a duplicate key. With no
