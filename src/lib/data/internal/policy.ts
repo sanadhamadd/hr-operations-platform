@@ -6,6 +6,7 @@ import { assertVerifiedSession, type VerifiedSession } from "@/lib/auth/verified
 
 import { getDatabase } from "./client";
 import { collections, passwordExpiryUseId } from "./collections";
+import { isHrRole } from "./roles";
 
 /*
  * What a signed-in user may do, worked out on the server from their own records. The session
@@ -301,7 +302,7 @@ export async function resolveCapabilities(
   // An HR member gets capabilities only with a second factor in order; everyone else needs none.
   // The registry is read after the membership and person checks, so a disabled or departed HR
   // member is refused as such, whatever their factors.
-  if (role === "hr") {
+  if (isHrRole(role)) {
     const trust = await read(() =>
       db
         .collection<{ _id: string } & FactorTrust>(collections.factorTrust)
@@ -346,9 +347,9 @@ export async function resolveCapabilities(
     authUserId,
     personId: String(person._id),
     role,
-    permissions: Object.freeze(role === "hr" ? permissions : []),
-    isHr: role === "hr",
-    managesPeople: role === "hr" && permissions.includes("people.manage"),
+    permissions: Object.freeze(isHrRole(role) ? permissions : []),
+    isHr: isHrRole(role),
+    managesPeople: isHrRole(role) && permissions.includes("people.manage"),
     departmentId: String(person.departmentId),
     locationId: String(person.locationId),
     directReportIds() {
