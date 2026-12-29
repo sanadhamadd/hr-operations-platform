@@ -12,6 +12,7 @@ import { unhelpfulFaqIds } from "@/lib/data/access/analytics";
 import { hrQueue } from "@/lib/data/access/approvals";
 import { listFaqsForHr, type FaqListing } from "@/lib/data/access/faqs";
 import { questionGroups } from "@/lib/data/access/questions";
+import { orUnavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "HR Inbox" };
 export const dynamic = "force-dynamic";
@@ -23,9 +24,12 @@ const idsPerRead = 200;
 /** The most FAQs HR's list returns; a list this long may have stopped short. */
 const faqListLimit = 500;
 
-/** A queue's items, or null when they could not be read: that queue says so, the rest still show. */
+/**
+ * A queue's items, or null when the records can't be reached: that queue says so, the rest still
+ * show. Anything else, a real bug included, is thrown on, never shown as an outage.
+ */
 function orNull<T>(read: Promise<T>): Promise<T | null> {
-  return read.catch(() => null);
+  return orUnavailable(read, null);
 }
 
 /**

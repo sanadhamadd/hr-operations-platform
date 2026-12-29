@@ -3,9 +3,11 @@ import { notFound } from "next/navigation";
 
 import { OrganisationForm } from "@/components/people/forms/forms";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { getPerson } from "@/lib/data/access/people";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { blockedReason, dateValue, editTitle, NoForm } from "../shared";
 
@@ -20,13 +22,20 @@ export default async function EditOrganisationPage({
 }: PageProps<"/admin/people/[id]/edit/organisation">) {
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
-  const person = await getPerson(capabilities, id);
+  const person = await orUnavailable(getPerson(capabilities, id));
+  if (person === unavailable) return <ReadUnavailable title="Edit organisation" />;
   if (!person) notFound();
   const blocked = blockedReason(capabilities.managesPeople, person);
-  // The lists are read only for a form that will be shown.
-  const [departments, locations] = blocked
+  // The lists are read only for a form that will be shown, and the form never opens without them:
+  // empty lists would lose the person's current department and location.
+  const lists = blocked
     ? [[], []]
-    : await Promise.all([listDepartments(capabilities), listLocations(capabilities)]);
+    : await orUnavailable(
+        Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+      );
+  if (lists === unavailable)
+    return <ReadUnavailable title={editTitle("Edit organisation", person)} />;
+  const [departments, locations] = lists;
 
   return (
     <>

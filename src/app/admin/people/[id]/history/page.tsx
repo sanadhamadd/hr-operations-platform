@@ -4,10 +4,12 @@ import { notFound, redirect } from "next/navigation";
 import { HistoryList } from "@/components/people/history-list";
 import { Pager, withQuery } from "@/components/people/pager";
 import { PersonHeader } from "@/components/people/person-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { listHistory, type AuditTarget } from "@/lib/data/access/audit";
 import { getPerson, getPersonAccount, PageLinkRefused } from "@/lib/data/access/people";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue, orgNames } from "../../shared";
 import { ListChangedNotice, listChangedQuery } from "../../list-changed";
@@ -21,30 +23,36 @@ export default async function HistoryPage({
 }: PageProps<"/admin/people/[id]/history">) {
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
-  const person = await getPerson(capabilities, id);
+  const person = await orUnavailable(getPerson(capabilities, id));
+  if (person === unavailable) return <ReadUnavailable title="History" />;
   if (!person) notFound();
   const path = `/admin/people/${person.id}/history`;
   const query = await searchParams;
   const before = firstValue(query.before);
 
   // The account id is used here, on the server, to read the account's events; it is never shown.
-  const account = await getPersonAccount(capabilities, person.id);
+  const account = await orUnavailable(getPersonAccount(capabilities, person.id));
+  // Never the record's history without the account's events.
+  if (account === unavailable) return <ReadUnavailable title="History" />;
   const targets: AuditTarget[] = [
     { type: "person", id: person.id },
     ...(account ? [{ type: "membership" as const, id: account.accountId }] : []),
   ];
   let page;
   try {
-    page = await listHistory(capabilities, targets, { before });
+    page = await orUnavailable(listHistory(capabilities, targets, { before }));
   } catch (error) {
     if (error instanceof PageLinkRefused) redirect(path);
     throw error;
   }
+  if (page === unavailable) return <ReadUnavailable title="History" />;
   // The record the last page ended on has left this list: start again, and say so.
   if (page.listChanged) redirect(withQuery(path, listChangedQuery));
-  const org = orgNames(
-    await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+  const lists = await orUnavailable(
+    Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
   );
+  if (lists === unavailable) return <ReadUnavailable title="History" />;
+  const org = orgNames(lists);
 
   return (
     <>

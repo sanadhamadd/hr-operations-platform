@@ -4,9 +4,11 @@ import { notFound, redirect } from "next/navigation";
 import { Pager, withQuery } from "@/components/people/pager";
 import { PersonList } from "@/components/people/person-list";
 import { PersonHeader } from "@/components/people/person-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { getPerson, listReports, PageLinkRefused } from "@/lib/data/access/people";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue, orgNames } from "../../shared";
 import { ListChangedNotice, listChangedQuery } from "../../list-changed";
@@ -21,7 +23,8 @@ export default async function TeamPage({
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
   // The person first, so a mistyped id is not found rather than an empty team.
-  const person = await getPerson(capabilities, id);
+  const person = await orUnavailable(getPerson(capabilities, id));
+  if (person === unavailable) return <ReadUnavailable title="Team" />;
   if (!person) notFound();
   const path = `/admin/people/${person.id}/team`;
   const query = await searchParams;
@@ -29,16 +32,19 @@ export default async function TeamPage({
 
   let page;
   try {
-    page = await listReports(capabilities, person.id, { after });
+    page = await orUnavailable(listReports(capabilities, person.id, { after }));
   } catch (error) {
     if (error instanceof PageLinkRefused) redirect(path);
     throw error;
   }
+  if (page === unavailable) return <ReadUnavailable title="Team" />;
   // The record the last page ended on has left this list: start again, and say so.
   if (page.listChanged) redirect(withQuery(path, listChangedQuery));
-  const org = orgNames(
-    await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+  const lists = await orUnavailable(
+    Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
   );
+  if (lists === unavailable) return <ReadUnavailable title="Team" />;
+  const org = orgNames(lists);
 
   return (
     <>

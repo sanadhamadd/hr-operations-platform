@@ -24,6 +24,9 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: mocks.redirect }));
 vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess }));
 vi.mock("@/lib/data/access/people", () => ({
@@ -374,6 +377,76 @@ describe("a history", () => {
     mocks.listHistory.mockResolvedValue({ events: [], next: null });
     const first = await html(historyModule.default as Page, props(personId, { changed: "1" }));
     expect(first).toContain(notice);
+  });
+});
+
+describe("a person's record in an outage", () => {
+  type Fail = (error: Error) => void;
+  const page = personModule.default as Page;
+  const only = (failing: string) => (error: Error) =>
+    mocks.getPerson.mockImplementation(async (_caps, id: string) => {
+      if (id === failing) throw error;
+      return id === personId ? person : anonymisedManager;
+    });
+  const cases: [string, Fail][] = [
+    ["the person", only(personId)],
+    ["their manager", only(managerId)],
+    ["the departments", (error) => mocks.listDepartments.mockRejectedValue(error)],
+    ["the locations", (error) => mocks.listLocations.mockRejectedValue(error)],
+  ];
+
+  it.each(cases)("says it can't be read when %s can't: never not found", async (_label, fail) => {
+    fail(new outage.DataUnavailable());
+    const markup = await html(page, props());
+    expect(markup).toContain("Not available right now.");
+    expect(markup).not.toContain(person.workEmail);
+    expect(mocks.notFound).not.toHaveBeenCalled();
+  });
+
+  it.each(cases)("throws a real bug on from reading %s", async (_label, fail) => {
+    const bug = new TypeError("x is undefined");
+    fail(bug);
+    await expect(page(props())).rejects.toBe(bug);
+  });
+});
+
+describe("the people list, a team and a history in an outage", () => {
+  type Fail = (error: Error) => void;
+  const rejects =
+    (mock: ReturnType<typeof vi.fn>): Fail =>
+    (error) =>
+      mock.mockRejectedValue(error);
+  const list = directoryModule.default as Page;
+  const team = teamModule.default as Page;
+  const history = historyModule.default as Page;
+  const cases: [string, Page, Fail][] = [
+    ["the list, reading the people", list, rejects(mocks.listDirectory)],
+    ["the list, reading the departments", list, rejects(mocks.listDepartments)],
+    ["a team, reading the person", team, rejects(mocks.getPerson)],
+    ["a team, reading the reports", team, rejects(mocks.listReports)],
+    ["a team, reading the locations", team, rejects(mocks.listLocations)],
+    ["a history, reading the person", history, rejects(mocks.getPerson)],
+    ["a history, reading the account", history, rejects(mocks.getPersonAccount)],
+    ["a history, reading the events", history, rejects(mocks.listHistory)],
+    ["a history, reading the departments", history, rejects(mocks.listDepartments)],
+  ];
+
+  it.each(cases)(
+    "shows not available from %s: never an empty list, never not found",
+    async (_label, page, fail) => {
+      fail(new outage.DataUnavailable());
+      const markup = await html(page, props());
+      expect(markup).toContain("Not available right now.");
+      expect(markup).not.toContain(person.workEmail);
+      expect(mocks.notFound).not.toHaveBeenCalled();
+      expect(mocks.redirect).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)("throws a real bug on from %s", async (_label, page, fail) => {
+    const bug = new TypeError("x is undefined");
+    fail(bug);
+    await expect(page(props())).rejects.toBe(bug);
   });
 });
 

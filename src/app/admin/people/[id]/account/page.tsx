@@ -5,8 +5,10 @@ import { DisableForm, EnableForm, InviteForm, RoleForm } from "@/components/peop
 import { Chosen } from "@/components/people/account/person-picker";
 import { accountStatusWord, roleWord } from "@/components/people/format";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getMembership, getPerson, listDirectory, PageLinkRefused } from "@/lib/data/access/people";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue } from "../../shared";
 import { editTitle, noPermission, NoForm } from "../edit/shared";
@@ -42,7 +44,8 @@ export default async function AccountPage({
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
   const query = await searchParams;
-  const person = await getPerson(capabilities, id);
+  const person = await orUnavailable(getPerson(capabilities, id));
+  if (person === unavailable) return <ReadUnavailable title="Account" />;
   if (!person) notFound();
   const page = `/admin/people/${person.id}/account`;
   const back = `/admin/people/${person.id}`;
@@ -61,7 +64,9 @@ export default async function AccountPage({
     );
   }
 
-  const membership = await getMembership(capabilities, person.id);
+  const membership = await orUnavailable(getMembership(capabilities, person.id));
+  // Never "no account" and an invite form when the account couldn't be read.
+  if (membership === unavailable) return <ReadUnavailable title={editTitle("Account", person)} />;
   if (!membership) {
     const blocked = inviteBlocked(person);
     return (
@@ -81,12 +86,15 @@ export default async function AccountPage({
   if (choices.pick === "reassignTo") {
     let directory;
     try {
-      directory = await listDirectory(capabilities, { include: "current", after: choices.after });
+      directory = await orUnavailable(
+        listDirectory(capabilities, { include: "current", after: choices.after }),
+      );
     } catch (error) {
       if (error instanceof PageLinkRefused)
         redirect(pageWith(page, choices, { pick: "reassignTo" }));
       throw error;
     }
+    if (directory === unavailable) return <ReadUnavailable title={editTitle("Account", person)} />;
     if (directory.listChanged) redirect(pageWith(page, choices, { pick: "reassignTo" }));
     return (
       <>
@@ -149,7 +157,11 @@ export default async function AccountPage({
     );
   }
 
-  const found = choices.reassignTo ? await getPerson(capabilities, choices.reassignTo) : null;
+  const found = choices.reassignTo
+    ? await orUnavailable(getPerson(capabilities, choices.reassignTo))
+    : null;
+  // Never "that person can no longer be chosen", or the forms without them, when not read.
+  if (found === unavailable) return <ReadUnavailable title={editTitle("Account", person)} />;
   const reassignTo =
     found &&
     found.id !== person.id &&

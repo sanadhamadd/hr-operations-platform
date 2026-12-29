@@ -6,9 +6,11 @@ import { Pager, withQuery } from "@/components/people/pager";
 import { PersonList } from "@/components/people/person-list";
 import styles from "@/components/people/people.module.css";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { listDirectory, PageLinkRefused } from "@/lib/data/access/people";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue, orgNames, validObjectId } from "./shared";
 import { ListChangedNotice, listChangedQuery } from "./list-changed";
@@ -29,16 +31,19 @@ export default async function PeoplePage({ searchParams }: PageProps<"/admin/peo
 
   let page;
   try {
-    page = await listDirectory(capabilities, {
-      include,
-      departmentId: department,
-      after: firstValue(query.after),
-    });
+    page = await orUnavailable(
+      listDirectory(capabilities, {
+        include,
+        departmentId: department,
+        after: firstValue(query.after),
+      }),
+    );
   } catch (error) {
     // A malformed, outdated or edited link starts again from the first page.
     if (error instanceof PageLinkRefused) redirect(firstHref);
     throw error;
   }
+  if (page === unavailable) return <ReadUnavailable title="People" />;
   // The record the last page ended on has left this list: start again, and say so.
   if (page.listChanged) {
     redirect(
@@ -49,9 +54,11 @@ export default async function PeoplePage({ searchParams }: PageProps<"/admin/peo
       }),
     );
   }
-  const org = orgNames(
-    await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+  const lists = await orUnavailable(
+    Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
   );
+  if (lists === unavailable) return <ReadUnavailable title="People" />;
+  const org = orgNames(lists);
   const onFirstPage = firstValue(query.after) === undefined;
 
   return (
