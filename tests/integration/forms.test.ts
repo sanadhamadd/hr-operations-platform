@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -11,6 +12,7 @@ import { passFreshChallenge } from "./factor-trust";
 import {
   agedSession,
   appUrl,
+  authAccountEmails,
   Browser,
   createTestUser,
   deleteTestUsers,
@@ -300,6 +302,8 @@ let colleague: Member;
 let manager: Member;
 let hr: Member;
 
+/** The Auth accounts before this file made any; it must leave none of its own behind. */
+let accountsBefore: string[] = [];
 /** Where this file's part of the server log starts; the log check reads only what follows. */
 let logStart = 0;
 /** Set once the leaver's test has made the refusal the log check relies on. */
@@ -307,6 +311,7 @@ let staleTerminateLogged = false;
 
 beforeAll(async () => {
   logStart = readFileSync(inject("serverLogPath"), "utf8").length;
+  accountsBefore = await authAccountEmails();
   // One account after another, as the other files make them.
   requester = await member("employee", "forms-requester");
   colleague = await member("employee", "forms-colleague");
@@ -318,6 +323,9 @@ beforeAll(async () => {
 afterAll(async () => {
   expectNoCredentialLeaks();
   await deleteTestUsers();
+  // Every account made here, the members made inside tests included, is gone after the run.
+  const before = new Set(accountsBefore);
+  expect((await authAccountEmails()).filter((email) => !before.has(email))).toEqual([]);
 });
 
 describe("a leave request, end to end", { timeout: 300_000 }, () => {
@@ -756,6 +764,198 @@ describe("an HR member who is also the requester's manager", { timeout: 420_000 
     });
     expect(approved.kind, JSON.stringify(approved.result)).toBe("ok");
     expect(await requesterSees(report, id)).toMatch(/Approved, \d{1,2} \w+ \d{4}/);
+  });
+});
+
+describe("a forged reject, skip or close of one's own request", { timeout: 420_000 }, () => {
+  it("refuses the requester's own reject, and their manager rejects from the same version", async () => {
+    const id = await submit(requester, "leave-request", leaveAnswers("Reject my own"));
+    const page = `/approvals/${id}`;
+    const forged = await post(requester.browser, "decideManagerStepAction", page, {
+      id,
+      version: "1",
+      stepIndex: "0",
+      stepKind: "manager",
+      outcome: "rejected",
+      note: remember("Rejected by myself"),
+    });
+    expect(forged.kind, JSON.stringify(forged.result)).toBe("forbidden");
+    const untouched = await requesterSees(requester, id);
+    expect(untouched).toContain("Waiting for your manager");
+    expect(untouched).not.toContain("Rejected by myself");
+
+    // The manager's reject at that version goes through: the refusal was about who posted it.
+    const html = await pageOf(manager, page);
+    expect(bindingOn(html)).toEqual({ id, version: "1", stepIndex: "0", stepKind: "manager" });
+    const rejected = await post(manager.browser, "decideManagerStepAction", page, {
+      ...bindingOn(html),
+      outcome: "rejected",
+      note: "",
+    });
+    expect(rejected.kind, JSON.stringify(rejected.result)).toBe("ok");
+    expect(await requesterSees(requester, id)).toMatch(/Rejected, \d{1,2} \w+ \d{4}/);
+  });
+
+  it("refuses an HR member's skip and close of their own request, even with a recent code", async () => {
+    const hrRequester = await member("hr", `forms-hr-requester-${unique()}`);
+    await setManager(hr, hrRequester.personId, manager);
+    const id = await submit(hrRequester, "leave-request", leaveAnswers("My own leave, as HR"));
+    const page = `/admin/requests/${id}`;
+    // With a recent code, so the refusals are the service's, not the fresh-code gate's.
+    await freshCode(hrRequester, page);
+    const binding = { id, version: "1", stepIndex: "0", stepKind: "manager" };
+    const skipped = await post(hrRequester.browser, "skipManagerStepAction", page, {
+      ...binding,
+      reason: remember("Skipping my own manager"),
+    });
+    expect(skipped.kind, JSON.stringify(skipped.result)).toBe("forbidden");
+    const closed = await post(hrRequester.browser, "closeRequestAction", page, {
+      ...binding,
+      reason: remember("Closing my own request"),
+    });
+    expect(closed.kind, JSON.stringify(closed.result)).toBe("forbidden");
+    const untouched = await requesterSees(hrRequester, id);
+    expect(untouched).toContain("Waiting for your manager");
+    expect(untouched).not.toContain("Skipping my own manager");
+    expect(untouched).not.toContain("Closing my own request");
+
+    // Another HR member closes it from the same version: the refusals were about the person.
+    await freshCode(hr, page);
+    const other = await pageOf(hr, page);
+    expect(bindingOn(other)).toEqual(binding);
+    const byOther = await post(hr.browser, "closeRequestAction", page, {
+      ...bindingOn(other),
+      reason: remember("Closed by another HR member."),
+    });
+    expect(byOther.kind, JSON.stringify(byOther.result)).toBe("ok");
+    expect(await requesterSees(hrRequester, id)).toMatch(/Closed by HR, /);
+  });
+});
+
+/** Runs the form command against this suite's database: `retire <slug>` or `reactivate <slug>`. */
+function formsCommand(...args: string[]) {
+  execFileSync("npm", ["run", "--silent", "data:forms", "--", ...args], {
+    env: {
+      ...process.env,
+      MONGODB_DATABASE: inject("mongoDatabase"),
+      MONGODB_FORMS_URL: inject("formsUrl"),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+describe("what a member can't open, over HTTP", { timeout: 180_000 }, () => {
+  it("answers a retired form as not found, to its page, the catalog and a save or submit of its own id", async () => {
+    const slug = "equipment-request";
+    const page = `/forms/${slug}`;
+    const html = await pageOf(requester, page);
+    expect(main(await pageOf(requester, "/forms"))).toContain(`href="${page}"`);
+    // The form's own ids, as its page held them: the not found must come from the retire.
+    const forgedPost = (intent: string) =>
+      post(requester.browser, "saveDraftAction", page, {
+        slug,
+        formId: fieldOn(html, "formId")!,
+        formVersionId: fieldOn(html, "formVersionId")!,
+        version: "",
+        intent,
+      });
+    // The retire is inside the try, so a retire that fails partway is still undone. Should the
+    // reactivate fail too, both errors are reported, the test's first.
+    let failure: { error: unknown } | undefined;
+    try {
+      formsCommand("retire", slug);
+      expect((await requester.browser.get(page)).status).toBe(404);
+      expect(main(await pageOf(requester, "/forms"))).not.toContain(`href="${page}"`);
+      for (const intent of ["save", "submit"]) {
+        const refused = await forgedPost(intent);
+        expect(refused.kind, intent).toBe("not_found");
+        expect(refused.redirect, intent).toBeNull();
+      }
+    } catch (error) {
+      failure = { error };
+    }
+    try {
+      formsCommand("reactivate", slug);
+    } catch (error) {
+      if (!failure) throw error;
+      throw new AggregateError(
+        [failure.error, error],
+        `The retired-form test failed, and ${slug} could not be made active again.`,
+      );
+    }
+    if (failure) throw failure.error;
+    // Made active again, it opens: the not found above was the retire's.
+    expect((await requester.browser.get(page)).status).toBe(200);
+  });
+
+  it("answers a submit for an unknown slug as not found, even with a real form's id posted", async () => {
+    // Posted to leave request's page, but the action reads the form from the posted slug field: the
+    // unknown slug is what's tested. Leave request's real ids go with it, so an action that trusted
+    // the posted id would act on that form.
+    const html = await pageOf(requester, "/forms/leave-request");
+    const formId = fieldOn(html, "formId");
+    expect(formId).toMatch(/^[0-9a-f]{24}$/);
+    const refused = await post(requester.browser, "saveDraftAction", "/forms/leave-request", {
+      slug: "no-such-form",
+      formId: formId!,
+      formVersionId: fieldOn(html, "formVersionId")!,
+      version: "",
+      intent: "submit",
+    });
+    expect(refused.kind).toBe("not_found");
+    expect(refused.redirect).toBeNull();
+  });
+
+  it.each([
+    ["a manager's decision page", "manager", "/approvals/not-an-id"],
+    ["a manager's decision page", "manager", "/approvals/..%2Fadmin"],
+    ["a manager's decision page", "manager", `/approvals/${randomUUID()}`],
+    ["HR's request page", "hr", "/admin/requests/not-an-id"],
+    ["HR's request page", "hr", "/admin/requests/..%2Fadmin"],
+    ["HR's request page", "hr", `/admin/requests/${randomUUID()}`],
+  ])(
+    "answers %s for an id that is not a request as not found (%s, %s)",
+    async (_page, who, path) => {
+      const viewer = who === "hr" ? hr : manager;
+      expect((await viewer.browser.get(path)).status, path).toBe(404);
+    },
+  );
+});
+
+describe("two tabs on one draft", { timeout: 180_000 }, () => {
+  it("keeps the other tab's save after a conflict, and nothing from the stale tab", async () => {
+    // The colleague has no draft of this form, so the draft is this test's alone.
+    const first = await saveDraft(colleague, "leave-request", leaveAnswers("Words from tab one"));
+    const otherTab = colleague.browser.clone();
+    const second = await post(otherTab, "saveDraftAction", "/forms/leave-request", {
+      slug: "leave-request",
+      formVersionId: fieldOn(first.html, "formVersionId")!,
+      version: first.version,
+      intent: "save",
+      ...leaveAnswers("Words from tab two"),
+    });
+    expect(second.kind, JSON.stringify(second.result)).toBe("saved");
+    const kept = String((second.result!.draft as { version: number }).version);
+    // The first tab still holds the old version: its save and its submit are both refused.
+    for (const intent of ["save", "submit"]) {
+      const stale = await post(colleague.browser, "saveDraftAction", "/forms/leave-request", {
+        slug: "leave-request",
+        formVersionId: fieldOn(first.html, "formVersionId")!,
+        version: first.version,
+        intent,
+        ...leaveAnswers(`Stale words to ${intent}`),
+      });
+      expect(stale.kind, intent).toBe("conflict");
+      expect(stale.redirect, intent).toBeNull();
+    }
+    // The draft is tab two's, at tab two's version.
+    const reopened = await pageOf(colleague, "/forms/leave-request");
+    expect(fieldOn(reopened, "version")).toBe(kept);
+    const shown = main(reopened);
+    expect(shown).toContain("Words from tab two");
+    expect(shown).not.toContain("Words from tab one");
+    expect(shown).not.toContain("Stale words");
+    expect(await listOf(colleague, "/requests", "My Requests")).not.toContain("Leave request");
   });
 });
 

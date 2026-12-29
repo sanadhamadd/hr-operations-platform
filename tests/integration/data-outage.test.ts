@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, openSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -98,11 +99,27 @@ async function timed<T>(work: () => Promise<T>): Promise<T> {
 describe("with MongoDB unreachable", () => {
   it("sends every page to the unavailable page", async () => {
     const browser = await signedIn();
-    for (const path of ["/chat", "/admin/inbox"]) {
+    const wrong: string[] = [];
+    for (const path of [
+      "/chat",
+      "/admin/inbox",
+      // The form, request and approval pages, each behind its portal's own session check.
+      "/forms",
+      "/forms/leave-request",
+      "/requests",
+      `/requests/${randomUUID()}`,
+      "/approvals",
+      `/approvals/${randomUUID()}`,
+      "/admin/requests",
+      `/admin/requests/${randomUUID()}`,
+    ]) {
       const page = await timed(() => browser.get(path));
-      expect(page.status, path).toBe(307);
-      expect(page.location, path).toBe("/unavailable");
+      // Every path is visited, so a failure names each page that answered otherwise.
+      if (page.status !== 307 || page.location !== "/unavailable") {
+        wrong.push(`${path}: ${page.status} ${page.location}`);
+      }
     }
+    expect(wrong).toEqual([]);
     expect((await browser.get("/unavailable")).status).toBe(200);
   });
 
