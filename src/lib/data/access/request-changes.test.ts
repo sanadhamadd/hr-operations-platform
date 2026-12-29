@@ -14,6 +14,15 @@ vi.mock("../internal/policy", () => {
   };
 });
 
+const proofs = vi.hoisted(() => new WeakSet<object>());
+vi.mock("@/lib/auth/session", () => ({
+  sensitiveChangeFreshSeconds: 300,
+  assertFreshProof(proof: { at: number }, _caps: unknown, maxAge: number) {
+    if (!proofs.has(proof)) throw new TypeError("A fresh proof is required.");
+    if (Date.now() / 1000 - proof.at > maxAge) throw new TypeError("The proof is too old.");
+  },
+}));
+
 vi.mock("./acting-user", () => ({
   actingUserFor: (caps: { authUserId: string }) => ({ authUserId: caps.authUserId }),
 }));
@@ -24,6 +33,8 @@ const service = vi.hoisted(() => ({
   saveDraft: vi.fn(),
   discardDraft: vi.fn(),
   submit: vi.fn(),
+  decideManagerStep: vi.fn(),
+  decideHrStep: vi.fn(),
 }));
 vi.mock("../internal/privileged/request-service", () => {
   class RequestServiceError extends Error {
@@ -134,6 +145,80 @@ describe("request changes", () => {
     const bug = new RangeError("a bug");
     service.discardDraft.mockRejectedValue(bug);
     await expect(changes.discardDraft(member(), formId, 1)).rejects.toBe(bug);
+  });
+});
+
+describe("decisions", () => {
+  const hrMember = () => {
+    const caps = { authUserId, role: "hr", isHr: true };
+    real.caps.add(caps);
+    return caps as never;
+  };
+  const manager = () => {
+    const caps = { authUserId, role: "manager", isHr: false };
+    real.caps.add(caps);
+    return caps as never;
+  };
+  const freshProof = (ageSeconds = 0) => {
+    const proof = { at: Date.now() / 1000 - ageSeconds };
+    proofs.add(proof);
+    return proof as never;
+  };
+  const binding = {
+    requestId: "5f0c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+    version: 2,
+    stepIndex: 0,
+    stepKind: "manager" as const,
+    outcome: "approved" as const,
+  };
+  const options = { note: "Enjoy the time off.", requestId: "r-1" };
+
+  it("pass a manager's decision to the service with no code, once", async () => {
+    await changes.decideManagerStep(manager(), binding, options);
+    expect(service.decideManagerStep).toHaveBeenCalledExactlyOnceWith(user, binding, options);
+  });
+
+  it("pass an HR decision only with a fresh proof no older than five minutes", async () => {
+    const hrBinding = { ...binding, stepIndex: 1, stepKind: "hr" as const };
+    await changes.decideHrStep(freshProof(), hrMember(), hrBinding, options);
+    expect(service.decideHrStep).toHaveBeenCalledExactlyOnceWith(user, hrBinding, options);
+    await expect(
+      changes.decideHrStep(freshProof(301), hrMember(), hrBinding, options),
+    ).rejects.toThrow(/too old/);
+    await expect(
+      changes.decideHrStep({ at: Date.now() / 1000 } as never, hrMember(), hrBinding, options),
+    ).rejects.toThrow(/fresh proof/);
+    expect(service.decideHrStep).toHaveBeenCalledTimes(1);
+    expect(changes.requestFreshChanges.decideHrStep).toBe(300);
+  });
+
+  it("refuse a member who is not HR at the HR step, and forged capabilities, before the service", async () => {
+    const refusal = await changes
+      .decideHrStep(freshProof(), manager(), binding, options)
+      .catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(changes.RequestChangeRefused);
+    expect((refusal as { code: string }).code).toBe("not_authorized");
+    await expect(
+      changes.decideManagerStep({ authUserId } as never, binding, options),
+    ).rejects.toThrow(TypeError);
+    expect(service.decideHrStep).not.toHaveBeenCalled();
+    expect(service.decideManagerStep).not.toHaveBeenCalled();
+  });
+
+  it("map the service's decision refusals to the one refusal class", async () => {
+    for (const code of ["already_decided", "changed", "not_found"] as const) {
+      service.decideManagerStep.mockRejectedValueOnce(new RequestServiceError(code, "No."));
+      const refusal = await changes
+        .decideManagerStep(manager(), binding, options)
+        .catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(changes.RequestChangeRefused);
+      expect((refusal as { code: string }).code).toBe(code);
+    }
+    service.decideHrStep.mockRejectedValueOnce(new DataUnavailable());
+    const unavailable = await changes
+      .decideHrStep(freshProof(), hrMember(), binding, options)
+      .catch((error: unknown) => error);
+    expect((unavailable as { code: string }).code).toBe("unavailable");
   });
 });
 

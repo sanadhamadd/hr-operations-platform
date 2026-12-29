@@ -1,13 +1,14 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
-import { ObjectId, type MongoClient } from "mongodb";
+import { ObjectId, type Document, type MongoClient } from "mongodb";
 
-import type { Answers, Field } from "@/lib/forms/fields";
+import { hasContent, textProblem, type Answers, type Field } from "@/lib/forms/fields";
 import { utcDayOf, validateAnswers, wholeForm, type ProblemCode } from "@/lib/forms/validate";
 
 import { formAudiencesFor, matchesForm } from "../audience-match";
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
+import { formLimits } from "../migrations/0023-forms-and-requests";
 import type { ActingUser } from "./people-service";
 import { currentPeople, userIdPattern } from "./rules";
 import { inRequestTransaction, TransactionTimeLimit, type RequestTx } from "./transaction";
@@ -31,7 +32,9 @@ export class RequestServiceError extends Error {
       | "form_changed"
       | "conflict"
       | "busy"
-      | "rate_limited",
+      | "rate_limited"
+      | "already_decided"
+      | "changed",
     message: string,
     /** For invalid_input: the problem with each field, by key. Never the values given. */
     readonly problems?: Readonly<Record<string, ProblemCode>>,
@@ -112,6 +115,26 @@ export type RequestService = {
     input: { formId: string; submitKey: string; version: number },
     options: { requestId: string },
   ): Promise<{ requestId: string }>;
+  /**
+   * Approves or rejects the manager step of the request of someone the actor manages now, read in
+   * the transaction; never the actor's own. A reject needs a reason; an approval may carry a note.
+   * Either is shown to the requester.
+   */
+  decideManagerStep(
+    user: ActingUser,
+    binding: DecisionBinding,
+    options: DecisionOptions,
+  ): Promise<{ version: number }>;
+  /**
+   * Approves or rejects the HR step. The actor is an active HR member who is neither the requester
+   * nor whoever decided the manager step. The fresh code is checked by the access layer first. A
+   * note is shown to the requester.
+   */
+  decideHrStep(
+    user: ActingUser,
+    binding: DecisionBinding,
+    options: DecisionOptions,
+  ): Promise<{ version: number }>;
 };
 
 const dayMs = 86_400_000;
@@ -138,7 +161,8 @@ const idOf = (value: unknown): ObjectId | null =>
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 /** A daily count's key: a hash of the account, the kind and the UTC day, never a plain id. */
-const dailyKeyOf = (authUserId: string, kind: "save" | "submit", day: string) =>
+type CountKind = "save" | "submit" | "decide";
+const dailyKeyOf = (authUserId: string, kind: CountKind, day: string) =>
   sha256(`${authUserId}:${kind}:${day}`);
 
 const submitKeyPattern = /^[0-9a-f]{32}$/;
@@ -234,6 +258,122 @@ export function firstSteps(chain: readonly StepKind[], hasManager: boolean) {
   return { steps, step, currentKind: chain[step]!, skipped };
 }
 
+/** What a decision is bound to: the request as the decider's page showed it. */
+export type DecisionBinding = {
+  requestId: string;
+  version: number;
+  stepIndex: number;
+  stepKind: StepKind;
+  outcome: "approved" | "rejected";
+};
+
+export type DecisionOptions = { note?: string; requestId: string };
+
+/**
+ * The service's methods by whose request they act on. othersOnly: someone else's request, so the
+ * actor's account and person must both differ from the requester's. requesterOnly: only the
+ * requester's own. ownOnly: no one's request (drafts, submit and the member's own reads). A test
+ * fails when a method is in none of them, so a new action can't skip the rule.
+ */
+export const othersOnly = Object.freeze(["decideManagerStep", "decideHrStep"] as const);
+export const requesterOnly = Object.freeze([] as const);
+export const ownOnly = Object.freeze([
+  "myDraft",
+  "myDrafts",
+  "saveDraft",
+  "discardDraft",
+  "submit",
+] as const);
+
+/** Each member's decisions per UTC day. */
+export const defaultDailyDecisionLimit = 500;
+
+const sameId = (a: unknown, b: unknown) => a != null && b != null && String(a) === String(b);
+
+/**
+ * Who may decide a manager step: the requester's current manager, when the requester is still a
+ * current person and that manager is a current person with an active membership that manages
+ * people (role manager or hr). Otherwise null, "no active manager". A leaver's pending request
+ * has no manager to decide it: HR closes it. Read in the caller's transaction, so it is the
+ * manager at the time of deciding.
+ */
+export async function managerEligibility(
+  tx: RequestTx,
+  requesterPersonId: unknown,
+): Promise<{ personId: unknown } | null> {
+  const requester = await tx.people.findOne(
+    { _id: requesterPersonId, ...currentPeople },
+    { projection: { managerId: 1 } },
+  );
+  const managerId = requester?.managerId ?? null;
+  if (managerId === null) return null;
+  const manager = await tx.people.findOne(
+    { _id: managerId, ...currentPeople },
+    { projection: { _id: 1 } },
+  );
+  if (!manager) return null;
+  const membership = await tx.memberships.findOne(
+    { personId: managerId, status: "active", role: { $in: ["manager", "hr"] } },
+    { projection: { _id: 1 } },
+  );
+  return membership ? { personId: managerId } : null;
+}
+
+/**
+ * A decision's note: required to reject, optional to approve, plain text within the limit. It is
+ * shown to the requester, so it holds only what the decider wrote for them.
+ */
+function checkedNote(outcome: DecisionBinding["outcome"], note: unknown): string | null {
+  if (note === undefined || note === null || note === "") {
+    if (outcome === "rejected") fail("invalid_input", "A reason is needed to reject a request.");
+    return null;
+  }
+  if (typeof note !== "string") return fail("invalid_input", "The note must be text.");
+  const text = note.trim();
+  if (!hasContent(text) || text.length > formLimits.note) {
+    return fail("invalid_input", `The note must be 1 to ${formLimits.note} characters.`);
+  }
+  // The rule every answer and form string passes: no control, hidden or direction-changing
+  // character, and no markup. A note may run over several lines.
+  if (textProblem(text, true) !== null) {
+    return fail("invalid_input", "The note holds characters that can't be shown.");
+  }
+  return text;
+}
+
+function checkedBinding(binding: DecisionBinding, kind: StepKind): DecisionBinding {
+  const ok =
+    typeof binding?.requestId === "string" &&
+    userIdPattern.test(binding.requestId) &&
+    Number.isSafeInteger(binding.version) &&
+    binding.version >= 1 &&
+    Number.isSafeInteger(binding.stepIndex) &&
+    binding.stepIndex >= 0 &&
+    binding.stepIndex < formLimits.steps &&
+    binding.stepKind === kind &&
+    (binding.outcome === "approved" || binding.outcome === "rejected");
+  if (!ok) fail("invalid_input", "The decision is not well formed.");
+  return binding;
+}
+
+/** The request's change after `outcome` at its current step, for the conditional update. */
+function afterDecision(request: Document, outcome: DecisionBinding["outcome"], at: Date) {
+  const steps = (request.steps as { kind: StepKind; state: string }[]).map((step) => ({ ...step }));
+  const index = Number(request.step);
+  steps[index]!.state = outcome;
+  if (outcome === "rejected" || index === steps.length - 1) {
+    return {
+      set: { steps, state: outcome, step: null, currentKind: null, updatedAt: at, finalAt: at },
+      final: true,
+    };
+  }
+  steps[index + 1]!.state = "pending";
+  return {
+    set: { steps, step: index + 1, currentKind: steps[index + 1]!.kind, updatedAt: at },
+    final: false,
+  };
+}
+
 /** Problems a draft may keep: a field not yet filled in, or not yet confirmed. */
 const unfinished: ReadonlySet<ProblemCode> = new Set(["required", "must_confirm"]);
 
@@ -296,6 +436,8 @@ type Dependencies = {
   dailySaveLimit?: number;
   /** Submits per member per UTC day; tests set a small one. */
   dailySubmitLimit?: number;
+  /** Decisions per member per UTC day; tests set a small one. */
+  dailyDecisionLimit?: number;
   /**
    * Test-only: runs inside the submit transaction just before the draft is removed, so a test can
    * force a write conflict there and see the retry leave one of each document. Refused outside
@@ -311,6 +453,7 @@ export function createRequestService({
   now = () => new Date(),
   dailySaveLimit = defaultDailySaveLimit,
   dailySubmitLimit = defaultDailySubmitLimit,
+  dailyDecisionLimit = defaultDailyDecisionLimit,
   beforeDraftRemoved,
 }: Dependencies): RequestService {
   assertRequestsClient(client, database);
@@ -368,7 +511,7 @@ export function createRequestService({
   }
 
   /** Whether the member's count of `kind` for today, read afresh, has reached `limit`. */
-  async function atLimit(owner: string | null, kind: "save" | "submit", limit: number) {
+  async function atLimit(owner: string | null, kind: CountKind, limit: number) {
     if (owner === null) return false;
     const count = await transact((tx) =>
       tx.dailyCounts.findOne(
@@ -380,18 +523,219 @@ export function createRequestService({
   }
 
   /** Raises the member's count of `kind` for the UTC day of `at`; at the limit, a duplicate key. */
-  async function count(tx: RequestTx, owner: string, kind: "save" | "submit", at: Date) {
+  async function count(tx: RequestTx, owner: string, kind: CountKind, at: Date) {
     const today = utcDayOf(at);
+    const limit = { save: dailySaveLimit, submit: dailySubmitLimit, decide: dailyDecisionLimit }[
+      kind
+    ];
     await tx.dailyCounts.updateOne(
-      {
-        _id: dailyKeyOf(owner, kind, today),
-        count: { $lt: kind === "save" ? dailySaveLimit : dailySubmitLimit },
-      },
+      { _id: dailyKeyOf(owner, kind, today), count: { $lt: limit } },
       {
         $inc: { count: 1 },
         $setOnInsert: { expiresAt: new Date(Date.parse(`${today}T00:00:00Z`) + dailyCountMs) },
       },
       { upsert: true },
+    );
+  }
+
+  /**
+   * One decision transaction, for either step, checked in this order so that nothing tells a
+   * viewer more than they may know:
+   * 1. the actor again, and the request (none: not_found);
+   * 2. an identical repeat by the same actor (same step, outcome and version seen): success, with
+   *    no write;
+   * 3. never the actor's own request, by account or by person (a rehire with two accounts);
+   * 4. an actor who may not decide this step and didn't decide it: not_found, as a missing request;
+   * 5. ended, or the step already has its outcome: already_decided; the version, step or kind the
+   *    page showed differ: changed;
+   * 6. the HR step: not whoever decided the manager step, by account or by person;
+   * 7. the daily decision limit, counted in the transaction;
+   * 8. the decision (unique on request and step, so one outcome per step), its note, the request
+   *    moved on conditionally, the step's guards, the audit event and the outbox events.
+   * No person, membership or form is written.
+   */
+  async function decide(
+    user: ActingUser,
+    kind: StepKind,
+    input: DecisionBinding,
+    options: DecisionOptions,
+  ): Promise<{ version: number }> {
+    const binding = checkedBinding(input, kind);
+    const note = checkedNote(binding.outcome, options?.note);
+    if (typeof options?.requestId !== "string" || !httpRequestIdPattern.test(options.requestId)) {
+      fail("invalid_input", "The HTTP request id is not valid.");
+    }
+    let decider: string | null = null;
+
+    /** Whether `decision` is this actor's own identical decision of the bound step. */
+    const identical = (decision: Document | null, authUserId: string) =>
+      decision !== null &&
+      decision.deciderId === authUserId &&
+      decision.outcome === binding.outcome &&
+      Number(decision.sawVersion) === binding.version;
+
+    const stepDecision = (tx: RequestTx) =>
+      tx.requestDecisions.findOne(
+        { requestId: binding.requestId, stepIndex: binding.stepIndex },
+        { projection: { deciderId: 1, deciderPersonId: 1, outcome: 1, sawVersion: 1 } },
+      );
+
+    /**
+     * After a duplicate key: this actor's identical decision is a success; any other decision of
+     * the step is already_decided; none (the duplicate was the daily count's) runs again.
+     */
+    const settled = () =>
+      transact(async (tx) => {
+        const member = await loadMember(tx, user);
+        const decision = await stepDecision(tx);
+        if (!decision) return null;
+        if (identical(decision, member.authUserId)) return { version: binding.version + 1 };
+        return fail("already_decided", "This request has already been decided.");
+      });
+
+    return retried(
+      () =>
+        transact(async (tx) => {
+          const at = now();
+          const member = await loadMember(tx, user);
+          decider = member.authUserId;
+          const request = await tx.requests.findOne({ _id: binding.requestId });
+          if (!request) return fail("not_found", "No such request.");
+
+          const earlier = await stepDecision(tx);
+          if (identical(earlier, member.authUserId)) return { version: binding.version + 1 };
+
+          if (
+            request.requesterId === member.authUserId ||
+            sameId(request.requesterPersonId, member.personId)
+          ) {
+            fail("not_authorized", "Nobody decides their own request.");
+          }
+
+          // A manager step is decided only on a chain that has one, by the requester's manager now;
+          // anyone else, a manager of the requester included, is told there is no such request.
+          const eligible =
+            kind === "manager"
+              ? Array.isArray(request.chain) &&
+                request.chain[0] === "manager" &&
+                sameId(
+                  (await managerEligibility(tx, request.requesterPersonId))?.personId,
+                  member.personId,
+                )
+              : member.role === "hr";
+          // The decider of this step may still hear "already decided" about their own outcome.
+          if (!eligible && earlier?.deciderId !== member.authUserId) {
+            fail("not_found", "No such request.");
+          }
+
+          if (earlier || request.state !== "pending") {
+            fail("already_decided", "This request has already been decided.");
+          }
+          if (
+            Number(request.version) !== binding.version ||
+            Number(request.step) !== binding.stepIndex ||
+            request.currentKind !== binding.stepKind
+          ) {
+            fail("changed", "The request changed since you opened it.");
+          }
+
+          if (kind === "hr" && binding.stepIndex > 0) {
+            const first = await tx.requestDecisions.findOne(
+              { requestId: binding.requestId, stepIndex: 0 },
+              { projection: { deciderId: 1, deciderPersonId: 1 } },
+            );
+            if (
+              first &&
+              (first.deciderId === member.authUserId ||
+                sameId(first.deciderPersonId, member.personId))
+            ) {
+              fail(
+                "not_authorized",
+                "The HR step needs someone other than the manager step's decider.",
+              );
+            }
+          }
+
+          await count(tx, member.authUserId, "decide", at);
+
+          const decisionId = new ObjectId();
+          await tx.requestDecisions.insertOne({
+            _id: decisionId,
+            requestId: binding.requestId,
+            stepIndex: binding.stepIndex,
+            stepKind: binding.stepKind,
+            outcome: binding.outcome,
+            deciderId: member.authUserId,
+            deciderPersonId: member.personId,
+            sawVersion: binding.version,
+            at,
+          });
+          if (note !== null) {
+            await tx.requestNotes.insertOne({
+              _id: decisionId,
+              requestId: binding.requestId,
+              note,
+            });
+          }
+          const { set, final } = afterDecision(request, binding.outcome, at);
+          const { modifiedCount } = await tx.requests.updateOne(
+            { _id: binding.requestId, version: binding.version, step: binding.stepIndex },
+            { $set: set, $inc: { version: 1 } },
+          );
+          if (modifiedCount !== 1) fail("changed", "The request changed since you opened it.");
+
+          // The manager step depends on the reporting line and on the manager's membership. A
+          // reassignment or termination touches reportingLines, as does a manager's disable or
+          // demotion (leaveManagement); every people-service write also ends by touching
+          // activePeopleManagers (people-writes-guard.test.ts holds that). Touching both, a change
+          // that reaches either conflicts with the decision.
+          // The HR step depends on the HR member's membership only.
+          await tx.touchGuards(
+            kind === "manager"
+              ? ["reportingLines", "activePeopleManagers"]
+              : ["activePeopleManagers"],
+          );
+
+          await tx.auditEvents.insertOne({
+            at,
+            actor: {
+              kind: "person",
+              personId: member.personId,
+              authUserId: member.authUserId,
+              role: member.role,
+            },
+            action: "requests.step_decided",
+            target: { type: "request", id: binding.requestId },
+            before: { state: "pending", step: binding.stepIndex, stepKind: binding.stepKind },
+            after: {
+              state: final ? binding.outcome : "pending",
+              step: set.step,
+              stepKind: binding.stepKind,
+              outcome: binding.outcome,
+            },
+            requestId: options.requestId,
+          });
+          // The outbox is written only beside the unique decision (one outcome per step).
+          await tx.requestEvents.insertOne({
+            _id: new ObjectId(),
+            requestRef: binding.requestId,
+            kind: "step_decided",
+            stepKind: binding.stepKind,
+            at,
+          });
+          if (final) {
+            await tx.requestEvents.insertOne({
+              _id: new ObjectId(),
+              requestRef: binding.requestId,
+              kind: binding.outcome,
+              at,
+            });
+          }
+          return { version: binding.version + 1 };
+        }),
+      () => atLimit(decider, "decide", dailyDecisionLimit),
+      "decisions",
+      settled,
     );
   }
 
@@ -718,6 +1062,9 @@ export function createRequestService({
             : transact(async (tx) => madeWith(tx, (await loadMember(tx, user)).authUserId)),
       );
     },
+
+    decideManagerStep: (user, binding, options) => decide(user, "manager", binding, options),
+    decideHrStep: (user, binding, options) => decide(user, "hr", binding, options),
   };
 }
 

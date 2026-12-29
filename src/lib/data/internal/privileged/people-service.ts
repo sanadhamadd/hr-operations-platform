@@ -563,6 +563,11 @@ function buildPeopleService(
         database,
         async (tx) => {
           const result = await work(tx);
+          // Every write ends with this touch. The request service's manager-step decisions touch
+          // this guard and reportingLines, so a decision and any people change can't both commit
+          // on one snapshot: a manager's reassignment, termination, disable or demotion also
+          // touches reportingLines (the last two through leaveManagement), and this touch covers
+          // every write besides. A test in people-writes-guard.test.ts fails if a write skips it.
           if (write) await touchOnce(tx, ["activePeopleManagers"]);
           return result;
         },

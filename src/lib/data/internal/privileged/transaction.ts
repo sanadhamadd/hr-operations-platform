@@ -174,10 +174,10 @@ export type RequestTx = {
     deleteOne(filter: Filter<StoredDocument>): Promise<{ deletedCount: number }>;
   };
   dailyCounts: Pick<Handle, "findOne" | "updateOne">;
-  requests: Pick<Handle, "findOne" | "insertOne">;
+  requests: Pick<Handle, "findOne" | "insertOne" | "updateOne">;
   requestRecords: Pick<Handle, "insertOne">;
   requestAnswers: Pick<Handle, "insertOne">;
-  requestDecisions: Pick<Handle, "insertOne">;
+  requestDecisions: Pick<Handle, "findOne" | "insertOne">;
   requestNotes: Pick<Handle, "insertOne">;
   requestEvents: Pick<Handle, "insertOne">;
   auditEvents: Pick<Handle, "insertOne">;
@@ -413,10 +413,17 @@ export function requestContext(
       },
     }),
     dailyCounts: Object.freeze({ findOne: daily.findOne, updateOne: daily.updateOne }),
-    requests: Object.freeze({ findOne: requests.findOne, insertOne: requests.insertOne }),
+    requests: Object.freeze({
+      findOne: requests.findOne,
+      insertOne: requests.insertOne,
+      updateOne: requests.updateOne,
+    }),
     requestRecords: insertOnly(collections.requestRecords),
     requestAnswers: insertOnly(collections.requestAnswers),
-    requestDecisions: insertOnly(collections.requestDecisions),
+    requestDecisions: Object.freeze({
+      findOne: handle(collections.requestDecisions).findOne,
+      insertOne: handle(collections.requestDecisions).insertOne,
+    }),
     requestNotes: insertOnly(collections.requestNotes),
     requestEvents: insertOnly(collections.requestEvents),
     auditEvents: insertOnly(collections.auditEvents),
