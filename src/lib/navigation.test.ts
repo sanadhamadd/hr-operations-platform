@@ -2,7 +2,13 @@ import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { adminPortal, employeePortal, isActivePath } from "@/lib/navigation";
+import {
+  adminPortal,
+  approvalsItem,
+  employeePortal,
+  employeePortalFor,
+  isActivePath,
+} from "@/lib/navigation";
 
 const appDir = fileURLToPath(new URL("../app", import.meta.url));
 
@@ -24,7 +30,7 @@ function appRoutePaths(): Set<string> {
 }
 
 describe("portal navigation", () => {
-  const portals = [employeePortal, adminPortal];
+  const portals = [employeePortalFor({ role: "manager" }), adminPortal];
   const routes = appRoutePaths();
 
   it.each(portals)("$label links only to pages that exist", (portal) => {
@@ -79,6 +85,16 @@ describe("isActivePath", () => {
   it("does not match sibling pages that share a prefix", () => {
     expect(isActivePath("/forms-archive", "/forms")).toBe(false);
     expect(isActivePath("/admin/inbox", "/admin/people")).toBe(false);
+  });
+
+  it("shows Approvals after My Requests to managers and HR only", () => {
+    for (const viewer of [{ role: "manager" }, { role: "hr" }, { role: "employee", isHr: true }]) {
+      const labels = employeePortalFor(viewer).navigation.map((item) => item.label);
+      expect(labels.slice(2, 4)).toEqual(["My Requests", approvalsItem.label]);
+    }
+    for (const viewer of [{ role: "employee" }, { role: "employee", isHr: false }, undefined]) {
+      expect(employeePortalFor(viewer)).toBe(employeePortal);
+    }
   });
 });
 
