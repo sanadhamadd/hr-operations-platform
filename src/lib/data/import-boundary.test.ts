@@ -308,6 +308,8 @@ describe("data access boundary", () => {
     "src/lib/data/internal/collections.ts",
     "src/lib/data/internal/migrations/0023-forms-and-requests.ts",
     "src/lib/data/internal/security/roles.ts",
+    // The form publisher, the only writer of forms.
+    "src/lib/data/internal/privileged/form-publisher.ts",
   ];
   const namesRequestCollection = (source: string) =>
     requestCollectionNames.some((name) =>
