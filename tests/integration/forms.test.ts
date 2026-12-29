@@ -790,7 +790,8 @@ describe("a forged reject, skip or close of one's own request", { timeout: 420_0
     const rejected = await post(manager.browser, "decideManagerStepAction", page, {
       ...bindingOn(html),
       outcome: "rejected",
-      note: "",
+      // A reject needs a reason.
+      note: remember("Not this week, from the manager"),
     });
     expect(rejected.kind, JSON.stringify(rejected.result)).toBe("ok");
     expect(await requesterSees(requester, id)).toMatch(/Rejected, \d{1,2} \w+ \d{4}/);
