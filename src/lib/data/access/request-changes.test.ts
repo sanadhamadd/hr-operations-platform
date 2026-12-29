@@ -35,6 +35,9 @@ const service = vi.hoisted(() => ({
   submit: vi.fn(),
   decideManagerStep: vi.fn(),
   decideHrStep: vi.fn(),
+  withdraw: vi.fn(),
+  skipManagerStep: vi.fn(),
+  closeRequest: vi.fn(),
 }));
 vi.mock("../internal/privileged/request-service", () => {
   class RequestServiceError extends Error {
@@ -219,6 +222,86 @@ describe("decisions", () => {
       .decideHrStep(freshProof(), hrMember(), binding, options)
       .catch((error: unknown) => error);
     expect((unavailable as { code: string }).code).toBe("unavailable");
+  });
+});
+
+describe("endings", () => {
+  const capsOf = (role: string) => {
+    const caps = { authUserId, role, isHr: role === "hr" };
+    real.caps.add(caps);
+    return caps as never;
+  };
+  const freshProof = (ageSeconds = 0) => {
+    const proof = { at: Date.now() / 1000 - ageSeconds };
+    proofs.add(proof);
+    return proof as never;
+  };
+  const requestId = "5f0c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
+  const skip = { requestId, version: 1, stepIndex: 0 as const, stepKind: "manager" as const };
+  const close = { requestId, version: 2, stepIndex: 1, stepKind: "hr" as const };
+  const reason = { reason: "The requester has left.", requestId: "r-1" };
+
+  it("pass a requester's withdraw to the service with no code, once", async () => {
+    await changes.withdrawRequest(
+      capsOf("employee"),
+      { requestId, version: 1 },
+      { requestId: "r-1" },
+    );
+    expect(service.withdraw).toHaveBeenCalledExactlyOnceWith(
+      user,
+      { requestId, version: 1 },
+      { requestId: "r-1" },
+    );
+  });
+
+  it("pass a skip and a close only with a fresh proof no older than five minutes", async () => {
+    await changes.skipManagerStep(freshProof(), capsOf("hr"), skip, reason);
+    await changes.closeRequest(freshProof(), capsOf("hr"), close, reason);
+    expect(service.skipManagerStep).toHaveBeenCalledExactlyOnceWith(user, skip, reason);
+    expect(service.closeRequest).toHaveBeenCalledExactlyOnceWith(user, close, reason);
+    await expect(
+      changes.skipManagerStep(freshProof(301), capsOf("hr"), skip, reason),
+    ).rejects.toThrow(/too old/);
+    await expect(
+      changes.closeRequest({ at: Date.now() / 1000 } as never, capsOf("hr"), close, reason),
+    ).rejects.toThrow(/fresh proof/);
+    expect(service.skipManagerStep).toHaveBeenCalledTimes(1);
+    expect(service.closeRequest).toHaveBeenCalledTimes(1);
+    expect(changes.requestFreshChanges).toEqual({
+      decideHrStep: 300,
+      skipManagerStep: 300,
+      closeRequest: 300,
+    });
+  });
+
+  it("refuse a member who is not HR, and forged capabilities, before the service", async () => {
+    for (const work of [
+      changes.skipManagerStep(freshProof(), capsOf("manager"), skip, reason),
+      changes.closeRequest(freshProof(), capsOf("employee"), close, reason),
+    ]) {
+      const refusal = await work.catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(changes.RequestChangeRefused);
+      expect((refusal as { code: string }).code).toBe("not_authorized");
+    }
+    await expect(
+      changes.withdrawRequest(
+        { authUserId } as never,
+        { requestId, version: 1 },
+        { requestId: "r" },
+      ),
+    ).rejects.toThrow(TypeError);
+    expect(service.skipManagerStep).not.toHaveBeenCalled();
+    expect(service.closeRequest).not.toHaveBeenCalled();
+    expect(service.withdraw).not.toHaveBeenCalled();
+  });
+
+  it("map the service's refusals to the one refusal class", async () => {
+    service.withdraw.mockRejectedValueOnce(new RequestServiceError("already_decided", "No."));
+    const refusal = await changes
+      .withdrawRequest(capsOf("employee"), { requestId, version: 1 }, { requestId: "r" })
+      .catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(changes.RequestChangeRefused);
+    expect((refusal as { code: string }).code).toBe("already_decided");
   });
 });
 
