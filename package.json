@@ -35,6 +35,8 @@
     "indexer": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/data/internal/indexer/indexer.ts follow",
     "embeddings:fetch": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/data/internal/embeddings/fetch.ts",
     "index:reconcile": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/data/internal/indexer/indexer.ts reconcile",
+    "data:retention": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/data/internal/retention.ts",
+    "data:reconcile-requests": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/data/internal/reconcile-requests.ts",
     "auth:provision": "node --experimental-transform-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning --import ./src/lib/data/internal/provisioner/register.ts src/lib/auth/provisioning.ts"
   },
   "dependencies": {

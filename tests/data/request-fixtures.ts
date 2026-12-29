@@ -7,6 +7,7 @@ import {
   RequestServiceError,
   type RequestService,
 } from "@/lib/data/internal/privileged/request-service";
+import { reconcileRequests } from "@/lib/data/internal/reconcile-requests";
 import { addressChange, leaveRequest } from "@/lib/forms/samples";
 
 import type { Org } from "./access/fixtures";
@@ -192,6 +193,103 @@ export function stagger() {
       }
     },
   };
+}
+
+/**
+ * Expects every request in the database to be backed by its decisions and audit events. The check
+ * runs through a recording handle and must make no write call: it signs in as the migration user,
+ * which the database lets write, so this recording and its source pin are what keep it a reader.
+ */
+export async function expectReconciled(admin: Db) {
+  const calls: Call[] = [];
+  expect(await reconcileRequests(recording(admin, calls))).toEqual([]);
+  expect(calls).toEqual([]);
+}
+
+/** A call that writes, or could, recorded by `recording`. */
+export type Call = { collection: string | null; method: string; args: unknown[] };
+
+/** The collection methods that write, or start a write. */
+const collectionWrites = new Set([
+  "insertOne",
+  "insertMany",
+  "updateOne",
+  "updateMany",
+  "replaceOne",
+  "deleteOne",
+  "deleteMany",
+  "findOneAndUpdate",
+  "findOneAndReplace",
+  "findOneAndDelete",
+  "bulkWrite",
+  "initializeOrderedBulkOp",
+  "initializeUnorderedBulkOp",
+  "drop",
+  "rename",
+  "createIndex",
+  "createIndexes",
+  "dropIndex",
+  "dropIndexes",
+]);
+
+/** The database methods that write, or can run any command. */
+const databaseWrites = new Set([
+  "command",
+  "runCursorCommand",
+  "admin",
+  "dropDatabase",
+  "dropCollection",
+  "createCollection",
+  "renameCollection",
+  "createIndex",
+]);
+
+/** An aggregation that writes its result: a $merge or $out stage. */
+const writesResult = (pipeline: unknown) =>
+  Array.isArray(pipeline) &&
+  pipeline.some(
+    (stage) =>
+      typeof stage === "object" && stage !== null && ("$merge" in stage || "$out" in stage),
+  );
+
+/**
+ * `target`, recording every call that writes or could: the write methods of its collections, an
+ * aggregation with a $merge or $out stage, and any database command or collection change. Each is
+ * still made, so a test can check both what was recorded and what the database holds.
+ */
+export function recording(target: Db, calls: Call[]): Db {
+  const record =
+    (collection: string | null, method: string, value: unknown, self: object) =>
+    (...args: unknown[]) => {
+      calls.push({ collection, method, args });
+      return (value as (...a: unknown[]) => unknown).apply(self, args);
+    };
+  return new Proxy(target, {
+    get(db, property, receiver) {
+      const value = Reflect.get(db, property, receiver) as unknown;
+      if (typeof property !== "string") return value;
+      if (databaseWrites.has(property)) return record(null, property, value, db);
+      if (property !== "collection") return value;
+      return (name: string, ...rest: unknown[]) => {
+        const collection = (db.collection as (...a: unknown[]) => object)(name, ...rest);
+        return new Proxy(collection, {
+          get(inner, method, innerReceiver) {
+            const member = Reflect.get(inner, method, innerReceiver) as unknown;
+            if (typeof method !== "string") return member;
+            if (collectionWrites.has(method)) return record(name, method, member, inner);
+            if (method === "aggregate") {
+              return (pipeline: unknown, ...more: unknown[]) => {
+                if (writesResult(pipeline))
+                  calls.push({ collection: name, method, args: [pipeline] });
+                return (member as (...a: unknown[]) => unknown).apply(inner, [pipeline, ...more]);
+              };
+            }
+            return member;
+          },
+        });
+      };
+    },
+  });
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

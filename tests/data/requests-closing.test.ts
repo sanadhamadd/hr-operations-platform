@@ -11,6 +11,7 @@ import { addMember, addOrg, useAppDatabase, type Org } from "./access/fixtures";
 import {
   as,
   codeOf,
+  expectReconciled,
   http,
   maxCeiling,
   maxRounds,
@@ -33,11 +34,13 @@ vi.mock("server-only", () => ({}));
  * How a pending request ends other than by its deciders, on the real server: the requester
  * withdraws it, HR closes it, or HR moves on a manager step that has no active manager. Each ends
  * or moves the step it was on with one decision, so a withdraw, a close and a decision racing each
- * other leave exactly one outcome.
+ * other leave exactly one outcome. After every test, each request in the database is checked
+ * against its decisions and audit events.
  */
 
 let db: TestDatabase;
 let root: Db;
+let admin: Db;
 let org: Org;
 let service: RequestService;
 let managerFirst: Published;
@@ -78,6 +81,7 @@ const skip = (id: string, version = 1) => ({
 beforeAll(async () => {
   ({ db, root } = await useAppDatabase(import.meta.url));
   const requestsDb = await db.as("requests");
+  admin = await db.as("admin");
   org = await addOrg(root);
   service = createRequestService({
     client: requestsDb.client,
@@ -92,6 +96,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  if (admin) await expectReconciled(admin);
   await db?.drop();
 });
 
