@@ -3,10 +3,12 @@ import { notFound } from "next/navigation";
 
 import { FormFiller } from "@/components/forms/form-filler";
 import styles from "@/components/forms/forms.module.css";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import { getForm } from "@/lib/data/access/forms";
 import { myDraft } from "@/lib/data/access/request-changes";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { discardDraftAction, saveDraftAction } from "../actions";
 
@@ -20,9 +22,12 @@ export const metadata: Metadata = { title: "Fill in a form" };
 export default async function FormPage({ params }: PageProps<"/forms/[slug]">) {
   const { capabilities } = await requireEmployeeAccess();
   const { slug } = await params;
-  const form = await getForm(capabilities, slug);
+  const form = await orUnavailable(getForm(capabilities, slug));
+  if (form === unavailable) return <ReadUnavailable title="Fill in a form" />;
   if (!form) notFound();
-  const draft = await myDraft(capabilities, form.formId);
+  // An empty form here could be saved over the member's draft, so the whole page waits.
+  const draft = await orUnavailable(myDraft(capabilities, form.formId));
+  if (draft === unavailable) return <ReadUnavailable title={form.title} />;
 
   return (
     <>

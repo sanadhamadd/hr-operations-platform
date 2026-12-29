@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { DecisionForm } from "@/components/requests/decision-forms";
 import { FreshCodeNotice } from "@/components/requests/fresh-code";
 import { decidesManagerSteps } from "@/components/requests/results";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { deciderStateLine, nameOf, RequestSummary } from "@/components/requests/request-summary";
 import { dayFormat } from "@/components/forms/words";
 import { PageHeader } from "@/components/ui/page-header";
@@ -12,6 +13,7 @@ import { requireEmployeeAccess } from "@/lib/auth/session";
 import { freshProof } from "@/lib/auth/two-factor";
 import { requestForDecision } from "@/lib/data/access/approvals";
 import { requestFreshChanges } from "@/lib/data/access/request-changes";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { decideManagerStepAction } from "../actions";
 
@@ -29,7 +31,8 @@ export default async function ApprovalPage({ params }: PageProps<"/approvals/[id
   const { capabilities, assurance } = await requireEmployeeAccess();
   if (!decidesManagerSteps(capabilities)) notFound();
   const { id } = await params;
-  const request = await requestForDecision(capabilities, id);
+  const request = await orUnavailable(requestForDecision(capabilities, id));
+  if (request === unavailable) return <ReadUnavailable title="Request to approve" />;
   if (!request) notFound();
   const deciding =
     request.stepKind === "manager" && request.stepIndex !== null && request.may.approve;

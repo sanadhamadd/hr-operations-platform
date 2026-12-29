@@ -79,10 +79,12 @@ const writeModules: Record<string, readonly string[]> = {
 /**
  * Modules that read nothing and hold a rule the access modules share, with exactly the functions
  * they may export. audiences gives the audiences a viewer reads; faqs and retrieval build their
- * filters from it, and their matrix entries check the result for every viewer kind.
+ * filters from it, and their matrix entries check the result for every viewer kind. unavailable
+ * tells pages an outage from a missing record; its own test covers it.
  */
 const ruleModules: Record<string, readonly string[]> = {
   audiences: ["formAudiences", "readerAudiences"],
+  unavailable: ["orUnavailable"],
 };
 const moduleNames = readdirSync(accessDirectory)
   .filter((file) => /\.ts$/.test(file) && !/\.test\.ts$/.test(file))
