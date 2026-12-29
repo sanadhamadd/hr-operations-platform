@@ -18,7 +18,8 @@ import { inFormTransaction, type FormTx } from "./transaction";
  * the exact version it was made with. Retiring a form stops new drafts and submits; requests
  * already waiting run on. A retired form stays retired: publishing it is refused unless the
  * caller asks to reactivate it, which makes it active again as a new version, audited as a
- * publish marked as a reactivation. So running the seed command again never undoes a retire. An
+ * publish marked as a reactivation. Asking to reactivate a form that is already active writes
+ * nothing and says so. So running the seed command again never undoes a retire. An
  * audience naming a department that doesn't exist is refused.
  */
 
@@ -43,7 +44,7 @@ export type PublishResult = {
   slug: string;
   formId: string;
   number: number;
-  outcome: "created" | "new_version" | "reactivated" | "unchanged";
+  outcome: "created" | "new_version" | "reactivated" | "already_active" | "unchanged";
 };
 
 export type RetireResult = { slug: string; outcome: "retired" | "unchanged" };
@@ -210,9 +211,9 @@ export function createFormPublisher({
     try {
       return await inFormTransaction(client, database, async (tx) => {
         const at = now();
-        await checkDepartments(tx, definition.audiences);
         const form = await tx.forms.findOne({ slug: definition.slug });
         if (!form) {
+          await checkDepartments(tx, definition.audiences);
           const formId = new ObjectId();
           const versionId = new ObjectId();
           await tx.formVersions.insertOne({
@@ -258,6 +259,20 @@ export function createFormPublisher({
             `Form ${definition.slug} is retired; it is made active again only when asked to.`,
           );
         }
+        // Reactivating is for a retired form: an active one is left as it is, even if its
+        // definition changed, since a change is published by a plain publish.
+        if (reactivate && form.status === "active") {
+          return {
+            slug: definition.slug,
+            formId: String(form._id),
+            number,
+            outcome: "already_active",
+          };
+        }
+        // The two status answers above come before the audience check, so a retired form whose
+        // department was since deleted is still skipped as retired. Anything that publishes,
+        // reactivating included, checks its departments here.
+        await checkDepartments(tx, definition.audiences);
         if (form.status === "active" && sameContent(current, content)) {
           return { slug: definition.slug, formId: String(form._id), number, outcome: "unchanged" };
         }
