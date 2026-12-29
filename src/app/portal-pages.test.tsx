@@ -36,7 +36,7 @@ const adminPages: Record<string, AsyncPage> = {
 };
 
 const pagesByHref = { ...employeePages, ...adminPages };
-// The People, Policies, FAQ, Forms and My Requests pages read data, so their own tests beside them
+// The People, Policies, FAQ, Forms, My Requests and Requests pages read data, so their own tests beside them
 // cover them.
 const coveredElsewhere = [
   "/forms",
@@ -49,6 +49,7 @@ const coveredElsewhere = [
   "/questions",
   "/admin/analytics",
   "/admin/inbox",
+  "/admin/requests",
 ];
 const allNavItems = [...employeePortal.navigation, ...adminPortal.navigation];
 const navItems = allNavItems.filter((item) => !coveredElsewhere.includes(item.href));
@@ -121,6 +122,8 @@ describe("portal pages", () => {
         "admin/policies/[id]/history/page.tsx",
         "admin/policies/[id]/history/[number]/page.tsx",
         "admin/questions/page.tsx",
+        "admin/requests/page.tsx",
+        "admin/requests/[id]/page.tsx",
       ].sort(),
     );
   });
