@@ -31,6 +31,13 @@ export const retentionUser = "hr-retention";
 export const retentionMonths = 12;
 
 /**
+ * The longest a read of the retention and reconcile commands may run. They run outside any
+ * transaction, so no other deadline bounds them; a read that hits it fails the run, which writes
+ * nothing more and can be run again.
+ */
+export const commandReadTimeLimitMs = 10_000;
+
+/**
  * `at` plus the retention period, in UTC calendar months, at the same time of day. A day the later
  * month doesn't have becomes its last day, so 29 February is kept until 28 February, not 1 March.
  */
@@ -103,7 +110,10 @@ export async function runRetention(
     (
       await db
         .collection(collections.people)
-        .find({ anonymisedAt: { $exists: true } }, { projection: { _id: 1 } })
+        .find(
+          { anonymisedAt: { $exists: true } },
+          { projection: { _id: 1 }, maxTimeMS: commandReadTimeLimitMs },
+        )
         .toArray()
     ).map((person) => String(person._id)),
   );
@@ -115,7 +125,10 @@ export async function runRetention(
       .find({ state: { $ne: "pending" }, ...(after ? { _id: { $gt: after } } : {}) } as Document, {
         projection: { _id: 1, state: 1, chain: 1, requesterPersonId: 1 },
         sort: { _id: 1 },
+        // In id order, so a page stops after its last match; the state index would sort them all.
+        hint: { _id: 1 },
         limit: pageSize,
+        maxTimeMS: commandReadTimeLimitMs,
       })
       .toArray();
     if (page.length === 0) break;
@@ -127,7 +140,10 @@ export async function runRetention(
         .collection(collections.requestDecisions)
         .find(
           { requestId },
-          { projection: { _id: 1, stepIndex: 1, stepKind: 1, outcome: 1, at: 1 } },
+          {
+            projection: { _id: 1, stepIndex: 1, stepKind: 1, outcome: 1, at: 1 },
+            maxTimeMS: commandReadTimeLimitMs,
+          },
         )
         .toArray();
       const ending = endingOf(
@@ -157,10 +173,16 @@ export async function runRetention(
         report.dated +=
           (await db
             .collection(collections.requestAnswers)
-            .countDocuments({ _id: requestId as never, ...due })) +
+            .countDocuments(
+              { _id: requestId as never, ...due },
+              { maxTimeMS: commandReadTimeLimitMs },
+            )) +
           (await db
             .collection(collections.requestNotes)
-            .countDocuments({ _id: { $in: noteIds }, ...due }));
+            .countDocuments(
+              { _id: { $in: noteIds }, ...due },
+              { maxTimeMS: commandReadTimeLimitMs },
+            ));
       }
     }
   }
@@ -171,7 +193,7 @@ export async function runRetention(
       .collection(collections.memberships)
       .find(
         { personId: { $in: [...leavers].map((id) => new ObjectId(id)) } },
-        { projection: { _id: 1 } },
+        { projection: { _id: 1 }, maxTimeMS: commandReadTimeLimitMs },
       )
       .toArray()
   ).map((membership) => membership._id);
@@ -180,7 +202,9 @@ export async function runRetention(
   };
   report.draftsRemoved = apply
     ? (await db.collection(collections.requestDrafts).deleteMany(leftover)).deletedCount
-    : await db.collection(collections.requestDrafts).countDocuments(leftover);
+    : await db
+        .collection(collections.requestDrafts)
+        .countDocuments(leftover, { maxTimeMS: commandReadTimeLimitMs });
   return report;
 }
 
