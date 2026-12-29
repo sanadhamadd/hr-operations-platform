@@ -22,6 +22,7 @@ import { questionFaqIndexMigration } from "./0021-question-faq-index";
 import { analyticsIndexesMigration } from "./0022-analytics-indexes";
 import { formsAndRequestsMigration } from "./0023-forms-and-requests";
 import { faqLinkedFormMigration } from "./0024-faq-linked-form";
+import { requestQueueIndexMigration } from "./0025-request-queue-index";
 import type { Migration } from "./types";
 
 export {
@@ -60,6 +61,7 @@ export const migrations: readonly Migration[] = [
   analyticsIndexesMigration,
   formsAndRequestsMigration,
   faqLinkedFormMigration,
+  requestQueueIndexMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

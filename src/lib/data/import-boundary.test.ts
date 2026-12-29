@@ -311,6 +311,8 @@ describe("data access boundary", () => {
     "src/lib/data/internal/reconcile-requests.ts",
     "src/lib/data/internal/collections.ts",
     "src/lib/data/internal/migrations/0023-forms-and-requests.ts",
+    // Replaces the requests' queue index; it reads no request.
+    "src/lib/data/internal/migrations/0025-request-queue-index.ts",
     "src/lib/data/internal/security/roles.ts",
     // The form publisher, the only writer of forms.
     "src/lib/data/internal/privileged/form-publisher.ts",
