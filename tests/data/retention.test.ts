@@ -396,6 +396,32 @@ describe("the retention command", () => {
     expect(source.match(/\$set: \{ expiresAt: target \}/g)).toHaveLength(2);
     expect(source).not.toMatch(/\$(unset|inc|push|pull|rename|setOnInsert)/);
   });
+
+  it("lowers the 1 March date a 29 February ending once had to 28 February", async () => {
+    // Ended on 29 February, with its answers and note dated by the old rule, a day late.
+    const asker = await addMember(root, org, {}, { managerId: boss.person._id });
+    const requestId = await requestOf(service, root, asker, hrOnly);
+    clock.at = new Date("2028-02-29T15:30:00Z");
+    try {
+      await service.decideHrStep(
+        as(hrOne),
+        { ...step(requestId, 1, 0, "hr"), outcome: "approved" },
+        { note: "Approved.", ...http },
+      );
+    } finally {
+      clock.at = start;
+    }
+    const dayLate = { $set: { expiresAt: new Date("2029-03-01T15:30:00Z") } };
+    await root
+      .collection(collections.requestAnswers)
+      .updateOne({ _id: requestId } as Document, dayLate);
+    await root.collection(collections.requestNotes).updateMany({ requestId } as Document, dayLate);
+
+    expect(await runRetention(retention, { apply: true, now })).toMatchObject({ dated: 2 });
+    const kept = new Date("2029-02-28T15:30:00Z");
+    expect(await answersExpiry(requestId)).toEqual(kept);
+    expect(await noteExpiries(requestId)).toEqual([kept]);
+  });
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
