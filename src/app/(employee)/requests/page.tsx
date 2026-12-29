@@ -3,9 +3,11 @@ import Link from "next/link";
 
 import styles from "@/components/forms/forms.module.css";
 import { dayFormat, stateLine } from "@/components/forms/words";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import { listMyRequests } from "@/lib/data/access/requests";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "My Requests" };
 
@@ -16,10 +18,11 @@ export const metadata: Metadata = { title: "My Requests" };
 export default async function RequestsPage({ searchParams }: PageProps<"/requests">) {
   const { capabilities } = await requireEmployeeAccess();
   const { after } = await searchParams;
-  const { requests, next } = await listMyRequests(
-    capabilities,
-    typeof after === "string" ? after : undefined,
+  const read = await orUnavailable(
+    listMyRequests(capabilities, typeof after === "string" ? after : undefined),
   );
+  if (read === unavailable) return <ReadUnavailable title="My Requests" />;
+  const { requests, next } = read;
 
   return (
     <>

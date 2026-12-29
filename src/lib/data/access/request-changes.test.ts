@@ -8,6 +8,14 @@ vi.mock("../internal/policy", () => {
   class DataUnavailable extends Error {}
   return {
     DataUnavailable,
+    // As the real one: any failure of the read becomes DataUnavailable.
+    async readAccessData<T>(work: () => Promise<T>) {
+      try {
+        return await work();
+      } catch {
+        throw new DataUnavailable();
+      }
+    },
     assertCapabilities(caps: object) {
       if (!real.caps.has(caps)) throw new TypeError("Not capabilities.");
     },
@@ -139,11 +147,38 @@ describe("request changes", () => {
     ).rejects.toMatchObject({ code: "form_changed" });
   });
 
-  it("map an unreachable store to unavailable, and pass other errors on", async () => {
-    service.myDrafts.mockRejectedValue(new DataUnavailable());
-    await expect(changes.myDrafts(member())).rejects.toMatchObject({
+  it("report a failed draft read as DataUnavailable, and keep the service's answers refusals", async () => {
+    // The service passes a driver error on as it came; a page shows DataUnavailable as unavailable.
+    const driver = Object.assign(new Error("Client must be connected"), {
+      name: "MongoNotConnectedError",
+    });
+    service.myDrafts.mockRejectedValue(driver);
+    service.myDraft.mockRejectedValue(driver);
+    await expect(changes.myDrafts(member())).rejects.toBeInstanceOf(DataUnavailable);
+    await expect(changes.myDraft(member(), formId)).rejects.toBeInstanceOf(DataUnavailable);
+    // "busy" from a read: the database wasn't reached within the transaction's time limit.
+    service.myDrafts.mockRejectedValue(new RequestServiceError("busy", "Try again shortly."));
+    service.myDraft.mockRejectedValue(new RequestServiceError("busy", "Try again shortly."));
+    await expect(changes.myDrafts(member())).rejects.toBeInstanceOf(DataUnavailable);
+    await expect(changes.myDraft(member(), formId)).rejects.toBeInstanceOf(DataUnavailable);
+    service.myDraft.mockRejectedValue(new RequestServiceError("invalid_input", "No such form."));
+    await expect(changes.myDraft(member(), formId)).rejects.toMatchObject({
+      name: "RequestChangeRefused",
+      code: "invalid_input",
+    });
+  });
+
+  it("leave a write's outage a refusal, and pass any other error on, as before", async () => {
+    // An outage during a write leaves its result unknown: the writes keep their own answer.
+    service.discardDraft.mockRejectedValue(new DataUnavailable());
+    await expect(changes.discardDraft(member(), formId, 1)).rejects.toMatchObject({
       name: "RequestChangeRefused",
       code: "unavailable",
+    });
+    service.discardDraft.mockRejectedValue(new RequestServiceError("busy", "Try again shortly."));
+    await expect(changes.discardDraft(member(), formId, 1)).rejects.toMatchObject({
+      name: "RequestChangeRefused",
+      code: "busy",
     });
     const bug = new RangeError("a bug");
     service.discardDraft.mockRejectedValue(bug);

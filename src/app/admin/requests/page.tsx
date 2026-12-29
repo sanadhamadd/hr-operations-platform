@@ -4,6 +4,7 @@ import { DoneNotice, QueueList } from "@/components/requests/queue-list";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
 import { hrQueue } from "@/lib/data/access/approvals";
+import { orUnavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "Requests" };
 export const dynamic = "force-dynamic";
@@ -16,7 +17,7 @@ export const dynamic = "force-dynamic";
 export default async function HrRequestsPage({ searchParams }: PageProps<"/admin/requests">) {
   const { capabilities } = await requireHrAccess();
   const { done } = await searchParams;
-  const queue = await hrQueue(capabilities).catch(() => null);
+  const queue = await orUnavailable(hrQueue(capabilities), null);
   return (
     <>
       <PageHeader

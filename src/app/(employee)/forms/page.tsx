@@ -3,10 +3,12 @@ import Link from "next/link";
 
 import { DiscardDraft } from "@/components/forms/discard-draft";
 import styles from "@/components/forms/forms.module.css";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import { listForms } from "@/lib/data/access/forms";
 import { myDrafts } from "@/lib/data/access/request-changes";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { discardDraftAction } from "./actions";
 
@@ -19,7 +21,12 @@ export const metadata: Metadata = { title: "Forms" };
  */
 export default async function FormsPage() {
   const { capabilities } = await requireEmployeeAccess();
-  const [forms, drafts] = await Promise.all([listForms(capabilities), myDrafts(capabilities)]);
+  // The forms first: when they can't be read, nobody waits out the drafts' time limit as well.
+  const forms = await orUnavailable(listForms(capabilities));
+  if (forms === unavailable) return <ReadUnavailable title="Forms" />;
+  // Without the drafts, the list would hide which forms have one, and invite starting again.
+  const drafts = await orUnavailable(myDrafts(capabilities));
+  if (drafts === unavailable) return <ReadUnavailable title="Forms" />;
   const drafted = new Set(drafts.filter((draft) => draft.usable).map((draft) => draft.slug));
   const stranded = drafts.filter((draft) => !draft.usable);
 

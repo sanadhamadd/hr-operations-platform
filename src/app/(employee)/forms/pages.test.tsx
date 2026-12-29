@@ -11,9 +11,17 @@ const mocks = vi.hoisted(() => ({
   notFound: vi.fn(() => {
     throw new Error("not found");
   }),
+  RequestChangeRefused: class RequestChangeRefused extends Error {
+    constructor(readonly code: string) {
+      super(code);
+    }
+  },
+  // The data layer's outage, which the real orUnavailable checks for.
+  DataUnavailable: class DataUnavailable extends Error {},
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/data/internal/policy", () => ({ DataUnavailable: mocks.DataUnavailable }));
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: vi.fn() }));
 vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
 vi.mock("@/lib/data/access/forms", () => ({ listForms: mocks.listForms, getForm: mocks.getForm }));
@@ -58,6 +66,57 @@ beforeEach(() => {
   mocks.myDrafts.mockResolvedValue([]);
   mocks.getForm.mockResolvedValue(form);
   mocks.myDraft.mockResolvedValue(null);
+});
+
+describe("an outage", () => {
+  // The draft reads report an outage as the data layer's DataUnavailable, as every read does.
+  const down = () => new mocks.DataUnavailable();
+  const list = async () => renderToStaticMarkup(await listPage());
+  const fill = async () =>
+    renderToStaticMarkup(await formPage({ params: Promise.resolve({ slug: "leave" }) }));
+  const unavailableNotEmpty = (html: string) => {
+    expect(html).toContain("Not available right now.");
+    expect(html).not.toContain("There are no forms");
+    expect(html).not.toContain("<form");
+  };
+
+  it("shows the list as unavailable when the forms or the drafts can't be read", async () => {
+    mocks.listForms.mockRejectedValueOnce(new mocks.DataUnavailable());
+    unavailableNotEmpty(await list());
+    mocks.listForms.mockResolvedValue([form]);
+    mocks.myDrafts.mockRejectedValueOnce(down());
+    unavailableNotEmpty(await list());
+    // Both at once, as in a full outage: one answer, without waiting on the drafts at all.
+    mocks.myDrafts.mockClear();
+    mocks.listForms.mockRejectedValueOnce(down());
+    unavailableNotEmpty(await list());
+    expect(mocks.myDrafts).not.toHaveBeenCalled();
+  });
+
+  it("shows a form as unavailable, never an empty one, when it or its draft can't be read", async () => {
+    mocks.getForm.mockRejectedValueOnce(new mocks.DataUnavailable());
+    unavailableNotEmpty(await fill());
+    // The form was read but the draft wasn't: an empty form could be saved over the draft.
+    mocks.myDraft.mockRejectedValueOnce(down());
+    unavailableNotEmpty(await fill());
+    expect(mocks.notFound).not.toHaveBeenCalled();
+    mocks.getForm.mockResolvedValueOnce(null);
+    await expect(fill()).rejects.toThrow("not found");
+  });
+
+  it("throws on every other refusal and error, so neither is shown as an outage", async () => {
+    // A refusal is an answer, not an outage.
+    const refused = new mocks.RequestChangeRefused("not_authorized");
+    mocks.myDraft.mockRejectedValueOnce(refused);
+    await expect(fill()).rejects.toBe(refused);
+    mocks.myDrafts.mockRejectedValueOnce(refused);
+    await expect(list()).rejects.toBe(refused);
+    const bug = new TypeError("x is undefined");
+    mocks.getForm.mockRejectedValueOnce(bug);
+    await expect(fill()).rejects.toBe(bug);
+    mocks.listForms.mockRejectedValueOnce(bug);
+    await expect(list()).rejects.toBe(bug);
+  });
 });
 
 describe("the forms list", () => {

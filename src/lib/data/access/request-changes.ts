@@ -3,7 +3,12 @@ import "server-only";
 import { assertFreshProof, sensitiveChangeFreshSeconds, type FreshProof } from "@/lib/auth/session";
 import type { ProblemCode } from "@/lib/forms/validate";
 
-import { assertCapabilities, DataUnavailable, type Capabilities } from "../internal/policy";
+import {
+  assertCapabilities,
+  DataUnavailable,
+  readAccessData,
+  type Capabilities,
+} from "../internal/policy";
 import {
   requestService,
   RequestServiceError,
@@ -60,16 +65,35 @@ function actorFor(caps: Capabilities) {
   return actingUserFor(caps);
 }
 
+/**
+ * A member's own draft read, which a page needs before it may open a form. The service's answers
+ * come back as refusals, as from change(), except "busy": for a read it means the database couldn't
+ * be reached within the transaction's time limit. That, and any other failure (a closed client, a
+ * lost connection), is DataUnavailable, as readAccessData makes it for every other read, so the
+ * page shows it as unavailable. Only the reads: an outage during a write leaves its result unknown,
+ * so the writes keep change() alone, where "busy" keeps its own meaning.
+ */
+async function draftRead<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (error instanceof RequestServiceError && error.code !== "busy") {
+      throw new RequestChangeRefused(error.code, error.message, error.problems);
+    }
+    return readAccessData(() => Promise.reject(error));
+  }
+}
+
 /** The viewer's own draft of a form they may use, or null. */
 export async function myDraft(caps: Capabilities, formId: string): Promise<Draft | null> {
   const user = actorFor(caps);
-  return change(() => requestService().myDraft(user, formId));
+  return draftRead(() => requestService().myDraft(user, formId));
 }
 
 /** The viewer's live drafts, each saying whether its form is still theirs to use. */
 export async function myDrafts(caps: Capabilities): Promise<DraftListing[]> {
   const user = actorFor(caps);
-  return change(() => requestService().myDrafts(user));
+  return draftRead(() => requestService().myDrafts(user));
 }
 
 export async function saveDraft(

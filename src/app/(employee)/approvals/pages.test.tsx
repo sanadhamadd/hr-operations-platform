@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RequestForDecision } from "@/lib/data/access/approvals";
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 
 const mocks = vi.hoisted(() => ({
   requireEmployeeAccess: vi.fn(),
@@ -104,12 +107,29 @@ describe("Approvals", () => {
     expect(await queuePage(manager)).toContain(`href="/approvals/${id}"`);
     mocks.managerQueue.mockResolvedValue({ requests: [], full: false });
     expect(await queuePage({ role: "hr", isHr: true })).toContain("Nothing waiting.");
-    mocks.managerQueue.mockRejectedValue(new Error("down"));
+    mocks.managerQueue.mockRejectedValue(new outage.DataUnavailable());
     expect(await queuePage(manager)).toContain("Not available right now.");
+    // Only an outage reads as one: a bug is thrown on.
+    mocks.managerQueue.mockRejectedValue(new TypeError("x is undefined"));
+    await expect(queuePage(manager)).rejects.toThrow(TypeError);
   });
 });
 
 describe("a request opened by its manager", () => {
+  it("says the records can't be reached in an outage; not found only when the read finds none", async () => {
+    mocks.requireEmployeeAccess.mockResolvedValue({ capabilities: manager });
+    mocks.requestForDecision.mockRejectedValue(new outage.DataUnavailable());
+    const html = renderToStaticMarkup(
+      await ApprovalPage({ params: Promise.resolve({ id }) } as never),
+    );
+    expect(html).toContain("Not available right now.");
+    expect(html).not.toContain("<form");
+    await expect(open(manager, null)).rejects.toBeInstanceOf(NotFound);
+    const bug = new TypeError("x is undefined");
+    mocks.requestForDecision.mockRejectedValue(bug);
+    await expect(ApprovalPage({ params: Promise.resolve({ id }) } as never)).rejects.toBe(bug);
+  });
+
   it("is not found when the read gives nothing: the requester, a colleague, a missing id", async () => {
     await expect(open(manager, null)).rejects.toBeInstanceOf(NotFound);
   });

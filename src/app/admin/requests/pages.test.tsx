@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RequestForDecision } from "@/lib/data/access/approvals";
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 
 const mocks = vi.hoisted(() => ({
   requireHrAccess: vi.fn(),
@@ -123,7 +126,7 @@ describe("HR's queue", () => {
     ["unreadable", null, "Not available right now."],
     ["full", { requests: [queued], full: true }, "Decide these to see the rest."],
   ])("says so when %s", async (_label, queue, words) => {
-    if (queue === null) mocks.hrQueue.mockRejectedValue(new Error("down"));
+    if (queue === null) mocks.hrQueue.mockRejectedValue(new outage.DataUnavailable());
     else mocks.hrQueue.mockResolvedValue(queue);
     const html = renderToStaticMarkup(
       await QueuePage({ searchParams: Promise.resolve({ done: "closed" }) } as never),
@@ -134,6 +137,22 @@ describe("HR's queue", () => {
 });
 
 describe("a request opened by HR", () => {
+  it("says the records can't be reached in an outage; not found only when the read finds none", async () => {
+    mocks.requestForDecision.mockRejectedValue(new outage.DataUnavailable());
+    const html = renderToStaticMarkup(
+      await RequestPage({ params: Promise.resolve({ id }) } as never),
+    );
+    expect(html).toContain("Not available right now.");
+    expect(html).not.toContain("<form");
+    await expect(render(null)).rejects.toBeInstanceOf(NotFound);
+    // Only an outage reads as one: a bug is thrown on, at the page and the queue.
+    const bug = new TypeError("x is undefined");
+    mocks.requestForDecision.mockRejectedValue(bug);
+    await expect(RequestPage({ params: Promise.resolve({ id }) } as never)).rejects.toBe(bug);
+    mocks.hrQueue.mockRejectedValue(bug);
+    await expect(QueuePage({ searchParams: Promise.resolve({}) } as never)).rejects.toBe(bug);
+  });
+
   it("is not found when the read gives nothing (F13)", async () => {
     await expect(render(null)).rejects.toBeInstanceOf(NotFound);
   });

@@ -6,6 +6,7 @@ import { decidesManagerSteps } from "@/components/requests/results";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import { managerQueue } from "@/lib/data/access/approvals";
+import { orUnavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "Approvals" };
 export const dynamic = "force-dynamic";
@@ -19,7 +20,7 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/approv
   const { capabilities } = await requireEmployeeAccess();
   if (!decidesManagerSteps(capabilities)) notFound();
   const { done } = await searchParams;
-  const queue = await managerQueue(capabilities).catch(() => null);
+  const queue = await orUnavailable(managerQueue(capabilities), null);
   return (
     <>
       <PageHeader
