@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; measured: every read here
+// rejects with it when the database can't be reached.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound }));
 vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
 vi.mock("@/lib/data/access/policies", () => ({
@@ -84,6 +88,33 @@ describe("a policy page", () => {
       "REDIRECT",
     );
     expect(mocks.getPublishedPolicy).not.toHaveBeenCalled();
+  });
+});
+
+describe("an outage", () => {
+  const down = () => new outage.DataUnavailable();
+
+  it("shows the list and a policy as unavailable, never as empty or not found", async () => {
+    mocks.listPublishedPolicies.mockRejectedValueOnce(down());
+    const list = await html(listPage);
+    expect(list).toContain("Not available right now.");
+    expect(list).not.toContain("No policies have been published yet.");
+    mocks.getPublishedPolicy.mockRejectedValueOnce(down());
+    expect(await html(policyPage, "annual-leave")).toContain("Not available right now.");
+    expect(mocks.notFound).not.toHaveBeenCalled();
+    // A real empty list and a real null still behave as before.
+    mocks.listPublishedPolicies.mockResolvedValueOnce([]);
+    expect(await html(listPage)).toContain("No policies have been published yet.");
+    mocks.getPublishedPolicy.mockResolvedValueOnce(null);
+    await expect(html(policyPage, "annual-leave")).rejects.toThrow("NOT_FOUND");
+  });
+
+  it("throws a real bug on from both pages, never showing it as an outage", async () => {
+    const bug = new TypeError("x is undefined");
+    mocks.listPublishedPolicies.mockRejectedValueOnce(bug);
+    await expect(html(listPage)).rejects.toBe(bug);
+    mocks.getPublishedPolicy.mockRejectedValueOnce(bug);
+    await expect(html(policyPage, "annual-leave")).rejects.toBe(bug);
   });
 });
 
