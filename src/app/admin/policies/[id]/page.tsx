@@ -12,9 +12,11 @@ import {
 import { formatWhen } from "@/components/policies/policy-list";
 import { PublishImpact } from "@/components/policies/publish-impact";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listFaqsFlaggedByPublish } from "@/lib/data/access/faqs";
 import { getPolicyForEdit, getPublishedPolicy } from "@/lib/data/access/policies";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "Policy" };
 export const dynamic = "force-dynamic";
@@ -32,21 +34,28 @@ export default async function PolicyPage({
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
   const query = await searchParams;
-  const policy = await getPolicyForEdit(capabilities, id);
+  const policy = await orUnavailable(getPolicyForEdit(capabilities, id));
+  if (policy === unavailable) return <ReadUnavailable title="Policy" />;
   if (!policy) notFound();
   const notice = (Object.keys(notices) as (keyof typeof notices)[]).find(
     (key) => query[key] === "1",
   );
 
   // With no draft, editing starts from the published text, keeping each section's id; the
-  // published version is unchanged until the next publish.
-  const published = policy.published ? await getPublishedPolicy(capabilities, policy.slug) : null;
+  // published version is unchanged until the next publish. An outage never starts it from empty
+  // sections, which a save would keep. impact: the FAQs the saved draft would mark for review.
+  const read = await orUnavailable(
+    Promise.all([
+      policy.published ? getPublishedPolicy(capabilities, policy.slug) : null,
+      policy.draft ? listFaqsFlaggedByPublish(capabilities, policy.id) : [],
+    ]),
+  );
+  if (read === unavailable) return <ReadUnavailable title={policy.title} />;
+  const [published, impact] = read;
   const start: { title: string; sections: EditableSection[] } = policy.draft ?? {
     title: published?.title ?? policy.title,
     sections: published?.sections ?? [],
   };
-  // Before publishing, the FAQs the saved draft would mark for review.
-  const impact = policy.draft ? await listFaqsFlaggedByPublish(capabilities, policy.id) : [];
   const headings = new Map(
     (published?.sections ?? []).map((section) => [section.sectionId, section.heading]),
   );

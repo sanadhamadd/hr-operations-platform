@@ -4,10 +4,12 @@ import { notFound } from "next/navigation";
 
 import { SplitForm } from "@/components/faq/faq-forms";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getFaqForEdit } from "@/lib/data/access/faqs";
 import { listDepartments } from "@/lib/data/access/org";
 import { getPublishedPolicy, listPublishedPolicies } from "@/lib/data/access/policies";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { departmentOptions, linkedViews, sectionOptions } from "../../shared";
 
@@ -18,7 +20,8 @@ export const dynamic = "force-dynamic";
 export default async function SplitFaqPage({ params }: PageProps<"/admin/faq/[id]/split">) {
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
-  const faq = await getFaqForEdit(capabilities, id);
+  const faq = await orUnavailable(getFaqForEdit(capabilities, id));
+  if (faq === unavailable) return <ReadUnavailable title="Split FAQ" />;
   if (!faq) notFound();
   const back = (
     <p>
@@ -40,13 +43,19 @@ export default async function SplitFaqPage({ params }: PageProps<"/admin/faq/[id
       </>
     );
   }
-  const [departmentRows, policies] = await Promise.all([
-    listDepartments(capabilities),
-    listPublishedPolicies(capabilities),
-  ]);
-  const published = await Promise.all(
-    policies.map((policy) => getPublishedPolicy(capabilities, policy.slug)),
+  const choices = await orUnavailable(
+    Promise.all([listDepartments(capabilities), listPublishedPolicies(capabilities)]).then(
+      async ([departmentRows, policies]) => ({
+        departmentRows,
+        policies,
+        published: await Promise.all(
+          policies.map((policy) => getPublishedPolicy(capabilities, policy.slug)),
+        ),
+      }),
+    ),
   );
+  if (choices === unavailable) return <ReadUnavailable title={`Split: ${faq.question}`} />;
+  const { departmentRows, policies, published } = choices;
   const sections = sectionOptions(policies, published);
 
   return (

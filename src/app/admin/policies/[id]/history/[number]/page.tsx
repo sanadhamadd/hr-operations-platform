@@ -3,8 +3,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { PolicyView } from "@/components/policies/policy-view";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getPolicyVersion } from "@/lib/data/access/policies";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "Past policy version" };
 export const dynamic = "force-dynamic";
@@ -16,7 +18,9 @@ export default async function PolicyVersionPage({
   const { capabilities } = await requireHrAccess();
   const { id, number } = await params;
   const parsed = /^\d{1,9}$/.test(number) ? Number(number) : 0;
-  const version = parsed > 0 ? await getPolicyVersion(capabilities, id, parsed) : null;
+  const version =
+    parsed > 0 ? await orUnavailable(getPolicyVersion(capabilities, id, parsed)) : null;
+  if (version === unavailable) return <ReadUnavailable title="Policy version" />;
   if (!version) notFound();
 
   return (

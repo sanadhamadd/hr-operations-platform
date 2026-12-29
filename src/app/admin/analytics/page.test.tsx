@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess }));
 vi.mock("@/lib/data/access/analytics", () => ({
   questionOutcomesByWeek: mocks.questionOutcomesByWeek,
@@ -337,7 +340,7 @@ describe("the analytics page", () => {
   ] as const)(
     "shows %s as not available when its read fails, and the rest still renders",
     async (id, failing) => {
-      for (const name of failing) mocks[name].mockRejectedValue(new Error("DataUnavailable"));
+      for (const name of failing) mocks[name].mockRejectedValue(new outage.DataUnavailable());
       const html = await render();
       expect(section(html, id)).toContain("Not available right now.");
       const sections = ["weekly-questions", "answer-rate", "unanswered-topics"].filter(
@@ -352,6 +355,21 @@ describe("the analytics page", () => {
       }
     },
   );
+});
+
+describe("the analytics page and a real bug", () => {
+  it.each([
+    "questionOutcomesByWeek",
+    "answerRate",
+    "questionGroups",
+    "listFaqsForHr",
+    "helpfulnessByFaq",
+    "staleAnswerCounts",
+  ] as const)("throws it on from %s, never shown as an outage", async (name) => {
+    const bug = new TypeError("x is undefined");
+    mocks[name].mockRejectedValue(bug);
+    await expect(render()).rejects.toBe(bug);
+  });
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

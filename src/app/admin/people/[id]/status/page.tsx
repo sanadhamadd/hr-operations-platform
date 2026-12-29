@@ -5,8 +5,10 @@ import { ManagerForm, ReturnForm, TerminateForm } from "@/components/people/acco
 import { Chosen } from "@/components/people/account/person-picker";
 import { employmentStatusWord } from "@/components/people/format";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getPerson, listDirectory, PageLinkRefused } from "@/lib/data/access/people";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue } from "../../shared";
 import { editTitle, noPermission, NoForm } from "../edit/shared";
@@ -30,7 +32,8 @@ export default async function StatusPage({
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
   const query = await searchParams;
-  const person = await getPerson(capabilities, id);
+  const person = await orUnavailable(getPerson(capabilities, id));
+  if (person === unavailable) return <ReadUnavailable title="Status" />;
   if (!person) notFound();
   const page = `/admin/people/${person.id}/status`;
   const back = `/admin/people/${person.id}`;
@@ -63,12 +66,15 @@ export default async function StatusPage({
   if (choices.pick) {
     let directory;
     try {
-      directory = await listDirectory(capabilities, { include: "current", after: choices.after });
+      directory = await orUnavailable(
+        listDirectory(capabilities, { include: "current", after: choices.after }),
+      );
     } catch (error) {
       if (error instanceof PageLinkRefused)
         redirect(pageWith(page, choices, { pick: choices.pick }));
       throw error;
     }
+    if (directory === unavailable) return <ReadUnavailable title={editTitle("Status", person)} />;
     if (directory.listChanged) redirect(pageWith(page, choices, { pick: choices.pick }));
     return (
       <>
@@ -91,10 +97,12 @@ export default async function StatusPage({
       found && !found.anonymisedAt && ["active", "on_leave"].includes(found.employmentStatus ?? "");
     return usable ? found : null;
   };
-  const [manager, reassignTo] = await Promise.all([
-    chosen(choices.manager),
-    chosen(choices.reassignTo),
-  ]);
+  const picked = await orUnavailable(
+    Promise.all([chosen(choices.manager), chosen(choices.reassignTo)]),
+  );
+  // Never "that person can no longer be chosen", or the forms without them, when not read.
+  if (picked === unavailable) return <ReadUnavailable title={editTitle("Status", person)} />;
+  const [manager, reassignTo] = picked;
   const dropped =
     (choices.manager && !manager) || (choices.reassignTo && !reassignTo) ? (
       <p role="alert">That person can no longer be chosen.</p>

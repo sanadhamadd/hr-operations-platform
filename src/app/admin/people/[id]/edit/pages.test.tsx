@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: mocks.redirect }));
 vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess }));
 vi.mock("@/lib/data/access/people", () => ({
@@ -202,6 +205,82 @@ describe("adding a person", () => {
     await expect(create(props(personId, { after: "y" }))).rejects.toThrow(
       "REDIRECT /admin/people/new",
     );
+  });
+});
+
+describe("an edit page in an outage", () => {
+  type Fail = (error: Error) => void;
+  const personFails: Fail = (error) => mocks.getPerson.mockRejectedValue(error);
+  const cases: [string, Page, Fail][] = [
+    ["details, reading the person", details, personFails],
+    ["leave, reading the person", leave, personFails],
+    ["organisation, reading the person", organisation, personFails],
+    [
+      "organisation, reading the departments",
+      organisation,
+      (error) => mocks.listDepartments.mockRejectedValue(error),
+    ],
+    [
+      "organisation, reading the locations",
+      organisation,
+      (error) => mocks.listLocations.mockRejectedValue(error),
+    ],
+  ];
+
+  it.each(cases)(
+    "opens no form for %s: never empty values, never not found",
+    async (_label, page, fail) => {
+      fail(new outage.DataUnavailable());
+      const markup = await html(page, props());
+      expect(markup).toContain("Not available right now.");
+      expect(markup).not.toContain("<form");
+      expect(mocks.notFound).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)("throws a real bug on for %s", async (_label, page, fail) => {
+    const bug = new TypeError("x is undefined");
+    fail(bug);
+    await expect(page(props())).rejects.toBe(bug);
+  });
+});
+
+describe("adding a person in an outage", () => {
+  type Fail = (error: Error) => void;
+  const cases: [string, Record<string, unknown>, Fail][] = [
+    [
+      "reading the people to choose from",
+      {},
+      (error) => mocks.listDirectory.mockRejectedValue(error),
+    ],
+    [
+      "reading the chosen manager",
+      { manager: managerId },
+      (error) => mocks.getPerson.mockRejectedValue(error),
+    ],
+    [
+      "reading the departments",
+      { manager: managerId },
+      (error) => mocks.listDepartments.mockRejectedValue(error),
+    ],
+  ];
+
+  it.each(cases)(
+    "opens no form when %s fails: never a dropped manager, never an empty list",
+    async (_label, query, fail) => {
+      fail(new outage.DataUnavailable());
+      const markup = await html(create, props(undefined, query));
+      expect(markup).toContain("Not available right now.");
+      expect(markup).not.toContain("<form");
+      expect(markup).not.toContain("can no longer be chosen");
+      expect(mocks.redirect).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)("throws a real bug on from %s", async (_label, query, fail) => {
+    const bug = new TypeError("x is undefined");
+    fail(bug);
+    await expect(create(props(undefined, query))).rejects.toBe(bug);
   });
 });
 

@@ -12,6 +12,7 @@ import { requireHrAccess } from "@/lib/auth/session";
 import { answerRate, helpfulnessByFaq, questionOutcomesByWeek } from "@/lib/data/access/analytics";
 import { listFaqsForHr, staleAnswerCounts } from "@/lib/data/access/faqs";
 import { questionGroups } from "@/lib/data/access/questions";
+import { orUnavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "Analytics" };
 export const dynamic = "force-dynamic";
@@ -19,9 +20,12 @@ export const dynamic = "force-dynamic";
 /** The most FAQs the helpfulness figure is read for at once. */
 const helpfulnessFaqLimit = 200;
 
-/** A figure, or null when it could not be read: that section says so and the rest still shows. */
+/**
+ * A figure, or null when the records can't be reached: that section says so and the rest still
+ * shows. Anything else, a real bug included, is thrown on, never shown as an outage.
+ */
 function orNull<T>(read: Promise<T>): Promise<T | null> {
-  return read.catch(() => null);
+  return orUnavailable(read, null);
 }
 
 export default async function AnalyticsPage() {

@@ -20,6 +20,9 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: mocks.redirect }));
 vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess }));
 vi.mock("@/lib/data/access/people", () => ({
@@ -256,6 +259,72 @@ describe("the status page", () => {
     expect(markup).toContain(
       `href="/admin/people/${personId}/status?manager=${managerId}&amp;pick=reassignTo"`,
     );
+  });
+});
+
+describe("the account and status pages in an outage", () => {
+  type Fail = (error: Error) => void;
+  /** Only this person's read fails; the others are read as usual. */
+  const personFails =
+    (failing: string): Fail =>
+    (error) =>
+      mocks.getPerson.mockImplementation(async (_caps, id: string) => {
+        if (id === failing) throw error;
+        return records[id] ?? null;
+      });
+  const directoryFails: Fail = (error) => mocks.listDirectory.mockRejectedValue(error);
+  const cases: [string, Page, Record<string, unknown>, Fail][] = [
+    ["the account page, reading the person", accountPage, {}, personFails(personId)],
+    [
+      "the account page, reading the account",
+      accountPage,
+      {},
+      (error) => mocks.getMembership.mockRejectedValue(error),
+    ],
+    [
+      "the account page, reading the people to choose from",
+      accountPage,
+      { pick: "reassignTo" },
+      directoryFails,
+    ],
+    [
+      "the account page, reading who reports move to",
+      accountPage,
+      { reassignTo: managerId },
+      personFails(managerId),
+    ],
+    ["the status page, reading the person", statusPage, {}, personFails(personId)],
+    [
+      "the status page, reading the people to choose from",
+      statusPage,
+      { pick: "manager" },
+      directoryFails,
+    ],
+    [
+      "the status page, reading the chosen manager",
+      statusPage,
+      { manager: managerId },
+      personFails(managerId),
+    ],
+  ];
+
+  it.each(cases)(
+    "opens no form from %s: never no account, never a dropped choice, never not found",
+    async (_label, page, query, fail) => {
+      fail(new outage.DataUnavailable());
+      const markup = await html(page, query);
+      expect(markup).toContain("Not available right now.");
+      expect(formsIn(markup)).toEqual([]);
+      expect(markup).not.toMatch(/has no account|can no longer be chosen/);
+      expect(mocks.notFound).not.toHaveBeenCalled();
+      expect(mocks.redirect).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)("throws a real bug on from %s", async (_label, page, query, fail) => {
+    const bug = new TypeError("x is undefined");
+    fail(bug);
+    await expect(page(props(query))).rejects.toBe(bug);
   });
 });
 

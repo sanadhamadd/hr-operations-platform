@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound }));
 vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess }));
 vi.mock("@/lib/data/access/policies", () => ({
@@ -264,6 +267,49 @@ describe("a past policy version", () => {
     await expect(pastVersion(props("1"))).rejects.toThrow("REDIRECT");
     expect(mocks.getPolicyVersion).not.toHaveBeenCalled();
   });
+});
+
+describe("an outage", () => {
+  type Mock = ReturnType<typeof vi.fn>;
+  const versionPage = () => pastVersion({ params: Promise.resolve({ id, number: "1" }) });
+  const asPage = (page: Page) => () => page(props());
+  const cases: [string, () => Promise<ReactElement>, Mock, object?][] = [
+    ["the list", asPage(list), mocks.listPolicies],
+    ["the editor, reading the policy", asPage(edit), mocks.getPolicyForEdit],
+    ["the editor, reading the published text", asPage(edit), mocks.getPublishedPolicy],
+    [
+      "the editor, reading the FAQs a publish would flag",
+      asPage(edit),
+      mocks.listFaqsFlaggedByPublish,
+      { draft: { title: "Annual leave", sections } },
+    ],
+    ["the history, reading the policy", asPage(history), mocks.getPolicyForEdit],
+    ["the history, reading its versions", asPage(history), mocks.listPolicyVersions],
+    ["a past version", versionPage, mocks.getPolicyVersion],
+  ];
+
+  it.each(cases)(
+    "says %s can't be read now: no editor, no empty list, never not found",
+    async (_label, page, read, change = {}) => {
+      mocks.getPolicyForEdit.mockResolvedValue(policy(change));
+      read.mockRejectedValue(new outage.DataUnavailable());
+      const markup = renderToStaticMarkup(await page());
+      expect(markup).toContain("Not available right now.");
+      expect(markup).not.toContain("<form");
+      expect(markup).not.toMatch(/No policies yet|has not been published yet/);
+      expect(mocks.notFound).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)(
+    "throws a real bug on from %s, never shown as an outage",
+    async (_label, page, read, change = {}) => {
+      mocks.getPolicyForEdit.mockResolvedValue(policy(change));
+      const bug = new TypeError("x is undefined");
+      read.mockRejectedValue(bug);
+      await expect(page()).rejects.toBe(bug);
+    },
+  );
 });
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

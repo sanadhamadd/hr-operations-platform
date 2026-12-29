@@ -9,13 +9,18 @@ const mocks = vi.hoisted(() => ({
   unhelpfulFaqIds: vi.fn(),
   listFaqsForHr: vi.fn(),
   questionGroups: vi.fn(),
+  hrQueue: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess }));
 vi.mock("@/lib/data/access/analytics", () => ({ unhelpfulFaqIds: mocks.unhelpfulFaqIds }));
 vi.mock("@/lib/data/access/faqs", () => ({ listFaqsForHr: mocks.listFaqsForHr }));
 vi.mock("@/lib/data/access/questions", () => ({ questionGroups: mocks.questionGroups }));
+vi.mock("@/lib/data/access/approvals", () => ({ hrQueue: mocks.hrQueue }));
 
 const page = (await import("./page")).default as () => Promise<ReactElement>;
 
@@ -62,6 +67,7 @@ const text = (html: string) =>
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.requireHrAccess.mockResolvedValue(viewer);
+  mocks.hrQueue.mockResolvedValue({ requests: [], full: false });
   mocks.questionGroups.mockResolvedValue([
     group("g1", null, "Can I carry over leave?", "2026-11-02T09:00:00Z"),
     group("g2", 9, "<i>How do I claim mileage?</i>", "2026-12-10T09:00:00Z"),
@@ -168,7 +174,7 @@ describe("the HR inbox", () => {
     );
     noAnswers = new Map([[faqId(10), 5]]);
     mocks.unhelpfulFaqIds.mockImplementation(async (_caps, ids: string[]) => {
-      if (ids.includes(faqId(401))) throw new Error("DataUnavailable");
+      if (ids.includes(faqId(401))) throw new outage.DataUnavailable();
       return ids.filter((id) => (noAnswers.get(id) ?? 0) >= 5);
     });
     const unhelpful = section(await render(), "unhelpful-answers");
@@ -187,16 +193,19 @@ describe("the HR inbox", () => {
   });
 
   it.each([
-    ["open-questions", () => mocks.questionGroups.mockRejectedValue(new Error("x"))],
+    ["open-questions", () => mocks.questionGroups.mockRejectedValue(new outage.DataUnavailable())],
     [
       "faqs-to-review",
       () =>
         mocks.listFaqsForHr.mockImplementation(async (_caps, filter: { status?: string } = {}) => {
-          if (filter.status) throw new Error("x");
+          if (filter.status) throw new outage.DataUnavailable();
           return [faq(3)];
         }),
     ],
-    ["unhelpful-answers", () => mocks.unhelpfulFaqIds.mockRejectedValue(new Error("x"))],
+    [
+      "unhelpful-answers",
+      () => mocks.unhelpfulFaqIds.mockRejectedValue(new outage.DataUnavailable()),
+    ],
   ] as const)(
     "shows %s as not available when its read fails, the rest intact",
     async (id, fail) => {
@@ -231,6 +240,26 @@ describe("the HR inbox", () => {
     );
     const review = text(section(await render(), "faqs-to-review"));
     expect(review.includes("Showing the first 500; there may be more.")).toBe(note);
+  });
+});
+
+describe("the HR inbox and a real bug", () => {
+  it.each([
+    ["the requests to decide", () => mocks.hrQueue],
+    ["the open questions", () => mocks.questionGroups],
+    ["the FAQs", () => mocks.listFaqsForHr],
+    ["the unhelpful answers", () => mocks.unhelpfulFaqIds],
+  ] as const)("throws it on from %s, never shown as an outage", async (_label, mock) => {
+    const bug = new TypeError("x is undefined");
+    mock().mockRejectedValue(bug);
+    await expect(page()).rejects.toBe(bug);
+  });
+
+  it("shows the requests to decide as not available in an outage, the rest intact", async () => {
+    mocks.hrQueue.mockRejectedValue(new outage.DataUnavailable());
+    const html = await render();
+    expect(html).toContain("Not available right now.");
+    expect(section(html, "open-questions")).not.toContain("Not available right now.");
   });
 });
 
