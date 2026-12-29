@@ -13,8 +13,8 @@ forms, request tracking, human review, knowledge management and workflow automat
 HR staff in control of what employees are told.
 
 **Status: under active development.** The current implementation provides the application
-foundation: <!-- profile-status:start -->invitation-only sign-in with role-based access, database migrations, an audited people service, and per-viewer access rules checked by a permission test suite<!-- profile-status:end -->. Every portal page is still a clearly labelled placeholder. The HR assistant, forms,
-approvals, request tracking, analytics and hosted deployment are planned and not implemented yet.
+foundation: <!-- profile-status:start -->invitation-only sign-in with role-based access, database migrations, an audited people service, and per-viewer access rules checked by a permission test suite<!-- profile-status:end -->. The portal pages work locally; only HR's Questions page is still a placeholder.
+Generated answers, notifications, workflow automation and hosted deployment are planned and not implemented yet.
 
 All demonstration content refers to Larkspur Works, a fictional organization, and uses synthetic
 data only.
@@ -61,42 +61,53 @@ flag it, and HR can correct it and notify the employees affected.
 
 ## Current development status
 
-| Area                                      | Status                                                                                           |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Next.js, React and TypeScript foundation  | Implemented                                                                                      |
-| Employee and HR administration portals    | Implemented as navigable layouts; every page is a placeholder                                    |
-| Shared navigation, UI components, tokens  | Implemented, with light and dark themes                                                          |
-| Invitation-only sign-in                   | Implemented and tested against local Supabase services                                           |
-| Role-based access (employee, HR admin)    | Implemented on the server and in PostgreSQL, tested locally                                      |
-| Account provisioning                      | Command-line tool for local, synthetic accounts; no administration interface yet                 |
-| Authorization model for future HR data    | Tested experimentally with pgTAP on a temporary synthetic schema; not yet applied to real tables |
-| Unit, database and integration tests, CI  | Implemented                                                                                      |
-| HR data model (forms, requests, policies) | Planned                                                                                          |
-| AI policy assistant with citations        | Planned                                                                                          |
-| Digital forms and approvals               | Planned                                                                                          |
-| Request tracking and notifications        | Planned                                                                                          |
-| People management and analytics           | Planned                                                                                          |
-| External workflow automation              | Planned                                                                                          |
-| Hosted deployment                         | Planned; everything currently runs locally                                                       |
+| Area                                      | Status                                                                                                                                                                |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Next.js, React and TypeScript foundation  | Implemented                                                                                                                                                           |
+| Employee and HR administration portals    | Implemented; HR's Questions page is still a placeholder                                                                                                               |
+| Shared navigation, UI components, tokens  | Implemented, with light and dark themes                                                                                                                               |
+| Invitation-only sign-in                   | Implemented and tested against local Supabase services                                                                                                                |
+| Role-based access (employee, manager, HR) | Implemented on the server, with memberships in MongoDB, tested locally                                                                                                |
+| Account provisioning                      | Command-line tool, and HR's People pages (invite, role, disable, enable)                                                                                              |
+| Authorization model for HR data           | Enforced by MongoDB database roles and server-side checks, with a permission test suite                                                                               |
+| Unit, database and integration tests, CI  | Implemented                                                                                                                                                           |
+| HR data model (forms, requests, policies) | Implemented in MongoDB                                                                                                                                                |
+| AI policy assistant with citations        | The ask box answers with HR's published FAQs and the policy passages they cite; generated answers are off ([decision 0003](docs/decisions/0003-answer-generation.md)) |
+| Digital forms and approvals               | Implemented locally: three synthetic forms, manager and HR approval pages                                                                                             |
+| Request tracking and notifications        | Request tracking implemented locally; notifications planned                                                                                                           |
+| People management and analytics           | Implemented for HR                                                                                                                                                    |
+| External workflow automation              | Planned                                                                                                                                                               |
+| Hosted deployment                         | Planned; everything currently runs locally                                                                                                                            |
 
 ### Routes
 
-| Route                | Access                      | Status                                  |
-| -------------------- | --------------------------- | --------------------------------------- |
-| `/`                  | Public                      | Portal selection                        |
-| `/login`             | Public                      | Email and password sign-in              |
-| `/auth/set-password` | Invited user with a session | Choose a password after an invitation   |
-| `/access-denied`     | Signed-in user              | Explains why access was refused         |
-| `/chat`              | Active employee or HR admin | Placeholder                             |
-| `/forms`             | Active employee or HR admin | Placeholder                             |
-| `/requests`          | Active employee or HR admin | Placeholder                             |
-| `/admin`             | Active HR administrator     | Redirects to `/admin/inbox`             |
-| `/admin/inbox`       | Active HR administrator     | Placeholder                             |
-| `/admin/people`      | Active HR administrator     | Placeholder                             |
-| `/admin/questions`   | Active HR administrator     | Placeholder                             |
-| `/admin/analytics`   | Active HR administrator     | Placeholder                             |
-| `/api/session`       | Active employee or HR admin | The caller's own role and status (JSON) |
-| `/api/admin/access`  | Active HR administrator     | Confirms HR access (JSON)               |
+| Route                                           | Access                                                                | Status                                                                                                                                                |
+| ----------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`                                             | Public                                                                | Portal selection                                                                                                                                      |
+| `/login`                                        | Public                                                                | Email and password sign-in                                                                                                                            |
+| `/auth/forgot-password`, `/auth/reset-password` | Public, then the reset link                                           | Ask for a password reset link, then choose a new password                                                                                             |
+| `/auth/set-password`                            | Invited user with a session                                           | Choose a password after an invitation                                                                                                                 |
+| `/auth/two-factor`                              | Signed-in member with an authenticator                                | Enter a code from the authenticator app                                                                                                               |
+| `/access-denied`                                | Signed-in user                                                        | Explains why access was refused                                                                                                                       |
+| `/unavailable`                                  | Anyone                                                                | Shown when the database or the Auth server cannot be reached                                                                                          |
+| `/chat`                                         | Active member                                                         | Ask a question; answers come from HR's published FAQs                                                                                                 |
+| `/faq`, `/faq/[id]`                             | Active member                                                         | The FAQs the member may read                                                                                                                          |
+| `/policies`, `/policies/[slug]`                 | Active member                                                         | The published policies the member may read                                                                                                            |
+| `/questions`                                    | Active member                                                         | The member's own questions from the last 90 days                                                                                                      |
+| `/forms`, `/forms/[slug]`                       | Active member                                                         | The forms the member may use; fill in, save and submit one                                                                                            |
+| `/requests`, `/requests/[id]`                   | Active member; a request only to its requester                        | The member's own requests, their steps and answers; withdraw a waiting one                                                                            |
+| `/approvals`, `/approvals/[id]`                 | Active manager or HR admin; a request only to the requester's manager | Requests waiting on the manager; approve or reject one                                                                                                |
+| `/admin`                                        | Active HR administrator                                               | Redirects to `/admin/inbox`                                                                                                                           |
+| `/admin/inbox`                                  | Active HR administrator                                               | Requests, open questions, FAQs to review and answers marked unhelpful                                                                                 |
+| `/admin/people`, `/admin/people/new`            | Active HR administrator                                               | Everyone in the organisation; add a person                                                                                                            |
+| `/admin/people/[id]` and its pages              | Active HR administrator                                               | A person's record, team and history; edit details, organisation and leave; status (manager, leaving, return); account (invite, role, disable, enable) |
+| `/admin/policies` and its pages                 | Active HR administrator                                               | Write, publish and look back at policies                                                                                                              |
+| `/admin/faq` and its pages                      | Active HR administrator                                               | Write, change, merge and split FAQs, and see their history                                                                                            |
+| `/admin/questions`                              | Active HR administrator                                               | Placeholder                                                                                                                                           |
+| `/admin/requests`, `/admin/requests/[id]`       | Active HR administrator                                               | Requests waiting on HR, and stuck ones; decide, move on or close, with a code                                                                         |
+| `/admin/analytics`                              | Active HR administrator                                               | How questions are answered, and where answers are missing                                                                                             |
+| `/api/session`                                  | Active member                                                         | The caller's own role and status (JSON)                                                                                                               |
+| `/api/admin/access`                             | Active HR administrator                                               | Confirms HR access (JSON)                                                                                                                             |
 
 Visitors without a session are redirected to `/login`; API routes answer `401`. Signed-in users
 without access to a page are redirected to `/access-denied`; API routes answer `403`.
@@ -109,10 +120,11 @@ database tests, Vitest, ESLint, Prettier and GitHub Actions.
 
 **Under consideration:** source-grounded AI generation over a curated policy knowledge base, with
 evaluation of answer quality and citations, and possibly n8n for selected external automations.
-These are candidate directions. No AI model, retrieval pipeline or automation service is integrated
+These are candidate directions. A local embedding model and MongoDB vector search already find the FAQ
+that answers a question; no language model writes answers, and no automation service is integrated
 or chosen yet.
 
-**Decided, not yet implemented:** memberships and HR data will move to MongoDB, with Supabase Auth
+**Decided and implemented:** memberships and HR data live in MongoDB, with Supabase Auth
 kept for sign-in. The reasoning, the options considered and what replaces each PostgreSQL guarantee
 are in [Decisions](docs/decisions/0001-mongodb-for-hr-data.md).
 
@@ -149,7 +161,7 @@ clear, accessible interface.
 
 ### Forms and approvals
 
-Being built; the rules are in [decision 0004](docs/decisions/0004-approvals.md).
+Implemented for local use; the rules are in [decision 0004](docs/decisions/0004-approvals.md).
 
 - **Fixed chains.** Each synthetic form goes to the employee's manager and then HR, or to HR only (the address
   change). A person makes every decision; nothing is approved automatically.
@@ -157,8 +169,9 @@ Being built; the rules are in [decision 0004](docs/decisions/0004-approvals.md).
 - **Stale pages are refused.** A decision names the version and step it was made on, and the database allows one
   outcome per step.
 - **Every request can end.** HR moves on a request whose manager has gone, or closes one with a reason.
-- **Approval changes nothing else.** It does not update a person's record. Answers and notes are removed 12 months
-  after a request ends, by a command-line credential the web application never holds.
+- **Approval changes nothing else.** It does not update a person's record. Answers and notes are dated for removal 12
+  months after a request ends by `npm run data:retention -- --apply`, which connects as its own database user that
+  the web application never holds; MongoDB then removes them. Nothing runs it on a schedule yet.
 
 ## Development roadmap
 
@@ -213,21 +226,45 @@ npm run db:migrate
 cp .env.example .env.local # then fill in the keys shown by `npm run supabase:status`
 npm run data:start         # local MongoDB, with a generated root password
 npm run data:setup         # MongoDB roles, users and migrations; connection strings into .env.local
-npm run auth:provision -- create jordan.lee@example.com employee
-npm run auth:provision -- create sam.rivera@example.com hr
+npm run data:seed          # the synthetic Larkspur Works people (no accounts yet)
+npm run data:forms         # publishes the three sample forms
+npm run auth:provision -- create harlow.halloran@example.com employee
+npm run auth:provision -- create calder.corran@example.com manager
+npm run auth:provision -- create brin.brackley@example.com hr
 npm run dev
 ```
 
-The development server runs at <http://127.0.0.1:3000>. The `create` command prints a generated
-password for the local account.
+The development server runs at <http://127.0.0.1:3000>. Each `create` command prints a generated
+password for the local account, and for an HR member a one-time enrolment code.
+
+An account belongs to a person in the seeded organisation. `create` finds the person by the work
+email, so the addresses above are three seeded people: a software engineer, their manager (the
+head of engineering) and the head of people. For anyone else, add the person first with
+`ensure-person`, or pass `--person <employee number>`.
+
+### Trying a request
+
+1. Sign in as the employee, open **Forms**, choose **Leave request**, save a draft and submit it.
+   **My Requests** shows it waiting for the manager.
+2. Sign in as the manager. **Approvals** lists the request; open it and approve or reject it, with
+   a note.
+3. HR's step is at `/admin/requests`. HR pages need a second factor from an enrolled authenticator,
+   and every HR decision needs a code from the last five minutes. There is no page yet that takes
+   an enrolment code, so an HR member cannot finish enrolling through the application; the
+   integration tests enrol authenticators directly.
+4. The requester can withdraw a waiting request from its page. The address change goes to HR only;
+   no manager sees it.
 
 ### Provisioning accounts
 
 ```bash
-npm run auth:provision -- invite <email> <employee|hr>  # sends an invitation email
-npm run auth:provision -- create <email> <employee|hr>  # creates an account with a generated password
-npm run auth:provision -- grant <email> <employee|hr>   # sets the role and re-enables the account
-npm run auth:provision -- disable <email>                     # disables the membership and blocks sign-in
+npm run auth:provision -- ensure-person <employee number> <email> --given <name> --family <name> \
+  --title <job title> --department <code> --location <code> --manager <employee number>
+npm run auth:provision -- invite <email> <employee|manager|hr> [--person <number>]  # sends an invitation email
+npm run auth:provision -- create <email> <employee|manager|hr> [--person <number>]  # generated password
+npm run auth:provision -- role <email> <employee|manager|hr> [--reassign-to <number>]
+npm run auth:provision -- grant <email>     # lets an HR member manage people; revoke takes it back
+npm run auth:provision -- disable <email> [--reassign-to <number>]  # blocks sign-in; enable undoes it
 npm run auth:provision -- reset-authenticator <email> [--operator <email>] [--expire-password]
 npm run auth:provision -- enrolment-grant <email> [--operator <email>]
 ```
@@ -270,26 +307,32 @@ images. Everything runs locally; no hosted Supabase project is used.
 
 ### Commands
 
-| Command                    | Purpose                                                                                                                                         |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run dev`              | Start the local development server                                                                                                              |
-| `npm run build`            | Create a production build                                                                                                                       |
-| `npm run start`            | Serve the production build                                                                                                                      |
-| `npm run lint`             | Run ESLint                                                                                                                                      |
-| `npm run format`           | Format files with Prettier                                                                                                                      |
-| `npm run format:check`     | Check formatting without writing changes                                                                                                        |
-| `npm run typecheck`        | Generate Next.js route types and run the TypeScript check                                                                                       |
-| `npm test`                 | Run unit tests with Vitest                                                                                                                      |
-| `npm run test:integration` | Run integration tests (needs the local services and a build)                                                                                    |
-| `npm run supabase:start`   | Start PostgreSQL, Auth, the database API and the email inbox                                                                                    |
-| `npm run supabase:status`  | Show local service URLs and keys                                                                                                                |
-| `npm run db:start`         | Start only the local PostgreSQL database                                                                                                        |
-| `npm run db:migrate`       | Apply pending migrations to the local database                                                                                                  |
-| `npm run db:test`          | Run the database tests against the local database                                                                                               |
-| `npm run db:stop`          | Stop the local Supabase containers (data is kept)                                                                                               |
-| `npm run auth:provision`   | Create, invite, re-enable or disable local accounts                                                                                             |
-| `npm run data:setup`       | Create or update the MongoDB roles and users and apply pending migrations                                                                       |
-| `npm run data:seed`        | Add the synthetic Larkspur Works organisation (30 people, no accounts, so its managers take new reports only once invited) to the local MongoDB |
+| Command                           | Purpose                                                                                                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                     | Start the local development server                                                                                                              |
+| `npm run build`                   | Create a production build                                                                                                                       |
+| `npm run start`                   | Serve the production build                                                                                                                      |
+| `npm run lint`                    | Run ESLint                                                                                                                                      |
+| `npm run format`                  | Format files with Prettier                                                                                                                      |
+| `npm run format:check`            | Check formatting without writing changes                                                                                                        |
+| `npm run typecheck`               | Generate Next.js route types and run the TypeScript check                                                                                       |
+| `npm test`                        | Run unit tests with Vitest                                                                                                                      |
+| `npm run test:integration`        | Run integration tests (needs the local services and a build)                                                                                    |
+| `npm run supabase:start`          | Start PostgreSQL, Auth, the database API and the email inbox                                                                                    |
+| `npm run supabase:status`         | Show local service URLs and keys                                                                                                                |
+| `npm run db:start`                | Start only the local PostgreSQL database                                                                                                        |
+| `npm run db:migrate`              | Apply pending migrations to the local database                                                                                                  |
+| `npm run db:test`                 | Run the database tests against the local database                                                                                               |
+| `npm run db:stop`                 | Stop the local Supabase containers (data is kept)                                                                                               |
+| `npm run auth:provision`          | Create, invite, re-enable or disable local accounts                                                                                             |
+| `npm run data:start`              | Start a fresh local MongoDB container, with a generated root password in `.env.data`; existing local data is removed                            |
+| `npm run data:stop`               | Stop the local MongoDB container and remove its data                                                                                            |
+| `npm run data:setup`              | Create or update the MongoDB roles and users and apply pending migrations                                                                       |
+| `npm run test:data`               | Run the data tests against the local MongoDB container                                                                                          |
+| `npm run data:forms`              | Publish the sample forms; `-- retire <slug>` retires one and `-- reactivate <slug>` brings it back. Connects as the forms user from `.env.data` |
+| `npm run data:retention`          | Dry run of request retention: counts what would be dated or removed. `-- --apply` writes. Connects as the retention user from `.env.data`       |
+| `npm run data:reconcile-requests` | Read-only check that every request matches its decisions and audit events, on the local container, as the migration user                        |
+| `npm run data:seed`               | Add the synthetic Larkspur Works organisation (30 people, no accounts, so its managers take new reports only once invited) to the local MongoDB |
 
 ## Testing and CI
 
@@ -329,7 +372,7 @@ the application and runs the integration tests against `next start`.
   account the command line created as hr, which holds its first code, may set a first password
   before enrolling. An HR account created before codes existed, with no authenticator, now has to
   enrol first.
-- No AI model, retrieval system or external automation is integrated.
+- No language model writes answers, and no external automation is integrated.
 - The application runs only locally. There is no hosted deployment.
 - Before HR members use a hosted project, review its Auth rate limits: sign-in, link verification
   and token refresh (pinned locally in `supabase/config.toml` well above the test suite's needs,
