@@ -7,7 +7,7 @@ import type { Db, Document, MongoClient } from "mongodb";
 import { collections } from "./collections";
 import { isValidDatabaseName } from "./config";
 import { createUserClient } from "./connection";
-import { endingOf } from "./retention";
+import { commandReadTimeLimitMs, endingOf } from "./retention";
 import { userNames } from "./setup";
 
 /*
@@ -136,6 +136,7 @@ export async function reconcileRequests(db: Db): Promise<ReconcileProblem[]> {
         projection: { _id: 1, state: 1, step: 1, chain: 1, finalAt: 1 },
         sort: { _id: 1 },
         limit: pageSize,
+        maxTimeMS: commandReadTimeLimitMs,
       })
       .toArray();
     if (page.length === 0) break;
@@ -144,11 +145,14 @@ export async function reconcileRequests(db: Db): Promise<ReconcileProblem[]> {
       const requestId = String(request._id);
       const decisions = (await db
         .collection(collections.requestDecisions)
-        .find({ requestId })
+        .find({ requestId }, { maxTimeMS: commandReadTimeLimitMs })
         .toArray()) as unknown as Decision[];
       const audits = await db
         .collection(collections.auditEvents)
-        .find({ "target.type": "request", "target.id": requestId })
+        .find(
+          { "target.type": "request", "target.id": requestId },
+          { maxTimeMS: commandReadTimeLimitMs },
+        )
         .toArray();
       for (const problem of problemsOf(request, decisions, audits)) {
         problems.push({ requestId, problem });
