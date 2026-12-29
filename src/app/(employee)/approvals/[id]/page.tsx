@@ -1,0 +1,68 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+
+import { DecisionForm } from "@/components/requests/decision-forms";
+import { decidesManagerSteps } from "@/components/requests/results";
+import { deciderStateLine, nameOf, RequestSummary } from "@/components/requests/request-summary";
+import { dayFormat } from "@/components/forms/words";
+import { PageHeader } from "@/components/ui/page-header";
+import { requireEmployeeAccess } from "@/lib/auth/session";
+import { requestForDecision } from "@/lib/data/access/approvals";
+
+import { decideManagerStepAction } from "../actions";
+
+export const metadata: Metadata = { title: "Request to approve" };
+export const dynamic = "force-dynamic";
+
+/*
+ * A request opened by the requester's manager: waiting on their step, or one whose step they
+ * decided. Anyone else, the requester included, is told it doesn't exist, the same as a missing
+ * request. HR opens requests on its own pages, so an HR member sees one here only while it waits
+ * on them as the requester's manager.
+ */
+export default async function ApprovalPage({ params }: PageProps<"/approvals/[id]">) {
+  const { capabilities } = await requireEmployeeAccess();
+  if (!decidesManagerSteps(capabilities)) notFound();
+  const { id } = await params;
+  const request = await requestForDecision(capabilities, id);
+  if (!request) notFound();
+  const deciding =
+    request.stepKind === "manager" && request.stepIndex !== null && request.may.approve;
+  if (capabilities.isHr && !deciding) notFound();
+  const page = `/approvals/${request.id}`;
+
+  return (
+    <>
+      <PageHeader
+        title={request.formTitle}
+        description={`From ${nameOf(request.requesterName)}. Submitted ${dayFormat.format(request.submittedAt)}. ${deciderStateLine(request)}.`}
+      />
+      <RequestSummary request={request} />
+      <DecisionForm
+        action={decideManagerStepAction}
+        binding={
+          deciding
+            ? {
+                id: request.id,
+                version: request.version,
+                stepIndex: request.stepIndex!,
+                stepKind: "manager",
+              }
+            : null
+        }
+        open={deciding}
+        heading="Your decision"
+        page={page}
+        done="/approvals?done=decided"
+      />
+      <p>
+        <Link href="/approvals" prefetch={false}>
+          Back to Approvals
+        </Link>
+      </p>
+    </>
+  );
+}
+
+// Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

@@ -1,12 +1,12 @@
 import { PortalShell } from "@/components/portal-shell/portal-shell";
 import { requireEmployeeAccess } from "@/lib/auth/session";
-import { employeePortal } from "@/lib/navigation";
+import { employeePortalFor } from "@/lib/navigation";
 
 export default async function EmployeeLayout({ children }: LayoutProps<"/">) {
   const viewer = await requireEmployeeAccess();
 
   return (
-    <PortalShell portal={employeePortal} userEmail={viewer.email}>
+    <PortalShell portal={employeePortalFor(viewer.capabilities)} userEmail={viewer.email}>
       {children}
     </PortalShell>
   );
