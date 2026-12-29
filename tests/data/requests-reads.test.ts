@@ -11,6 +11,7 @@ import { getForm, listForms } from "@/lib/data/access/forms";
 import {
   hrQueue,
   managerQueue,
+  managerStepScanLimit,
   queuePageSize,
   requestForDecision,
 } from "@/lib/data/access/approvals";
@@ -86,14 +87,14 @@ async function addRequest(submittedAt: Date, answers = true): Promise<string> {
   );
 }
 
-/** A pending request of anyone's, waiting at this kind of step. */
+/** A pending request of anyone's, waiting at this kind of step, with this id or a new one. */
 async function addPendingRequest(
   requester: { authUserId: string; personId: unknown },
   submittedAt: Date,
   kind: "manager" | "hr",
   answers = true,
+  id: string = randomUUID(),
 ): Promise<string> {
-  const id = randomUUID();
   const shared = {
     formId: form.all.formId,
     formVersionId: form.all.versionId,
@@ -128,6 +129,17 @@ async function addPendingRequest(
     updatedAt: submittedAt,
   });
   return id;
+}
+
+/** Removes these requests, their outlines and their answers. */
+async function removeRequests(ids: string[]): Promise<void> {
+  for (const name of [
+    collections.requests,
+    collections.requestRecords,
+    collections.requestAnswers,
+  ]) {
+    await root.collection<Document>(name).deleteMany({ _id: { $in: ids as never[] } });
+  }
 }
 
 beforeAll(async () => {
@@ -443,6 +455,131 @@ describe("the decision reads", () => {
     expect(await hrQueue(d.manager)).toEqual({ requests: [], full: false });
   });
 
+  it("flags a stranded manager step however many manager steps come before it", async () => {
+    // A full read of healthy manager steps, older than every other: the stranded ones come after.
+    const boss = await addMember(root, org, { role: "manager" });
+    const healthy = await addPerson(root, org, { managerId: boss.person._id });
+    const requester = { authUserId: randomUUID(), personId: healthy._id };
+    const ahead: string[] = [];
+    for (let i = 0; i < managerStepScanLimit; i += 1) {
+      ahead.push(await addPendingRequest(requester, new Date(start - 86_400_000 + i), "manager"));
+    }
+    try {
+      const stranded = await hrQueue(d.hr, { strandedOnly: true });
+      expect(stranded.requests.map((request) => request.id)).toEqual([
+        leftAtManagerId,
+        leftAloneId,
+        strandedId,
+      ]);
+      const row = (await hrQueue(d.hr)).requests.find((request) => request.id === strandedId);
+      expect(row).toMatchObject({ needsManager: true, stepKind: "manager" });
+    } finally {
+      for (const name of [
+        collections.requests,
+        collections.requestRecords,
+        collections.requestAnswers,
+      ]) {
+        await root.collection<Document>(name).deleteMany({ _id: { $in: ahead as never[] } });
+      }
+    }
+  });
+
+  it("returns each stuck request at a batch edge inside one millisecond exactly once", async () => {
+    const leaver = await addPerson(root, org, { employmentStatus: "terminated" });
+    const stuck = await addPerson(root, org, { managerId: leaver._id });
+    const boss = await addMember(root, org, { role: "manager" });
+    const healthy = await addPerson(root, org, { managerId: boss.person._id });
+    const by = (person: Document) => ({ authUserId: randomUUID(), personId: person._id });
+    const base = Date.UTC(2026, 0, 1);
+    const added: string[] = [];
+    // Older than every other manager step: the first batch ends two places into the millisecond.
+    for (let i = 0; i < managerStepScanLimit - 2; i += 1) {
+      added.push(await addPendingRequest(by(healthy), new Date(base + i), "manager"));
+    }
+    // Five in one millisecond, ordered by id: the first batch's last place is s1, the next's first
+    // is s2.
+    const at = new Date(base + managerStepScanLimit);
+    const [h1, s1, s2, s3, h2] = Array.from({ length: 5 }, () => randomUUID()).sort();
+    for (const [id, person] of [
+      [h1!, healthy],
+      [s1!, stuck],
+      [s2!, stuck],
+      [s3!, stuck],
+      [h2!, healthy],
+    ] as const) {
+      added.push(await addPendingRequest(by(person), at, "manager", true, id));
+    }
+    try {
+      const ids = (await hrQueue(d.hr, { strandedOnly: true })).requests.map(
+        (request) => request.id,
+      );
+      expect(ids).toEqual([s1, s2, s3, leftAtManagerId, leftAloneId, strandedId]);
+    } finally {
+      await removeRequests(added);
+    }
+  });
+
+  it("lists a request moved on between the first two reads once, at the HR step", async () => {
+    const leaver = await addPerson(root, org, { employmentStatus: "terminated" });
+    const stuck = await addPerson(root, org, { managerId: leaver._id });
+    const movingId = await addPendingRequest(
+      { authUserId: randomUUID(), personId: stuck._id },
+      new Date(Date.UTC(2026, 0, 2)),
+      "manager",
+    );
+    // The first batch of manager steps is read, then the request moves on to the HR step, then the
+    // HR steps are read: it is in both.
+    type Cursor = { toArray: () => Promise<Document[]> };
+    const prototype = Object.getPrototypeOf(getDatabase().collection(collections.requests)) as {
+      find: (...args: unknown[]) => Cursor;
+    };
+    const find = prototype.find;
+    let moved!: () => void;
+    const hasMoved = new Promise<void>((resolve) => (moved = resolve));
+    const spy = vi.spyOn(prototype, "find").mockImplementation(function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      const cursor = find.apply(this, args);
+      const filter = args[0] as Document | undefined;
+      const toArray = cursor.toArray.bind(cursor);
+      if (filter?.currentKind === "hr") {
+        cursor.toArray = async () => {
+          await hasMoved;
+          return toArray();
+        };
+      } else if (filter?.currentKind === "manager" && !filter.$or) {
+        cursor.toArray = async () => {
+          const rows = await toArray();
+          await root.collection<Document>(collections.requests).updateOne(
+            { _id: movingId as never },
+            {
+              $set: {
+                step: 1,
+                currentKind: "hr",
+                steps: [
+                  { kind: "manager", state: "approved" },
+                  { kind: "hr", state: "pending" },
+                ],
+              },
+            },
+          );
+          moved();
+          return rows;
+        };
+      }
+      return cursor;
+    });
+    try {
+      const listed = (await hrQueue(d.hr)).requests.filter((request) => request.id === movingId);
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({ stepKind: "hr", needsManager: false });
+    } finally {
+      spy.mockRestore();
+      await removeRequests([movingId]);
+    }
+  });
+
   it("never puts answers, notes or account ids in HR's queue", async () => {
     for (const queue of [await hrQueue(d.hr), await hrQueue(d.hr, { strandedOnly: true })]) {
       expect(queue.requests.length).toBeGreaterThan(0);
@@ -741,6 +878,93 @@ describe("every read is served by an index", () => {
     expect((await managerQueue(caps)).requests).toHaveLength(1);
     expectIndexed(await plansOf(() => managerQueue(caps)), 4);
   });
+
+  it("HR's queue a batch at a time, each read in index order, never sorted in memory", async () => {
+    const boss = await addMember(root, org, { role: "manager" });
+    const report = await addPerson(root, org, { managerId: boss.person._id });
+    // Two batches and a bit of healthy manager steps ahead of every other, up to 300 in one
+    // millisecond, so the batches resume by id within a time.
+    const base = Date.UTC(2026, 0, 1);
+    const ids = Array.from({ length: managerStepScanLimit * 2 + 34 }, () => randomUUID());
+    await root.collection<Document>(collections.requests).insertMany(
+      ids.map((id, index) => {
+        const submittedAt = new Date(base + Math.floor(index / 300));
+        return {
+          _id: id as never,
+          formId: form.all.formId,
+          formVersionId: form.all.versionId,
+          requesterId: randomUUID(),
+          requesterPersonId: report._id,
+          chain: ["manager", "hr"],
+          state: "pending",
+          step: 0,
+          currentKind: "manager",
+          steps: [
+            { kind: "manager", state: "pending" },
+            { kind: "hr", state: "waiting" },
+          ],
+          submitKey: randomUUID().replaceAll("-", ""),
+          version: 1,
+          submittedAt,
+          updatedAt: submittedAt,
+        };
+      }),
+    );
+    try {
+      const reads = await managerStepReadsOf(() => hrQueue(v.hr, { strandedOnly: true }));
+      expect(reads.length).toBeGreaterThanOrEqual(3);
+      for (const read of reads) {
+        // Each batch reads about its own size from the index, whatever comes after it.
+        expect(read.sorted, read.plan).toBe(false);
+        expect(read.plan).toMatch(/IXSCAN \{ currentKind: 1, submittedAt: 1, _id: 1 \}/);
+        expect(read.keys).toBeLessThanOrEqual(managerStepScanLimit + 2);
+        expect(read.docs).toBeLessThanOrEqual(managerStepScanLimit);
+      }
+    } finally {
+      await root
+        .collection<Document>(collections.requests)
+        .deleteMany({ _id: { $in: ids as never[] } });
+    }
+  });
+
+  /**
+   * HR's queue's reads of manager steps, each cursor's find and the batches after it together:
+   * how many keys and documents it examined, whether it sorted in memory, and its plan.
+   */
+  async function managerStepReadsOf(read: () => Promise<unknown>) {
+    await root.command({ profile: 0 });
+    await root
+      .collection("system.profile")
+      .drop()
+      .catch(() => undefined);
+    await root.command({ profile: 2 });
+    try {
+      await read();
+    } finally {
+      await root.command({ profile: 0 });
+    }
+    const logged = await root
+      .collection<Document>("system.profile")
+      .find({
+        ns: `${db.name}.${collections.requests}`,
+        op: { $in: ["query", "getmore"] },
+        user: appUser(),
+      })
+      .toArray();
+    const later = (cursor: unknown) =>
+      logged.filter((entry) => entry.op === "getmore" && String(entry.cursorid) === String(cursor));
+    return logged
+      .filter((entry) => entry.op === "query" && entry.command?.filter?.currentKind === "manager")
+      .map((find) => {
+        const all = [find, ...(find.cursorid ? later(find.cursorid) : [])];
+        return {
+          plan: String(find.planSummary),
+          sorted: !!find.hasSortStage,
+          keys: all.reduce((sum, entry) => sum + Number(entry.keysExamined ?? 0), 0),
+          docs: all.reduce((sum, entry) => sum + Number(entry.docsExamined ?? 0), 0),
+        };
+      });
+  }
 
   function expectIndexed(plans: Document[], reads: number) {
     expect(plans.length).toBeGreaterThanOrEqual(reads);
