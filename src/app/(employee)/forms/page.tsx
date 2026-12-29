@@ -9,6 +9,7 @@ import { requireEmployeeAccess } from "@/lib/auth/session";
 import { listForms } from "@/lib/data/access/forms";
 import { myDrafts } from "@/lib/data/access/request-changes";
 import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
+import { clashingTitles } from "@/lib/forms/titles";
 
 import { discardDraftAction } from "./actions";
 
@@ -29,6 +30,10 @@ export default async function FormsPage() {
   if (drafts === unavailable) return <ReadUnavailable title="Forms" />;
   const drafted = new Set(drafts.filter((draft) => draft.usable).map((draft) => draft.slug));
   const stranded = drafts.filter((draft) => !draft.usable);
+  // Two titles that read the same, in either list or across both, each show the form's short name.
+  const clashes = clashingTitles(
+    [...forms, ...stranded].map((entry) => ({ key: entry.slug, title: entry.title })),
+  );
 
   return (
     <>
@@ -45,6 +50,9 @@ export default async function FormsPage() {
               <Link href={`/forms/${form.slug}`} prefetch={false}>
                 {form.title}
               </Link>
+              {clashes(form.title) ? (
+                <span className={styles.meta}>Short name: {form.slug}</span>
+              ) : null}
               {form.description ? <span className={styles.meta}>{form.description}</span> : null}
               {drafted.has(form.slug) ? (
                 <span className={styles.meta}>You have a saved draft.</span>
@@ -65,11 +73,14 @@ export default async function FormsPage() {
             {stranded.map((draft) => (
               <li key={draft.formId}>
                 <span>{draft.title}</span>
+                {clashes(draft.title) ? (
+                  <span className={styles.meta}>Short name: {draft.slug}</span>
+                ) : null}
                 <span className={styles.meta}>Can&apos;t be submitted</span>
                 <DiscardDraft
                   formId={draft.formId}
                   version={draft.version}
-                  label={`Discard your draft of ${draft.title}`}
+                  label={`Discard your draft of ${draft.title}${clashes(draft.title) ? ` (${draft.slug})` : ""}`}
                   action={discardDraftAction}
                 />
               </li>

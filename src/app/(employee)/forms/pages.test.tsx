@@ -160,6 +160,42 @@ describe("the forms list", () => {
   });
 });
 
+describe("forms whose titles read the same", () => {
+  const other = { slug: "leave-2027", title: "leave  Request", description: "" };
+  const leave = { slug: "leave", title: "Leave request", description: "" };
+
+  it("shows each one's short name, only for the titles that clash", async () => {
+    mocks.listForms.mockResolvedValue([leave, other, { ...form, slug: "equipment", title: "Kit" }]);
+    const html = renderToStaticMarkup(await listPage());
+    expect(html).toContain("Short name: leave<");
+    expect(html).toContain("Short name: leave-2027<");
+    expect(html).not.toContain("Short name: equipment");
+    expect(html.match(/Short name:/g)).toHaveLength(2);
+  });
+
+  it("counts a draft that can't be submitted against the forms listed, and names it in Discard", async () => {
+    mocks.listForms.mockResolvedValue([leave]);
+    mocks.myDrafts.mockResolvedValue([
+      { formId: form.formId, slug: "leave-old", title: "LEAVE REQUEST", version: 2, usable: false },
+    ]);
+    const html = renderToStaticMarkup(await listPage());
+    expect(html).toContain("Short name: leave<");
+    expect(html).toContain("Short name: leave-old<");
+    expect(html).toContain('aria-label="Discard your draft of LEAVE REQUEST (leave-old)"');
+  });
+
+  it("changes nothing when no titles clash", async () => {
+    mocks.listForms.mockResolvedValue([leave]);
+    mocks.myDrafts.mockResolvedValue([
+      { formId: form.formId, slug: "retired", title: "Old form", version: 7, usable: false },
+      { formId: form.formId, slug: "leave", title: "Leave request", version: 3, usable: true },
+    ]);
+    const html = renderToStaticMarkup(await listPage());
+    expect(html).not.toContain("Short name");
+    expect(html).toContain('aria-label="Discard your draft of Old form"');
+  });
+});
+
 describe("a form", () => {
   const render = async (slug = "leave") =>
     renderToStaticMarkup(await formPage({ params: Promise.resolve({ slug }) }));

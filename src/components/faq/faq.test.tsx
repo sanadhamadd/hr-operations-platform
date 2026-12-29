@@ -54,7 +54,7 @@ const initial = {
 const formId = "64b7f0c2a1b2c3d4e5f60740";
 const forms = [{ value: formId, label: "Request <b>equipment</b>" }];
 const chosenForm = (html: string) =>
-  /<select id="faq-form" name="linkedForm">([\s\S]*?)<\/select>/
+  /<select id="faq-form" name="linkedForm"[^>]*>([\s\S]*?)<\/select>/
     .exec(html)![1]!
     .match(/<option value="([^"]+)" selected="">/)?.[1];
 
@@ -187,6 +187,36 @@ describe("the FAQ editor", () => {
     );
     expect(chosenForm(html)).toBe(retired);
     expect(html).toContain("Retired form, not shown to members: choose another or No form");
+  });
+
+  it("names the chosen form's short name below the list when its title clashes, and only then", () => {
+    const twin = "64b7f0c2a1b2c3d4e5f60742";
+    const clashing = [
+      { value: formId, label: "Leave request (leave-request)", shortName: "leave-request" },
+      { value: twin, label: "Leave request (leave-2027)", shortName: "leave-2027" },
+      { value: "64b7f0c2a1b2c3d4e5f60743", label: "Equipment" },
+    ];
+    const editor = (linkedForm: string | null) =>
+      renderToStaticMarkup(
+        <FaqEditor
+          forms={clashing}
+          id={id}
+          version={4}
+          initial={{ ...initial, linkedForm }}
+          departments={departments}
+          sections={sections}
+        />,
+      );
+    const chosen = editor(twin);
+    expect(chosenForm(chosen)).toBe(twin);
+    expect(chosen).toContain(">Leave request (leave-request)</option>");
+    expect(chosen).toContain('aria-describedby="faq-form-short-name"');
+    expect(chosen).toContain(
+      '<p id="faq-form-short-name">Short name of the chosen form: leave-2027</p>',
+    );
+    for (const plain of [editor("64b7f0c2a1b2c3d4e5f60743"), editor(null)]) {
+      expect(plain).not.toContain("faq-form-short-name");
+    }
   });
 
   it("says when there is nothing to link yet", () => {
