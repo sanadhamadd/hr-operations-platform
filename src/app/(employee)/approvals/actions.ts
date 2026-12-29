@@ -4,26 +4,37 @@ import { randomUUID } from "node:crypto";
 
 import { revalidatePath } from "next/cache";
 
+import { toGateResult } from "@/app/admin/people/action-gate";
 import { readFields } from "@/app/admin/people/action-results";
 import {
   bindingOf,
   decisionFields,
+  fromGate,
+  pageOf,
   refusalOf,
   type DecisionResult,
 } from "@/components/requests/results";
 import { sameOriginAction } from "@/lib/auth/request-origin";
-import { requireEmployeeAccess } from "@/lib/auth/session";
-import { decideManagerStep, RequestChangeRefused } from "@/lib/data/access/request-changes";
+import { requireEmployeeAccess, requireHrAction, type FreshProof } from "@/lib/auth/session";
+import {
+  decideManagerStep,
+  RequestChangeRefused,
+  requestFreshChanges,
+} from "@/lib/data/access/request-changes";
 
 /*
  * A manager's decision on the manager step of a request from someone they manage. Managers have
- * no second factor, so the session alone is enough (decision 8). In this order: refuses a post
- * from another site, asks the session for an active member, and only then reads the form, exactly
- * its listed fields. The request service decides in its transaction whether this member may decide
- * this step; anyone else is told there is no such request.
+ * no second factor, so the session alone is enough. A manager who is an HR member decides with a
+ * code from the last five minutes, as HR members do everywhere: without one they are sent for a
+ * code and back to this request's page. In this order: refuses a post from another site, asks the
+ * session for an active member (and, for an HR member, that code), and only then reads the form,
+ * exactly its listed fields. The request service decides in its transaction whether this member
+ * may decide this step; anyone else is told there is no such request.
  */
 
-const log = (outcome: string, requestId: string) =>
+const approvalsPage = "/approvals";
+
+const log = (outcome: string, requestId?: string) =>
   console.warn(
     JSON.stringify({ event: "request-action", action: "decideManagerStep", outcome, requestId }),
   );
@@ -33,7 +44,21 @@ export async function decideManagerStepAction(
   form: FormData,
 ): Promise<DecisionResult> {
   if (!(await sameOriginAction())) return { kind: "forbidden" };
-  const { capabilities } = await requireEmployeeAccess();
+  let { capabilities } = await requireEmployeeAccess();
+  let proof: FreshProof | null = null;
+  if (capabilities.isHr) {
+    const page = pageOf(form.get("id"), approvalsPage);
+    const gate = await requireHrAction({
+      freshWithin: requestFreshChanges.decideManagerStep,
+      returnTo: page,
+    });
+    if (gate.response) {
+      log("refused");
+      return fromGate(await toGateResult(gate.response, page));
+    }
+    capabilities = gate.capabilities;
+    proof = gate.proof!;
+  }
   const values = readFields(form, decisionFields.decide);
   if (values.kind === "invalid") return values as Extract<DecisionResult, { kind: "invalid" }>;
   const binding = bindingOf(values as Record<string, string | undefined>, ["manager"]);
@@ -49,11 +74,12 @@ export async function decideManagerStepAction(
   const requestId = randomUUID();
   try {
     const { version } = await decideManagerStep(
+      proof,
       capabilities,
       { ...binding, outcome },
       { note, requestId },
     );
-    revalidatePath("/approvals", "layout");
+    revalidatePath(approvalsPage, "layout");
     revalidatePath("/admin/requests", "layout");
     revalidatePath("/requests", "layout");
     return { kind: "ok", requestId, version };

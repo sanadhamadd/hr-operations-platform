@@ -177,8 +177,22 @@ describe("decisions", () => {
   const options = { note: "Enjoy the time off.", requestId: "r-1" };
 
   it("pass a manager's decision to the service with no code, once", async () => {
-    await changes.decideManagerStep(manager(), binding, options);
+    await changes.decideManagerStep(null, manager(), binding, options);
     expect(service.decideManagerStep).toHaveBeenCalledExactlyOnceWith(user, binding, options);
+  });
+
+  it("pass an HR member's decision at the manager step only with a fresh proof", async () => {
+    // An HR member who manages the requester decides their manager step: the same five-minute
+    // code as at the HR step, so no page or action can reach the service without it.
+    for (const proof of [null, { at: Date.now() / 1000 }, freshProof(301)]) {
+      await expect(
+        changes.decideManagerStep(proof as never, hrMember(), binding, options),
+      ).rejects.toThrow(TypeError);
+    }
+    expect(service.decideManagerStep).not.toHaveBeenCalled();
+    await changes.decideManagerStep(freshProof(299), hrMember(), binding, options);
+    expect(service.decideManagerStep).toHaveBeenCalledExactlyOnceWith(user, binding, options);
+    expect(changes.requestFreshChanges.decideManagerStep).toBe(300);
   });
 
   it("pass an HR decision only with a fresh proof no older than five minutes", async () => {
@@ -202,7 +216,7 @@ describe("decisions", () => {
     expect(refusal).toBeInstanceOf(changes.RequestChangeRefused);
     expect((refusal as { code: string }).code).toBe("not_authorized");
     await expect(
-      changes.decideManagerStep({ authUserId } as never, binding, options),
+      changes.decideManagerStep(null, { authUserId } as never, binding, options),
     ).rejects.toThrow(TypeError);
     expect(service.decideHrStep).not.toHaveBeenCalled();
     expect(service.decideManagerStep).not.toHaveBeenCalled();
@@ -213,7 +227,10 @@ describe("decisions", () => {
     // the answer, at either step.
     const hrBinding = { ...binding, stepIndex: 1, stepKind: "hr" as const };
     for (const [call, decide] of [
-      [service.decideManagerStep, () => changes.decideManagerStep(manager(), binding, options)],
+      [
+        service.decideManagerStep,
+        () => changes.decideManagerStep(null, manager(), binding, options),
+      ],
       [
         service.decideHrStep,
         () => changes.decideHrStep(freshProof(), hrMember(), hrBinding, options),
@@ -233,7 +250,7 @@ describe("decisions", () => {
     for (const code of ["already_decided", "changed", "not_found"] as const) {
       service.decideManagerStep.mockRejectedValueOnce(new RequestServiceError(code, "No."));
       const refusal = await changes
-        .decideManagerStep(manager(), binding, options)
+        .decideManagerStep(null, manager(), binding, options)
         .catch((error: unknown) => error);
       expect(refusal).toBeInstanceOf(changes.RequestChangeRefused);
       expect((refusal as { code: string }).code).toBe(code);
@@ -289,6 +306,7 @@ describe("endings", () => {
     expect(service.skipManagerStep).toHaveBeenCalledTimes(1);
     expect(service.closeRequest).toHaveBeenCalledTimes(1);
     expect(changes.requestFreshChanges).toEqual({
+      decideManagerStep: 300,
       decideHrStep: 300,
       skipManagerStep: 300,
       closeRequest: 300,

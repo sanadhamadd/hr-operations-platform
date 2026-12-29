@@ -7,6 +7,7 @@ import { revalidatePath } from "next/cache";
 import {
   bindingOf,
   decisionFields,
+  fromGate,
   pageOf,
   refusalOf,
   type Binding,
@@ -22,7 +23,7 @@ import {
 } from "@/lib/data/access/request-changes";
 
 import { logAction, sameOriginAction, toGateResult } from "../people/action-gate";
-import { readFields, type ActionResult } from "../people/action-results";
+import { readFields } from "../people/action-results";
 
 /*
  * HR's request changes: deciding the HR step, moving on a manager step nobody can decide, and
@@ -36,20 +37,6 @@ type Values = Record<string, string | undefined>;
 type Change = (binding: Binding, values: Values, requestId: string) => Promise<{ version: number }>;
 
 const requestsPage = "/admin/requests";
-
-/** The session's refusal as a decision result; anything unexpected is forbidden. */
-function fromGate(result: ActionResult): DecisionResult {
-  switch (result.kind) {
-    case "signed-out":
-    case "second-factor":
-    case "unavailable":
-      return { kind: result.kind };
-    case "reauthenticate":
-      return { kind: "reauthenticate", to: result.to };
-    default:
-      return { kind: "forbidden" };
-  }
-}
 
 async function run(
   action: "decideHrStep" | "skipManagerStep" | "closeRequest",

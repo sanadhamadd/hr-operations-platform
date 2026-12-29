@@ -93,6 +93,9 @@ describe("isProtectedPath", () => {
     "/chat",
     "/forms",
     "/requests",
+    "/approvals",
+    "/approvals/5f0c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+    "/questions",
     "/policies",
     "/policies/annual-leave",
     "/faq",
@@ -114,6 +117,8 @@ describe("isProtectedPath", () => {
     "/administrator",
     "/policiesx",
     "/faqx",
+    "/approvalsx",
+    "/questionsx",
   ])("does not require a session for %s", (path) => {
     expect(isProtectedPath(path)).toBe(false);
   });
