@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 
 import type { Answers, Field } from "@/lib/forms/fields";
 
@@ -10,6 +10,13 @@ import type { DraftResult, DraftState } from "./types";
 import styles from "./forms.module.css";
 
 type Action = (previous: DraftResult | null, form: FormData) => Promise<DraftResult>;
+
+/** The two buttons' answers as last rendered, and which of them changed last. */
+type Seen = {
+  saved: DraftResult | null;
+  discarded: DraftResult | null;
+  last: "save" | "discard" | null;
+};
 
 const resultWords: Partial<Record<DraftResult["kind"], string>> = {
   conflict: "This draft changed in another window. Reload the page to see the latest answers.",
@@ -171,16 +178,31 @@ export function FormFiller({
       ),
     null,
   );
+  // The discard action is passed as it is, so before the page's scripts load its button still posts
+  // the form to the server. A discard redirects when it succeeds.
   const [discarded, discard, discarding] = useActionState(discardAction, null);
-  // The latest answer from either button is the one shown; a discard redirects when it succeeds.
-  const result = discarded ?? saved;
+  // The answer to whatever the member did last is shown: each answer is a new object, so the one
+  // that changed since the last render is the newer. Both buttons are disabled while either is
+  // pending, so the two never change in one render.
+  const [seen, setSeen] = useState<Seen>({
+    saved,
+    discarded,
+    last: discarded ? "discard" : saved ? "save" : null,
+  });
+  let last = seen.last;
+  if (seen.saved !== saved || seen.discarded !== discarded) {
+    last = seen.discarded !== discarded ? "discard" : "save";
+    setSeen({ saved, discarded, last });
+  }
+  const discardedLast = last === "discard" ? discarded : null;
+  const result = discardedLast ?? saved;
   const pending = saving || discarding;
   const current = (saved && "draft" in saved && saved.draft) || draft;
   const problems = result?.kind === "invalid" ? result.problems : {};
   const halfRanges = result && "halfRanges" in result ? (result.halfRanges ?? []) : [];
   // A cut-off discard leaves the draft's removal unknown, not whether answers were saved.
   const message =
-    discarded?.kind === "unavailable"
+    discardedLast?.kind === "unavailable"
       ? discardUnknownWords
       : result
         ? resultWords[result.kind]
