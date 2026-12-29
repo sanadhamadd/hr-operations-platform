@@ -536,6 +536,11 @@ type Dependencies = {
    * tests.
    */
   beforeDraftRemoved?: (draftId: string) => Promise<void>;
+  /**
+   * Test-only: runs inside a decision's transaction just before its writes, so a test can force a
+   * write conflict there and see the retry leave one of each document. Refused outside tests.
+   */
+  beforeDecisionWritten?: (requestId: string) => Promise<void>;
 };
 
 export function createRequestService({
@@ -547,12 +552,16 @@ export function createRequestService({
   dailySubmitLimit = defaultDailySubmitLimit,
   dailyDecisionLimit = defaultDailyDecisionLimit,
   beforeDraftRemoved,
+  beforeDecisionWritten,
 }: Dependencies): RequestService {
   assertRequestsClient(client, database);
-  // The retry hook is for tests alone: it is refused outside Vitest, so no application process can
-  // run one, and requestService() never passes it.
+  // The retry hooks are for tests alone: they are refused outside Vitest, so no application
+  // process can run one, and requestService() never passes them.
   if (beforeDraftRemoved && process.env.NODE_ENV !== "test") {
     throw new Error("beforeDraftRemoved is a test hook and is refused outside tests.");
+  }
+  if (beforeDecisionWritten && process.env.NODE_ENV !== "test") {
+    throw new Error("beforeDecisionWritten is a test hook and is refused outside tests.");
   }
 
   /** One transaction. A duplicate key is passed on as it is, for `retried` to judge. */
@@ -715,6 +724,11 @@ export function createRequestService({
           const request = await tx.requests.findOne({ _id: binding.requestId });
           if (!request) return fail("not_found", "No such request.");
 
+          // A repeat comes first: it is this actor's own decision, already committed (a second
+          // click, a retry after a lost answer, another tab). Checked later, it could be refused
+          // for what its own success changed: the request has moved on or ended, so the page's
+          // version no longer matches. It tells nobody anything, since only the actor who decided
+          // matches it.
           const earlier = await earlierDecision(tx);
           if (identical(earlier, member.authUserId)) return { version: binding.version + 1 };
 
@@ -789,6 +803,7 @@ export function createRequestService({
           }
 
           await count(tx, member.authUserId, "decide", at);
+          await beforeDecisionWritten?.(binding.requestId);
 
           const decisionId = new ObjectId();
           await tx.requestDecisions.insertOne({
