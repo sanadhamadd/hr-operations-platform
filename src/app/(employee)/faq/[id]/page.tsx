@@ -4,9 +4,11 @@ import { notFound, redirect } from "next/navigation";
 
 import { formLinkText } from "@/components/chat/types";
 import { FaqView, linkedPolicyIds } from "@/components/faq/faq-view";
-import { requireEmployeeAccess } from "@/lib/auth/session";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
+import { requireEmployeeAccess, type AuthorizedViewer } from "@/lib/auth/session";
 import { getFaq } from "@/lib/data/access/faqs";
 import { getPublishedPolicy, listPublishedPolicies } from "@/lib/data/access/policies";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "FAQ" };
 // Read on every request, so a change HR has just made to an FAQ is the one shown.
@@ -18,13 +20,10 @@ export const dynamic = "force-dynamic";
  * is never itself merged. The form it suggests is shown only when the viewer may use it, as the
  * read decides, and its link is built here.
  */
-export default async function FaqEntryPage({ params }: PageProps<"/faq/[id]">) {
-  const { capabilities } = await requireEmployeeAccess();
-  const { id } = await params;
+/** The FAQ (or null) and, when it is shown here, the published policies it links to. */
+async function readFaq(capabilities: AuthorizedViewer["capabilities"], id: string) {
   const faq = await getFaq(capabilities, id);
-  if (!faq) notFound();
-  if (faq.redirectedFrom !== null) redirect(`/faq/${faq.id}`);
-
+  if (!faq || faq.redirectedFrom !== null) return { faq, policies: [] };
   const linked = linkedPolicyIds([faq]);
   const published = linked.size > 0 ? await listPublishedPolicies(capabilities) : [];
   const policies = (
@@ -34,6 +33,18 @@ export default async function FaqEntryPage({ params }: PageProps<"/faq/[id]">) {
         .map((policy) => getPublishedPolicy(capabilities, policy.slug)),
     )
   ).filter((policy) => policy !== null);
+  return { faq, policies };
+}
+
+export default async function FaqEntryPage({ params }: PageProps<"/faq/[id]">) {
+  const { capabilities } = await requireEmployeeAccess();
+  const { id } = await params;
+  // An outage shows as unavailable, never as not found.
+  const read = await orUnavailable(readFaq(capabilities, id));
+  if (read === unavailable) return <ReadUnavailable title="FAQ" />;
+  const { faq, policies } = read;
+  if (!faq) notFound();
+  if (faq.redirectedFrom !== null) redirect(`/faq/${faq.id}`);
 
   return (
     <>

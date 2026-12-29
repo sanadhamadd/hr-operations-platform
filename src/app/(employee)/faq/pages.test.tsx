@@ -17,6 +17,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; measured: every read here
+// rejects with it when the database can't be reached.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: mocks.redirect }));
 vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
 vi.mock("@/lib/data/access/faqs", () => ({ listFaqs: mocks.listFaqs, getFaq: mocks.getFaq }));
@@ -126,6 +130,45 @@ describe("one FAQ's page", () => {
     mocks.requireEmployeeAccess.mockRejectedValue(new Error("DENIED"));
     await expect(entry(faqId)).rejects.toThrow("DENIED");
     expect(mocks.getFaq).not.toHaveBeenCalled();
+  });
+});
+
+describe("an outage", () => {
+  const down = () => new outage.DataUnavailable();
+  const unavailableNotEmpty = (html: string) => {
+    expect(html).toContain("Not available right now.");
+    expect(html).not.toContain("There are no questions to show yet.");
+  };
+
+  it("shows the FAQ list as unavailable, whichever of its reads fails", async () => {
+    mocks.listFaqs.mockRejectedValueOnce(down());
+    unavailableNotEmpty(renderToStaticMarkup(await listPage({})));
+    mocks.getPublishedPolicy.mockRejectedValueOnce(down());
+    unavailableNotEmpty(renderToStaticMarkup(await listPage({})));
+    // A real empty list still says so.
+    mocks.listFaqs.mockResolvedValueOnce([]);
+    expect(renderToStaticMarkup(await listPage({}))).toContain(
+      "There are no questions to show yet.",
+    );
+  });
+
+  it("shows an FAQ as unavailable, never as not found, whichever of its reads fails", async () => {
+    mocks.getFaq.mockRejectedValueOnce(down());
+    unavailableNotEmpty(renderToStaticMarkup(await entry(faqId)));
+    mocks.listPublishedPolicies.mockRejectedValueOnce(down());
+    unavailableNotEmpty(renderToStaticMarkup(await entry(faqId)));
+    expect(mocks.notFound).not.toHaveBeenCalled();
+    // A real null is still not found.
+    mocks.getFaq.mockResolvedValueOnce(null);
+    await expect(entry(faqId)).rejects.toThrow("NOT_FOUND");
+  });
+
+  it("throws a real bug on from both pages, never showing it as an outage", async () => {
+    const bug = new TypeError("x is undefined");
+    mocks.listFaqs.mockRejectedValueOnce(bug);
+    await expect(listPage({})).rejects.toBe(bug);
+    mocks.getFaq.mockRejectedValueOnce(bug);
+    await expect(entry(faqId)).rejects.toBe(bug);
   });
 });
 
