@@ -8,6 +8,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; measured: every read here
+// rejects with it when the database can't be reached.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
 vi.mock("@/lib/data/access/questions", () => ({ myQuestions: mocks.myQuestions }));
 
@@ -67,6 +71,21 @@ describe("my questions", () => {
     const markup = await html();
     expect(markup).toContain("This answer is no longer available.");
     expect(markup).not.toContain("changed");
+  });
+});
+
+describe("an outage", () => {
+  it("shows the questions as unavailable, never as none asked", async () => {
+    mocks.myQuestions.mockRejectedValueOnce(new outage.DataUnavailable());
+    const markup = await html();
+    expect(markup).toContain("Not available right now.");
+    expect(markup).not.toContain("You have not asked any questions");
+  });
+
+  it("throws a real bug on, never showing it as an outage", async () => {
+    const bug = new TypeError("x is undefined");
+    mocks.myQuestions.mockRejectedValueOnce(bug);
+    await expect(html()).rejects.toBe(bug);
   });
 });
 

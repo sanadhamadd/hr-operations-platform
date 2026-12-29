@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import { myQuestions, type MyQuestion } from "@/lib/data/access/questions";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "My questions" };
 // Read on every request, so an answer that may have changed since is shown so now.
@@ -41,7 +43,9 @@ function answerNote(question: MyQuestion) {
 
 export default async function MyQuestionsPage() {
   const { capabilities } = await requireEmployeeAccess();
-  const questions = await myQuestions(capabilities);
+  // An outage shows as unavailable, never as "no questions in the last 90 days".
+  const questions = await orUnavailable(myQuestions(capabilities));
+  if (questions === unavailable) return <ReadUnavailable title="My questions" />;
 
   return (
     <>
