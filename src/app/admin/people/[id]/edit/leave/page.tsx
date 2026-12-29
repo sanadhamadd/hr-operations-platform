@@ -4,8 +4,10 @@ import { notFound } from "next/navigation";
 import { employmentStatusWord } from "@/components/people/format";
 import { LeaveForm } from "@/components/people/forms/forms";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getPerson } from "@/lib/data/access/people";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { blockedReason, editTitle, NoForm } from "../shared";
 
@@ -15,7 +17,8 @@ export const dynamic = "force-dynamic";
 export default async function LeavePage({ params }: PageProps<"/admin/people/[id]/edit/leave">) {
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
-  const person = await getPerson(capabilities, id);
+  const person = await orUnavailable(getPerson(capabilities, id));
+  if (person === unavailable) return <ReadUnavailable title="Edit leave" />;
   if (!person) notFound();
   const status = person.employmentStatus;
   const blocked =

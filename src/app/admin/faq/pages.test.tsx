@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
+vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound }));
 vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess }));
 vi.mock("@/lib/data/access/faqs", () => ({
@@ -227,7 +230,7 @@ describe("answers from an older version", () => {
   it("shows no section when there are none, or the count cannot be read", async () => {
     mocks.listFaqsForHr.mockResolvedValue([listed(a, "Can I carry leave?")]);
     expect(await html(list)).not.toContain("Answers from an older version");
-    mocks.staleAnswerCounts.mockRejectedValue(new Error("unavailable"));
+    mocks.staleAnswerCounts.mockRejectedValue(new outage.DataUnavailable());
     const markup = await html(list);
     expect(markup).not.toContain("Answers from an older version");
     expect(markup).toContain(">FAQ</h1>");
@@ -446,6 +449,99 @@ describe("the editor's links to merge and split", () => {
     const merged = await html(edit);
     expect(merged).not.toContain("/merge");
     expect(merged).not.toContain("/split");
+  });
+});
+
+describe("an outage", () => {
+  const other = "64b7f0c2a1b2c3d4e5f60799";
+  type Mock = ReturnType<typeof vi.fn>;
+  /** Only the FAQ to keep fails, after this FAQ was read. */
+  const intoFails = (error: Error) =>
+    mocks.getFaqForEdit.mockImplementation(async (_caps: unknown, wanted: string) => {
+      if (wanted === id) return faq();
+      throw error;
+    });
+  const failing = (mock: Mock) => (error: Error) => mock.mockRejectedValue(error);
+  const cases: [string, Page, Record<string, unknown>, (error: Error) => void][] = [
+    ["the editor, reading the FAQ", edit, {}, failing(mocks.getFaqForEdit)],
+    ["the editor, reading its forms", edit, {}, failing(mocks.listLinkableForms)],
+    ["the editor, reading a policy's sections", edit, {}, failing(mocks.getPublishedPolicy)],
+    ["a new FAQ, reading the departments", create, {}, failing(mocks.listDepartments)],
+    ["the history, reading the FAQ", history, {}, failing(mocks.getFaqForEdit)],
+    ["the history, reading its versions", history, {}, failing(mocks.listFaqVersions)],
+    ["the merge, reading the FAQ", mergePage, {}, failing(mocks.getFaqForEdit)],
+    ["the merge, reading the FAQs to choose from", mergePage, {}, failing(mocks.listFaqsForHr)],
+    ["the merge, reading the FAQ to keep", mergePage, { into: other }, intoFails],
+    [
+      "the merge, reading the departments",
+      mergePage,
+      { into: other },
+      failing(mocks.listDepartments),
+    ],
+    ["the split, reading the FAQ", splitPage, {}, failing(mocks.getFaqForEdit)],
+    ["the split, reading the policies", splitPage, {}, failing(mocks.listPublishedPolicies)],
+  ];
+
+  it.each(cases)(
+    "says %s can't be done now: no form, no empty list, never not found",
+    async (_label, page, query, fail) => {
+      mocks.listFaqsForHr.mockResolvedValue([
+        { id: other, question: "Leave allowance?", status: "active" },
+      ]);
+      fail(new outage.DataUnavailable());
+      const markup = await html(page, query);
+      expect(markup).toContain("Not available right now.");
+      expect(markup).not.toContain("<form");
+      expect(markup).not.toContain("There is no other FAQ");
+      expect(mocks.notFound).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)(
+    "throws a real bug on from %s, never shown as an outage",
+    async (_label, page, query, fail) => {
+      const bug = new TypeError("x is undefined");
+      fail(bug);
+      await expect(page(props(query))).rejects.toBe(bug);
+    },
+  );
+});
+
+describe("the FAQ list in an outage", () => {
+  type Fail = (error: Error) => void;
+  const cases: [string, Fail][] = [
+    ["the departments", (error) => mocks.listDepartments.mockRejectedValue(error)],
+    ["the FAQs", (error) => mocks.listFaqsForHr.mockRejectedValue(error)],
+    [
+      "the review queue",
+      (error) =>
+        mocks.listFaqsForHr.mockImplementation(async (_caps, filter: { status?: string } = {}) => {
+          if (filter.status === "needs_review") throw error;
+          return [];
+        }),
+    ],
+  ];
+
+  it.each(cases)(
+    "says the list can't be shown when %s can't be read: never an empty list",
+    async (_label, fail) => {
+      fail(new outage.DataUnavailable());
+      const markup = await html(list);
+      expect(markup).toContain("Not available right now.");
+      expect(markup).toContain(">FAQ</h1>");
+      expect(markup).not.toContain("No FAQs");
+      expect(markup).not.toContain("<table");
+    },
+  );
+
+  it.each([
+    ...cases,
+    ["the older-answer counts", (error: Error) => mocks.staleAnswerCounts.mockRejectedValue(error)],
+  ] as [string, Fail][])("throws a real bug on from %s", async (_label, fail) => {
+    mocks.listFaqsForHr.mockResolvedValue([faq()]);
+    const bug = new TypeError("x is undefined");
+    fail(bug);
+    await expect(list(props())).rejects.toBe(bug);
   });
 });
 

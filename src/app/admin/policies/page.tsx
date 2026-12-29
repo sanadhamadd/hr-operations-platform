@@ -3,15 +3,18 @@ import Link from "next/link";
 
 import { PolicyList } from "@/components/policies/policy-list";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listPolicies } from "@/lib/data/access/policies";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 export const metadata: Metadata = { title: "Policies" };
 export const dynamic = "force-dynamic";
 
 export default async function PoliciesPage() {
   const { capabilities } = await requireHrAccess();
-  const policies = await listPolicies(capabilities);
+  const policies = await orUnavailable(listPolicies(capabilities));
+  if (policies === unavailable) return <ReadUnavailable title="Policies" />;
 
   return (
     <>

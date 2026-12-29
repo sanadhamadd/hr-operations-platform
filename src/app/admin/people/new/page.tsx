@@ -7,9 +7,11 @@ import { CreateForm } from "@/components/people/forms/forms";
 import { Pager, withQuery } from "@/components/people/pager";
 import styles from "@/components/people/people.module.css";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { getPerson, listDirectory, PageLinkRefused } from "@/lib/data/access/people";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { blockedReason, noPermission, NoForm } from "../[id]/edit/shared";
 import { firstValue, validObjectId } from "../shared";
@@ -42,12 +44,15 @@ export default async function NewPersonPage({ searchParams }: PageProps<"/admin/
 
   const asked = firstValue(query.manager);
   const managerId = validObjectId(asked);
-  const manager = managerId ? await getPerson(capabilities, managerId) : null;
+  const manager = managerId ? await orUnavailable(getPerson(capabilities, managerId)) : null;
+  // Never "that manager can no longer be chosen" when the manager couldn't be read.
+  if (manager === unavailable) return <ReadUnavailable title="Add a person" />;
   if (manager && !blockedReason(true, manager)) {
-    const [departments, locations] = await Promise.all([
-      listDepartments(capabilities),
-      listLocations(capabilities),
-    ]);
+    const lists = await orUnavailable(
+      Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+    );
+    if (lists === unavailable) return <ReadUnavailable title="Add a person" />;
+    const [departments, locations] = lists;
     return (
       <>
         {header}
@@ -68,14 +73,14 @@ export default async function NewPersonPage({ searchParams }: PageProps<"/admin/
 
   let page;
   try {
-    page = await listDirectory(capabilities, {
-      include: "current",
-      after: firstValue(query.after),
-    });
+    page = await orUnavailable(
+      listDirectory(capabilities, { include: "current", after: firstValue(query.after) }),
+    );
   } catch (error) {
     if (error instanceof PageLinkRefused) redirect("/admin/people/new");
     throw error;
   }
+  if (page === unavailable) return <ReadUnavailable title="Add a person" />;
   if (page.listChanged) redirect("/admin/people/new");
 
   return (

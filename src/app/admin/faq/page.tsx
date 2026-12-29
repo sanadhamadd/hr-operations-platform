@@ -5,9 +5,11 @@ import styles from "@/components/faq/faq.module.css";
 import { FaqTable } from "@/components/faq/faq-views";
 import { namedAudiences, statusWords } from "@/components/faq/labels";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listFaqsForHr, staleAnswerCounts, type StaleAnswerCount } from "@/lib/data/access/faqs";
 import { listDepartments } from "@/lib/data/access/org";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { departmentOptions, firstValue } from "./shared";
 
@@ -17,7 +19,9 @@ export const dynamic = "force-dynamic";
 export default async function FaqListPage({ searchParams }: PageProps<"/admin/faq">) {
   const { capabilities } = await requireHrAccess();
   const query = await searchParams;
-  const departments = departmentOptions(await listDepartments(capabilities));
+  const departmentRows = await orUnavailable(listDepartments(capabilities));
+  if (departmentRows === unavailable) return <ReadUnavailable title="FAQ" />;
+  const departments = departmentOptions(departmentRows);
   // A filter that is not a status or an audience is dropped, so the list shows every FAQ.
   const status = firstValue(query.status);
   const audience = firstValue(query.audience);
@@ -27,18 +31,25 @@ export default async function FaqListPage({ searchParams }: PageProps<"/admin/fa
     audience:
       audience && audiences.some((option) => option.value === audience) ? audience : undefined,
   };
-  const faqs = await listFaqsForHr(capabilities, filter);
-  // An advisory count: if it cannot be read in time, the list shows without it.
-  const stale: Record<string, StaleAnswerCount> = await staleAnswerCounts(
-    capabilities,
-    faqs.map((faq) => faq.id),
-  ).catch(() => ({}));
+  const faqs = await orUnavailable(listFaqsForHr(capabilities, filter));
+  // Never an empty list, which would read as if there were no FAQs.
+  if (faqs === unavailable) return <ReadUnavailable title="FAQ" />;
+  // An advisory count: in an outage the list shows without it; a real bug is thrown on.
+  const stale: Record<string, StaleAnswerCount> = await orUnavailable(
+    staleAnswerCounts(
+      capabilities,
+      faqs.map((faq) => faq.id),
+    ),
+    {},
+  );
   const staleFaqs = faqs.filter((faq) => Object.hasOwn(stale, faq.id));
   // The review queue: FAQs a policy publish marked, until each is confirmed or edited.
-  const waiting =
+  const queued =
     filter.status === "needs_review"
-      ? faqs.length
-      : (await listFaqsForHr(capabilities, { status: "needs_review" })).length;
+      ? faqs
+      : await orUnavailable(listFaqsForHr(capabilities, { status: "needs_review" }));
+  if (queued === unavailable) return <ReadUnavailable title="FAQ" />;
+  const waiting = queued.length;
 
   return (
     <>

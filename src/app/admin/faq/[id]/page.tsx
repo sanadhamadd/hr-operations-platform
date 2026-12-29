@@ -7,10 +7,12 @@ import { ConfirmReviewForm, FaqEditor } from "@/components/faq/faq-forms";
 import { ReviewNotice } from "@/components/faq/faq-views";
 import { statusWords } from "@/components/faq/labels";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getFaqForEdit, listLinkableForms } from "@/lib/data/access/faqs";
 import { listDepartments } from "@/lib/data/access/org";
 import { getPublishedPolicy, listPublishedPolicies } from "@/lib/data/access/policies";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { departmentOptions, firstValue, formOptions, linkedViews, sectionOptions } from "../shared";
 
@@ -21,16 +23,26 @@ export default async function FaqPage({ params, searchParams }: PageProps<"/admi
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
   const saved = firstValue((await searchParams).saved) === "1";
-  const faq = await getFaqForEdit(capabilities, id);
+  const faq = await orUnavailable(getFaqForEdit(capabilities, id));
+  if (faq === unavailable) return <ReadUnavailable title="FAQ" />;
   if (!faq) notFound();
-  const [departmentRows, policies, linkable] = await Promise.all([
-    listDepartments(capabilities),
-    listPublishedPolicies(capabilities),
-    listLinkableForms(capabilities),
-  ]);
-  const published = await Promise.all(
-    policies.map((policy) => getPublishedPolicy(capabilities, policy.slug)),
+  // The editor opens with the FAQ's current choices, so it waits for every list it offers.
+  const choices = await orUnavailable(
+    Promise.all([
+      listDepartments(capabilities),
+      listPublishedPolicies(capabilities),
+      listLinkableForms(capabilities),
+    ]).then(async ([departmentRows, policies, linkable]) => ({
+      departmentRows,
+      policies,
+      linkable,
+      published: await Promise.all(
+        policies.map((policy) => getPublishedPolicy(capabilities, policy.slug)),
+      ),
+    })),
   );
+  if (choices === unavailable) return <ReadUnavailable title={faq.question} />;
+  const { departmentRows, policies, linkable, published } = choices;
   const departments = departmentOptions(departmentRows);
   const sections = sectionOptions(policies, published);
 

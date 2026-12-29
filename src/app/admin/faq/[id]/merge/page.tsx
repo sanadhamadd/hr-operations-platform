@@ -6,9 +6,11 @@ import styles from "@/components/faq/faq.module.css";
 import { MergeForm } from "@/components/faq/faq-forms";
 import { audienceWord } from "@/components/faq/labels";
 import { PageHeader } from "@/components/ui/page-header";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { getFaqForEdit, listFaqsForHr } from "@/lib/data/access/faqs";
 import { listDepartments } from "@/lib/data/access/org";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { audiencesLost, departmentOptions, firstValue } from "../../shared";
 
@@ -29,7 +31,8 @@ export default async function MergeFaqPage({
 }: PageProps<"/admin/faq/[id]/merge">) {
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
-  const faq = await getFaqForEdit(capabilities, id);
+  const faq = await orUnavailable(getFaqForEdit(capabilities, id));
+  if (faq === unavailable) return <ReadUnavailable title="Merge FAQ" />;
   if (!faq) notFound();
   const back = (
     <p>
@@ -51,14 +54,17 @@ export default async function MergeFaqPage({
   const chosen = firstValue((await searchParams).into);
   const into =
     chosen && objectId.test(chosen) && chosen !== faq.id
-      ? await getFaqForEdit(capabilities, chosen)
+      ? await orUnavailable(getFaqForEdit(capabilities, chosen))
       : null;
+  // Never the chooser in its place, which would read as if the chosen FAQ were gone.
+  if (into === unavailable) return <ReadUnavailable title={`Merge: ${faq.question}`} />;
   const target = into && into.status !== "merged" ? into : null;
 
   if (!target) {
-    const others = (await listFaqsForHr(capabilities)).filter(
-      (other) => other.status !== "merged" && other.id !== faq.id,
-    );
+    const all = await orUnavailable(listFaqsForHr(capabilities));
+    // Never "no other FAQ to merge into".
+    if (all === unavailable) return <ReadUnavailable title={`Merge: ${faq.question}`} />;
+    const others = all.filter((other) => other.status !== "merged" && other.id !== faq.id);
     return (
       <>
         <PageHeader
@@ -100,7 +106,9 @@ export default async function MergeFaqPage({
   const gained = [faq.question, ...faq.phrasings.map((phrasing) => phrasing.text)].filter(
     (text) => !said.has(text.toLowerCase().replace(/\s+/g, " ")),
   );
-  const departments = departmentOptions(await listDepartments(capabilities));
+  const departmentRows = await orUnavailable(listDepartments(capabilities));
+  if (departmentRows === unavailable) return <ReadUnavailable title={`Merge: ${faq.question}`} />;
+  const departments = departmentOptions(departmentRows);
   const words = (audiences: readonly string[]) =>
     audiences.map((audience) => audienceWord(audience, departments)).join(", ");
   const lost = audiencesLost(faq.audiences, target.audiences);

@@ -5,9 +5,11 @@ import { employmentStatusWord, formatDate } from "@/components/people/format";
 import { PersonHeader } from "@/components/people/person-header";
 import { AnonymisedBadge, PersonLink } from "@/components/people/person-list";
 import styles from "@/components/people/people.module.css";
+import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { getPerson } from "@/lib/data/access/people";
+import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue, orgNames } from "../shared";
 import { blockedReason } from "./edit/shared";
@@ -22,12 +24,19 @@ export default async function PersonPage({
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
   const saved = firstValue((await searchParams).saved) === "1";
-  const person = await getPerson(capabilities, id);
+  const person = await orUnavailable(getPerson(capabilities, id));
+  if (person === unavailable) return <ReadUnavailable title="Person" />;
   if (!person) notFound();
-  const manager = person.managerId ? await getPerson(capabilities, person.managerId) : null;
-  const org = orgNames(
-    await Promise.all([listDepartments(capabilities), listLocations(capabilities)]),
+  const read = await orUnavailable(
+    Promise.all([
+      person.managerId ? getPerson(capabilities, person.managerId) : null,
+      listDepartments(capabilities),
+      listLocations(capabilities),
+    ]),
   );
+  if (read === unavailable) return <ReadUnavailable title="Person" />;
+  const [manager, departments, locations] = read;
+  const org = orgNames([departments, locations]);
 
   const editable = !blockedReason(capabilities.managesPeople, person);
   const status = person.employmentStatus;
