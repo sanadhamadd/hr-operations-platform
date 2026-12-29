@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: vi.fn() }));
 vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
+vi.mock("./actions", () => ({ withdrawRequestAction: vi.fn() }));
 vi.mock("@/lib/data/access/requests", () => ({
   listMyRequests: mocks.listMyRequests,
   getMyRequest: mocks.getMyRequest,
@@ -52,6 +53,11 @@ const request = (change: object = {}) => ({
   decisions: [],
   ...change,
 });
+
+/** The page without React's form-replay script, so any other script is caught. */
+const formReplay =
+  /<script>addEventListener\("submit",function\(a\)\{if\(!a\.defaultPrevented\)\{[^<]*<\/script>/g;
+const withoutFormReplay = (html: string) => html.replace(formReplay, "");
 
 const list = async (after?: string) =>
   renderToStaticMarkup(
@@ -115,11 +121,12 @@ describe("one request", () => {
   it("shows the answers as text, on the form version used", async () => {
     const html = await show();
     expect(html).toContain("&lt;script&gt;x&lt;/script&gt;");
-    expect(html).not.toContain("<script>");
+    // No script but React's own form-replay script, which it adds to any page with an action form.
+    expect(withoutFormReplay(html)).not.toMatch(/<script/i);
     expect(html).toContain("4 January 2027 to 8 January 2027");
   });
 
-  it("shows each decision with its reason, but no decider", async () => {
+  it("shows each decision with its note or reason, but no decider", async () => {
     mocks.getMyRequest.mockResolvedValue(
       request({
         state: "rejected",
@@ -136,7 +143,7 @@ describe("one request", () => {
             stepKind: "manager",
             outcome: "approved",
             at: new Date("2026-12-17T12:00:00Z"),
-            note: null,
+            note: "Enjoy <b>it</b>.",
           },
           {
             stepIndex: 1,
@@ -151,7 +158,46 @@ describe("one request", () => {
     const html = await show();
     expect(html).toContain("Your manager: Approved, 17 December 2026");
     expect(html).toContain("HR: Rejected, 18 December 2026");
+    // An approval's words are a note; a reject's, a reason.
+    expect(html).toContain("Note: Enjoy &lt;b&gt;it&lt;/b&gt;.");
     expect(html).toContain("Reason: Not &lt;i&gt;this&lt;/i&gt; week.");
+    expect(html).not.toContain("Reason: Enjoy");
+    // An ended request offers no withdraw.
+    expect(html).not.toContain("Withdraw this request");
+  });
+
+  it("offers a pending request's withdraw, bound to its version", async () => {
+    mocks.getMyRequest.mockResolvedValue(request({ version: 2 }));
+    const html = await show();
+    expect(html).toContain("<summary>Withdraw this request</summary>");
+    expect(html).toContain(`<input type="hidden" name="requestId" value="${id}"/>`);
+    expect(html).toContain('<input type="hidden" name="version" value="2"/>');
+    // React's form-replay script is the only one, once, and nothing else is removed with it.
+    expect(html.match(formReplay)).toHaveLength(1);
+    expect(withoutFormReplay(html)).not.toMatch(/<script/i);
+  });
+
+  it.each([
+    ["skipped", "Your manager: Skipped"],
+    ["closed", "Your manager: Closed by HR"],
+  ])("labels a %s step's words as a reason", async (outcome, line) => {
+    mocks.getMyRequest.mockResolvedValue(
+      request({
+        state: outcome === "closed" ? "closed" : "pending",
+        decisions: [
+          {
+            stepIndex: 0,
+            stepKind: "manager",
+            outcome,
+            at: new Date("2026-12-17T12:00:00Z"),
+            note: "No manager.",
+          },
+        ],
+      }),
+    );
+    const html = await show();
+    expect(html).toContain(line);
+    expect(html).toContain("Reason: No manager.");
   });
 
   it("says when the answers are no longer kept", async () => {

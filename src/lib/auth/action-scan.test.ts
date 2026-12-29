@@ -91,6 +91,8 @@ export const plainActionNames: readonly string[] = [
   "askAction",
   "settleAction",
   "markAction",
+  // A member withdraws their own pending request; it ends only their request.
+  "withdrawRequestAction",
   // A member's own draft: saving, discarding and submitting it change nothing about anyone else.
   "saveDraftAction",
   "discardDraftAction",
