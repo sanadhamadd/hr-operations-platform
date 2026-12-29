@@ -3,12 +3,15 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import styles from "@/components/forms/forms.module.css";
+import { WithdrawRequest } from "@/components/forms/withdraw-request";
 import { dayFormat, stateLine, stepStateWords, stepWords } from "@/components/forms/words";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import type { MyDecision } from "@/lib/data/access/requests";
 import { getMyRequest } from "@/lib/data/access/requests";
 import { answerText } from "@/lib/forms/validate";
+
+import { withdrawRequestAction } from "../actions";
 
 export const metadata: Metadata = { title: "Request" };
 
@@ -20,11 +23,14 @@ const outcomeWords: Record<MyDecision["outcome"], string> = {
   closed: "Closed by HR",
 };
 
+/** An approval's words for the requester are a note; a reject's, skip's or close's, a reason. */
+const noteLabel = (outcome: MyDecision["outcome"]) => (outcome === "approved" ? "Note" : "Reason");
+
 /*
  * One of the member's own requests: where it is, their answers on the form version they used,
- * and each decision with its reason. Who decided is not shown, only the step. A request that
- * isn't theirs is not found, the same as one that doesn't exist. Every answer and reason is shown
- * as text, never as markup.
+ * each decision with its note or reason, and, while it waits, a way to withdraw it. Who decided
+ * is not shown, only the step. A request that isn't theirs is not found, the same as one that
+ * doesn't exist. Every answer and reason is shown as text, never as markup.
  */
 export default async function RequestPage({ params }: PageProps<"/requests/[id]">) {
   const { capabilities } = await requireEmployeeAccess();
@@ -53,7 +59,9 @@ export default async function RequestPage({ params }: PageProps<"/requests/[id]"
                   {decision ? `, ${dayFormat.format(decision.at)}` : ""}
                 </span>
                 {decision?.note ? (
-                  <span className={styles.meta}>Reason: {decision.note}</span>
+                  <span className={styles.meta}>
+                    {noteLabel(decision.outcome)}: {decision.note}
+                  </span>
                 ) : null}
               </li>
             );
@@ -76,6 +84,13 @@ export default async function RequestPage({ params }: PageProps<"/requests/[id]"
           <p>The answers to this request are no longer kept.</p>
         )}
       </section>
+
+      <WithdrawRequest
+        requestId={request.id}
+        version={request.version}
+        open={request.state === "pending"}
+        action={withdrawRequestAction}
+      />
 
       <p>
         <Link href="/requests" prefetch={false}>
