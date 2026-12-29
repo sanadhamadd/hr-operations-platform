@@ -34,6 +34,7 @@ export type DecisionResult =
   | { kind: "already_decided" }
   | { kind: "rate_limited" }
   | { kind: "busy" }
+  | { kind: "requester_left" }
   | { kind: "unavailable" };
 
 type StepKind = "manager" | "hr";
@@ -69,8 +70,9 @@ export function pageOf(id: FormDataEntryValue | null, base: string): string {
 
 /**
  * The service's refusal as a result. not_authorized (one's own request, or the HR step for whoever
- * decided the manager step) is forbidden. invalid_input names the form's free-text field, the only
- * one the action doesn't check itself.
+ * decided the manager step) is forbidden. requester_left reaches only HR, who already see that the
+ * requester has left, when they move on a step a page opened before. invalid_input names the
+ * form's free-text field, the only one the action doesn't check itself.
  */
 export function refusalOf(code: string, message: string, field: "note" | "reason"): DecisionResult {
   switch (code) {
@@ -83,6 +85,7 @@ export function refusalOf(code: string, message: string, field: "note" | "reason
     case "already_decided":
     case "rate_limited":
     case "busy":
+    case "requester_left":
       return { kind: code };
     default:
       return { kind: "unavailable" };

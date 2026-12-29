@@ -34,6 +34,8 @@ export const resultWords: Record<Exclude<DecisionResult["kind"], "ok" | "invalid
   already_decided: "This request has already been decided. The page now shows how.",
   rate_limited: "You've reached today's limit of decisions. Try again tomorrow.",
   busy: "Not available right now. Try again shortly.",
+  requester_left:
+    "The requester has left, so this step can't be moved on. Close the request instead; the page now offers it.",
   unavailable: "Not available right now. Try again shortly.",
 };
 
@@ -42,6 +44,7 @@ export const refreshAfter: ReadonlySet<DecisionResult["kind"]> = new Set([
   "changed",
   "already_decided",
   "not_found",
+  "requester_left",
 ]);
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

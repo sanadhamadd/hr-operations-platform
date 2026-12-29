@@ -997,8 +997,16 @@ describe("the daily decision limit", () => {
       const held = new Promise<void>((resolve) => (release = resolve));
       let reached!: () => void;
       const firstOpen = new Promise<void>((resolve) => (reached = resolve));
+      // The service reads the clock once at the start of each attempt, and once more after a
+      // duplicate key that no earlier decision settles, to read the limit afresh. So the reads
+      // after the first is held are the second's attempts, plus any such re-read.
+      let clockReads = 0;
       const holding = serviceWith({
         transactionTimeLimitMs: 60_000,
+        now: () => {
+          clockReads += 1;
+          return clock.at;
+        },
         beforeDecisionWritten: async (requestId) => {
           if (requestId !== first) return;
           reached();
@@ -1007,6 +1015,7 @@ describe("the daily decision limit", () => {
       });
       const firstDecision = holding.decideHrStep(as(hr), hrStep(first, 1, 0), http);
       await firstOpen;
+      const readsBeforeSecond = clockReads;
       const secondDecision = holding.decideHrStep(as(hr), hrStep(second, 1, 0), http);
       // The second can't commit while the first holds the day's count.
       const early = await Promise.race([
@@ -1014,9 +1023,13 @@ describe("the daily decision limit", () => {
         new Promise((resolve) => setTimeout(() => resolve("waiting"), 300)),
       ]);
       expect(early, `round ${round}`).toBe("waiting");
+      // The second had started, so "waiting" means it was held, not that it hadn't begun.
+      expect(clockReads - readsBeforeSecond, `round ${round}`).toBeGreaterThanOrEqual(1);
       release();
       const results = await Promise.allSettled([firstDecision, secondDecision]);
       expect(results.map(codeOf), `round ${round}`).toEqual(["ok", "ok"]);
+      // It met the first's count, conflicted and ran again.
+      expect(clockReads - readsBeforeSecond, `round ${round}`).toBeGreaterThan(1);
       for (const requestId of [first, second]) {
         expect((await written(requestId)).decisions, `round ${round}`).toBe(1);
       }
@@ -1086,6 +1099,30 @@ describe("the shared retry and failure paths, for decisions", () => {
     expect(await requestDoc(id)).toMatchObject({ state: "pending", version: 1 });
   });
 
+  it("undoes a half-written decision when it fails just after the decision's insert", async () => {
+    const member = await addMember(root, org, { role: "hr", permissions: [] });
+    // The hook reads the decision inside the transaction before failing it, which shows the
+    // failure came after the insert, not before it.
+    let seen: Document | null = null;
+    const failing = serviceWith({
+      afterDecisionInserted: async (requestId, decisions) => {
+        seen = await decisions.findOne({ requestId, stepIndex: 0 });
+        throw new Error("The connection was lost.");
+      },
+    });
+    const id = await requestOf(await addReport(), hrOnly);
+    await expect(
+      failing.decideHrStep(as(member), hrStep(id, 1, 0, "rejected"), {
+        ...http,
+        note: "Not this time.",
+      }),
+    ).rejects.toThrow("The connection was lost.");
+    expect(seen).toMatchObject({ stepIndex: 0, outcome: "rejected" });
+    expect(await decisionCount(member)).toBe(0);
+    expect(await written(id)).toEqual({ decisions: 0, notes: 0, audits: 0, events: 0 });
+    expect(await requestDoc(id)).toMatchObject({ state: "pending", version: 1 });
+  });
+
   it("fails closed when the database can't be reached, writing nothing (F15)", async () => {
     const cut = await db.connect("requests");
     const offline = createRequestService({ client: cut.client, database: db.name });
@@ -1115,14 +1152,15 @@ describe("the shared retry and failure paths, for decisions", () => {
   });
 });
 
-describe("the test-only decision hook", () => {
+describe("the test-only decision hooks", () => {
   const hook = async () => {};
 
-  it("is refused outside tests, when the service is created", () => {
+  it("are refused outside tests, when the service is created", () => {
     for (const environment of ["production", "development"]) {
       vi.stubEnv("NODE_ENV", environment);
       try {
         expect(() => serviceWith({ beforeDecisionWritten: hook })).toThrow(/test hook/);
+        expect(() => serviceWith({ afterDecisionInserted: hook })).toThrow(/test hook/);
         expect(() => serviceWith()).not.toThrow();
       } finally {
         vi.unstubAllEnvs();
@@ -1130,14 +1168,17 @@ describe("the test-only decision hook", () => {
     }
   });
 
-  it("is named by no application file but the request service", () => {
-    const source = join(process.cwd(), "src");
-    const files = readdirSync(source, { recursive: true, encoding: "utf8" })
-      .filter((file) => /\.(ts|tsx)$/.test(file) && !/\.test\.tsx?$/.test(file))
-      .filter((file) => readFileSync(join(source, file), "utf8").includes("beforeDecisionWritten"))
-      .map((file) => relative(process.cwd(), join(source, file)));
-    expect(files).toEqual(["src/lib/data/internal/privileged/request-service.ts"]);
-  });
+  it.each(["beforeDecisionWritten", "afterDecisionInserted"])(
+    "%s is named by no application file but the request service",
+    (name) => {
+      const source = join(process.cwd(), "src");
+      const files = readdirSync(source, { recursive: true, encoding: "utf8" })
+        .filter((file) => /\.(ts|tsx)$/.test(file) && !/\.test\.tsx?$/.test(file))
+        .filter((file) => readFileSync(join(source, file), "utf8").includes(name))
+        .map((file) => relative(process.cwd(), join(source, file)));
+      expect(files).toEqual(["src/lib/data/internal/privileged/request-service.ts"]);
+    },
+  );
 });
 
 describe("the service's methods", () => {

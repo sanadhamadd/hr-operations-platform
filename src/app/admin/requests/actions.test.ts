@@ -231,6 +231,8 @@ describe("HR's request actions", () => {
     ["not_authorized", { kind: "forbidden" }],
     ["rate_limited", { kind: "rate_limited" }],
     ["busy", { kind: "busy" }],
+    // HR moving on a step for someone who has left, from a page opened before they left.
+    ["requester_left", { kind: "requester_left" }],
     ["unavailable", { kind: "unavailable" }],
     ["invalid_input", { kind: "invalid", field: "reason", message: "Too long." }],
   ])("maps the service's %s to a result", async (code, result) => {

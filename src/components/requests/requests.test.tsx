@@ -104,7 +104,12 @@ describe("the decision forms", () => {
     expect(reason()).toContain('href="/auth/fresh?returnTo=x"');
     expect(reason()).toContain(resultWords.reauthenticate.replace("'", "&#x27;"));
     expect(resultWords.reauthenticate).toMatch(/type the note or reason again/);
-    expect([...refreshAfter].sort()).toEqual(["already_decided", "changed", "not_found"]);
+    expect([...refreshAfter].sort()).toEqual([
+      "already_decided",
+      "changed",
+      "not_found",
+      "requester_left",
+    ]);
   });
 
   it("after the page is read again, post the new version and keep what was typed", () => {

@@ -9,6 +9,7 @@ import { formAudiencesFor, matchesForm } from "../audience-match";
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import { formLimits } from "../migrations/0023-forms-and-requests";
+import { isHrRole } from "../roles";
 import type { ActingUser } from "./people-service";
 import { currentPeople, userIdPattern } from "./rules";
 import { inRequestTransaction, TransactionTimeLimit, type RequestTx } from "./transaction";
@@ -34,7 +35,8 @@ export class RequestServiceError extends Error {
       | "busy"
       | "rate_limited"
       | "already_decided"
-      | "changed",
+      | "changed"
+      | "requester_left",
     message: string,
     /** For invalid_input: the problem with each field, by key. Never the values given. */
     readonly problems?: Readonly<Record<string, ProblemCode>>,
@@ -537,10 +539,21 @@ type Dependencies = {
    */
   beforeDraftRemoved?: (draftId: string) => Promise<void>;
   /**
-   * Test-only: runs inside a decision's transaction just before its writes, so a test can force a
-   * write conflict there and see the retry leave one of each document. Refused outside tests.
+   * Test-only: runs inside a decision's transaction after its checks and its daily count, before
+   * the decision and the rest of its writes, so a test can force a write conflict or a failure
+   * there. Refused outside tests.
    */
   beforeDecisionWritten?: (requestId: string) => Promise<void>;
+  /**
+   * Test-only: runs inside a decision's transaction just after the decision itself is inserted,
+   * before its note, the request, the audit and the outbox, so a test can fail a half-written
+   * decision. It is given one read of the decisions, inside the transaction, so the test can see
+   * the insert had happened; it can write nothing. Refused outside tests.
+   */
+  afterDecisionInserted?: (
+    requestId: string,
+    decisions: Pick<RequestTx["requestDecisions"], "findOne">,
+  ) => Promise<void>;
 };
 
 export function createRequestService({
@@ -553,6 +566,7 @@ export function createRequestService({
   dailyDecisionLimit = defaultDailyDecisionLimit,
   beforeDraftRemoved,
   beforeDecisionWritten,
+  afterDecisionInserted,
 }: Dependencies): RequestService {
   assertRequestsClient(client, database);
   // The retry hooks are for tests alone: they are refused outside Vitest, so no application
@@ -562,6 +576,9 @@ export function createRequestService({
   }
   if (beforeDecisionWritten && process.env.NODE_ENV !== "test") {
     throw new Error("beforeDecisionWritten is a test hook and is refused outside tests.");
+  }
+  if (afterDecisionInserted && process.env.NODE_ENV !== "test") {
+    throw new Error("afterDecisionInserted is a test hook and is refused outside tests.");
   }
 
   /** One transaction. A duplicate key is passed on as it is, for `retried` to judge. */
@@ -653,8 +670,9 @@ export function createRequestService({
    * 5. ended, or the step already has its outcome: already_decided; the version, step or kind the
    *    page showed differ: changed;
    * 6. a skip: the requester must still be a current person (a leaver's request is closed, not
-   *    skipped: not_authorized) with no active manager (one who has decides: changed); the HR
-   *    step: not whoever decided the manager step, by account or by person;
+   *    skipped: requester_left, which only HR reaches, after the not_found check) with no active
+   *    manager (one who has decides: changed); the HR step: not whoever decided the manager step,
+   *    by account or by person;
    * 7. the daily limit, counted in the transaction;
    * 8. the decision at the current step (unique on request and step, so a withdraw, a close and a
    *    decision racing each other end with one outcome), its note, the request moved on
@@ -752,7 +770,7 @@ export function createRequestService({
                   (await managerEligibility(tx, request.requesterPersonId))?.personId,
                   member.personId,
                 )
-              : member.role === "hr");
+              : isHrRole(member.role));
           // The decider of this step may still hear "already decided" about their own outcome.
           if (!eligible && earlier?.deciderId !== member.authUserId) {
             fail("not_found", "No such request.");
@@ -779,7 +797,7 @@ export function createRequestService({
               { projection: { _id: 1 } },
             );
             if (!requesterNow) {
-              fail("not_authorized", "The requester has left; close the request instead.");
+              fail("requester_left", "The requester has left; close the request instead.");
             }
             if (await managerEligibility(tx, request.requesterPersonId)) {
               fail("changed", "The requester has an active manager, who decides this step.");
@@ -816,6 +834,9 @@ export function createRequestService({
             deciderPersonId: member.personId,
             sawVersion: binding.version,
             at,
+          });
+          await afterDecisionInserted?.(binding.requestId, {
+            findOne: (filter, options) => tx.requestDecisions.findOne(filter, options),
           });
           if (note !== null) {
             await tx.requestNotes.insertOne({
