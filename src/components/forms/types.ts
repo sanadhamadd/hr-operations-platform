@@ -35,4 +35,19 @@ export type DraftResult =
       values?: Answers;
     };
 
+/**
+ * What withdrawing a request answers when it doesn't go through; success opens the request again.
+ * changed and already_decided come with a fresh page, which shows where the request is now.
+ */
+export type WithdrawResult = {
+  kind:
+    | "changed"
+    | "already_decided"
+    | "not_found"
+    | "rate_limited"
+    | "busy"
+    | "unavailable"
+    | "forbidden";
+};
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
