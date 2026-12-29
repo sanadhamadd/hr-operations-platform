@@ -29,6 +29,7 @@ export const adminPortal: Portal = {
   homeHref: "/admin/inbox",
   navigation: [
     { href: "/admin/inbox", label: "HR Inbox" },
+    { href: "/admin/requests", label: "Requests" },
     { href: "/admin/people", label: "People" },
     { href: "/admin/policies", label: "Policies" },
     { href: "/admin/faq", label: "FAQ" },

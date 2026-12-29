@@ -18,8 +18,9 @@ import { describe, expect, it } from "vitest";
  *   exports alike) is classified: one whose name starts with a fresh-action prefix, in any case and
  *   with or without an Action suffix, must call requireHrAction with freshWithin set; any other
  *   must be listed in plainActionNames. An unclassified action fails;
- * - an action that calls a sensitive change (people-changes.ts's freshChanges) must ask for a code
- *   no older than that change allows, whatever its name: the change checks it again at run time;
+ * - an action that calls a sensitive change (people-changes.ts's freshChanges, or
+ *   request-changes.ts's requestFreshChanges) must ask for a code no older than that change
+ *   allows, whatever its name: the change checks it again at run time;
  * - an action under src/app checks the post's origin in its first statement and awaits
  *   requireHrAction in its second, before it reads anything else; an action of the employee portal
  *   (src/app/(employee)) awaits requireEmployeeAccess there instead.
@@ -71,6 +72,11 @@ export const freshActionPrefixes = [
   "confirmFaq",
   "merge",
   "split",
+  // HR's request changes: a decision, skip or close is read by the requester and ends or moves on
+  // their request, so each asks for a recent code, as other sensitive changes do.
+  "decideHrStep",
+  "skipManagerStep",
+  "closeRequest",
 ];
 
 /**
@@ -267,29 +273,45 @@ function moduleReferences(sf: ts.SourceFile) {
   return { statics, reExports, dynamics };
 }
 
-/** The windows of the sensitive changes, read from people-changes.ts's freshChanges table. */
-export function freshWindowsIn(source: string): Map<string, number> {
+/** The seconds a window named by the session's shared constant stands for. */
+const sharedWindows: Record<string, number> = { sensitiveChangeFreshSeconds: 300 };
+
+/** The tables of sensitive changes' windows, by module. */
+const windowTables = [
+  { file: "src/lib/data/access/people-changes.ts", table: "freshChanges" },
+  { file: "src/lib/data/access/request-changes.ts", table: "requestFreshChanges" },
+] as const;
+
+/**
+ * The windows of the sensitive changes, read from a module's table (people-changes.ts's
+ * freshChanges by default). A window is a number, or the session's shared constant.
+ */
+export function freshWindowsIn(
+  source: string,
+  { file, table: tableName }: (typeof windowTables)[number] = windowTables[0],
+): Map<string, number> {
   const windows = new Map<string, number>();
-  const sf = parse("src/lib/data/access/people-changes.ts", source);
+  const sf = parse(file, source);
   for (const node of descendants(sf)) {
     if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name)) continue;
-    if (node.name.text !== "freshChanges") continue;
+    if (node.name.text !== tableName) continue;
     const table = descendants(node).find(ts.isObjectLiteralExpression);
     for (const property of table?.properties ?? []) {
-      if (
-        ts.isPropertyAssignment(property) &&
-        ts.isIdentifier(property.name) &&
-        ts.isNumericLiteral(property.initializer)
-      ) {
-        windows.set(property.name.text, Number(property.initializer.text));
+      if (!ts.isPropertyAssignment(property) || !ts.isIdentifier(property.name)) continue;
+      const value = property.initializer;
+      if (ts.isNumericLiteral(value)) windows.set(property.name.text, Number(value.text));
+      else if (ts.isIdentifier(value) && Object.hasOwn(sharedWindows, value.text)) {
+        windows.set(property.name.text, sharedWindows[value.text]!);
       }
     }
   }
   return windows;
 }
 
-const freshWindows = freshWindowsIn(
-  readFileSync(join(root, "src/lib/data/access/people-changes.ts"), "utf8"),
+const freshWindows = new Map(
+  windowTables.flatMap((table) => [
+    ...freshWindowsIn(readFileSync(join(root, table.file), "utf8"), table),
+  ]),
 );
 
 /** The freshWithin an action asks requireHrAction for, in seconds, when the scan can tell. */
@@ -304,11 +326,13 @@ function askedWindow(node: ts.Node, windows: Map<string, number>): number | null
       if (property.name.text !== "freshWithin") continue;
       const value = property.initializer;
       if (ts.isNumericLiteral(value)) return Number(value.text);
-      if (ts.isIdentifier(value) && value.text === "sensitiveChangeFreshSeconds") return 300;
+      if (ts.isIdentifier(value) && Object.hasOwn(sharedWindows, value.text)) {
+        return sharedWindows[value.text]!;
+      }
       if (
         ts.isPropertyAccessExpression(value) &&
         ts.isIdentifier(value.expression) &&
-        value.expression.text === "freshChanges"
+        windowTables.some(({ table }) => table === (value.expression as ts.Identifier).text)
       ) {
         return windows.get(value.name.text) ?? null;
       }
@@ -686,6 +710,22 @@ describe("the action scan (fixtures)", () => {
     expect(found).toContain(
       `${appFile}: ${name} asks for no code as recent as ${call.split("(")[0]} needs`,
     );
+  });
+
+  it("reads the windows of HR's request changes from request-changes.ts", () => {
+    const table = freshWindowsIn(
+      readFileSync(join(root, "src/lib/data/access/request-changes.ts"), "utf8"),
+      windowTables[1],
+    );
+    expect(Object.fromEntries(table)).toEqual({
+      decideHrStep: 300,
+      skipManagerStep: 300,
+      closeRequest: 300,
+    });
+    for (const name of ["decideHrStepAction", "skipManagerStepAction", "closeRequestAction"]) {
+      expect(classifyAction(name)).toBe("fresh");
+    }
+    expect(classifyAction("decideManagerStepAction")).toBe("plain");
   });
 
   it("covers every sensitive name the session documents", () => {

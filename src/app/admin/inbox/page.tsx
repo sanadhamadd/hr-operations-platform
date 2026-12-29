@@ -1,9 +1,15 @@
 import type { Metadata } from "next";
 
-import { FaqsToReview, OpenQuestions, UnhelpfulAnswers } from "@/components/inbox/inbox-queues";
+import {
+  FaqsToReview,
+  OpenQuestions,
+  RequestsToDecide,
+  UnhelpfulAnswers,
+} from "@/components/inbox/inbox-queues";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
 import { unhelpfulFaqIds } from "@/lib/data/access/analytics";
+import { hrQueue } from "@/lib/data/access/approvals";
 import { listFaqsForHr, type FaqListing } from "@/lib/data/access/faqs";
 import { questionGroups } from "@/lib/data/access/questions";
 
@@ -40,7 +46,8 @@ async function unhelpful(caps: Capabilities, faqs: FaqListing[]): Promise<FaqLis
 export default async function InboxPage() {
   const { capabilities } = await requireHrAccess();
 
-  const [groups, toReview, faqs] = await Promise.all([
+  const [requests, groups, toReview, faqs] = await Promise.all([
+    orNull(hrQueue(capabilities)),
     orNull(questionGroups(capabilities, { state: "open" })),
     orNull(listFaqsForHr(capabilities, { status: "needs_review" })),
     orNull(listFaqsForHr(capabilities)),
@@ -55,6 +62,7 @@ export default async function InboxPage() {
         title="HR Inbox"
         description="Work that needs attention from the HR team, gathered in one place."
       />
+      <RequestsToDecide queue={requests} />
       <OpenQuestions groups={groups} />
       <FaqsToReview faqs={items(toReview)} />
       <UnhelpfulAnswers
