@@ -440,6 +440,44 @@ describe("audiencesLost", () => {
   });
 });
 
+describe("formOptions", () => {
+  const long = `${"A very long form title that goes on ".repeat(3)}and on`.slice(0, 120);
+  const listed = [
+    { id: "64b7f0c2a1b2c3d4e5f60750", slug: "leave-request", title: "Leave request" },
+    { id: "64b7f0c2a1b2c3d4e5f60751", slug: "leave-request-2027", title: " Leave  Request" },
+    { id: "64b7f0c2a1b2c3d4e5f60752", slug: "equipment", title: "Equipment" },
+    { id: "64b7f0c2a1b2c3d4e5f60753", slug: "long-a", title: long },
+    { id: "64b7f0c2a1b2c3d4e5f60754", slug: "long-b", title: long },
+  ];
+
+  it("adds the short name only to titles that read the same, keeping each form's id", async () => {
+    const { formOptions } = await import("./shared");
+    expect(formOptions(listed)).toEqual([
+      {
+        value: listed[0]!.id,
+        label: "Leave request (leave-request)",
+        shortName: "leave-request",
+      },
+      {
+        value: listed[1]!.id,
+        label: " Leave  Request (leave-request-2027)",
+        shortName: "leave-request-2027",
+      },
+      { value: listed[2]!.id, label: "Equipment" },
+      { value: listed[3]!.id, label: `${long} (long-a)`, shortName: "long-a" },
+      { value: listed[4]!.id, label: `${long} (long-b)`, shortName: "long-b" },
+    ]);
+  });
+
+  it("leaves titles that don't clash as they are", async () => {
+    const { formOptions } = await import("./shared");
+    const distinct = [listed[0]!, listed[2]!, listed[3]!];
+    expect(formOptions(distinct)).toEqual(
+      distinct.map((form) => ({ value: form.id, label: form.title })),
+    );
+  });
+});
+
 describe("the editor's links to merge and split", () => {
   it("appear for an FAQ that can be merged or split, and not once merged", async () => {
     const markup = await html(edit);

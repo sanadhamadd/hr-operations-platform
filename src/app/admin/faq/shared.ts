@@ -1,4 +1,5 @@
-import type { LinkedSectionView, Option, SectionOption } from "@/components/faq/labels";
+import type { FormOption, LinkedSectionView, Option, SectionOption } from "@/components/faq/labels";
+import { clashingTitles } from "@/lib/forms/titles";
 
 /*
  * Shaping for the FAQ pages. Nothing here reads data: each page reads what it shows after its own
@@ -19,9 +20,19 @@ export function departmentOptions(departments: readonly { id: string; name: stri
   return departments.map((department) => ({ value: department.id, label: department.name }));
 }
 
-/** The active forms an FAQ may link, by title, valued by id. */
-export function formOptions(forms: readonly { id: string; title: string }[]): Option[] {
-  return forms.map((form) => ({ value: form.id, label: form.title }));
+/**
+ * The active forms an FAQ may link, by title, valued by id. Two titles that read the same each
+ * carry the form's slug, in the label and as its short name, so HR can tell which is which.
+ */
+export function formOptions(
+  forms: readonly { id: string; slug: string; title: string }[],
+): FormOption[] {
+  const clashes = clashingTitles(forms.map((form) => ({ key: form.id, title: form.title })));
+  return forms.map((form) =>
+    clashes(form.title)
+      ? { value: form.id, label: `${form.title} (${form.slug})`, shortName: form.slug }
+      : { value: form.id, label: form.title },
+  );
 }
 
 /**
