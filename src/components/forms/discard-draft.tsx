@@ -7,7 +7,12 @@ import styles from "./forms.module.css";
 
 type Action = (previous: DraftResult | null, form: FormData) => Promise<DraftResult>;
 
+/** A discard cut off by an outage may or may not have removed the draft. */
+export const discardUnknownWords =
+  "The draft may not have been discarded. Reload the page to see whether it's still there.";
+
 const refusedWords: Partial<Record<DraftResult["kind"], string>> = {
+  unavailable: discardUnknownWords,
   conflict: "This draft changed in another window. Reload the page and try again.",
   forbidden: "This page was opened from another site. Reload it and try again.",
 };

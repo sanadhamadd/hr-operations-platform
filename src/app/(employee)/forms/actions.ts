@@ -103,9 +103,11 @@ export async function saveDraftAction(_previous: unknown, form: FormData): Promi
     ));
   } catch (error) {
     const refused = refusal(error, "submit");
-    return refused.kind === "invalid"
-      ? { ...refused, draft, halfRanges, ...values() }
-      : ({ ...refused, draft, ...values() } as DraftResult);
+    if (refused.kind === "invalid") return { ...refused, draft, halfRanges, ...values() };
+    // The save went through, but a submit cut off by an outage may have gone through too: the
+    // page says so rather than that it failed. Trying again from this page sends no second request.
+    const kind = refused.kind === "unavailable" ? "unconfirmed" : refused.kind;
+    return { ...refused, kind, draft, ...values() } as DraftResult;
   }
   // Outside the try: a redirect ends the action by throwing.
   redirect(`/requests/${requestId}`);

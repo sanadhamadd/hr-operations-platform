@@ -12,6 +12,9 @@ export type DraftState = { version: number };
  * that followed was refused, so the next save isn't a conflict. Once the post has been read,
  * `values` holds the answers as the member posted them, their own words, so the form shows them
  * again: React resets a form after its action, and the page's saved answers are a load behind.
+ * When the records can't be reached partway through a write, its result is unknown: unavailable
+ * means the answers may not have been saved, and unconfirmed means they were saved but the submit
+ * that followed may or may not have gone through.
  */
 export type DraftResult =
   | { kind: "saved"; draft: DraftState; halfRanges: string[]; values: Answers }
@@ -30,6 +33,7 @@ export type DraftResult =
         | "rate_limited"
         | "busy"
         | "unavailable"
+        | "unconfirmed"
         | "forbidden";
       draft?: DraftState;
       values?: Answers;
