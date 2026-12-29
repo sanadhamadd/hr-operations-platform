@@ -7,10 +7,14 @@ import { assertCapabilities, DataUnavailable, type Capabilities } from "../inter
 import {
   requestService,
   RequestServiceError,
+  type CloseBinding,
   type DecisionBinding,
   type DecisionOptions,
   type Draft,
   type DraftListing,
+  type ReasonOptions,
+  type SkipBinding,
+  type WithdrawBinding,
 } from "../internal/privileged/request-service";
 import { actingUserFor } from "./acting-user";
 
@@ -98,7 +102,11 @@ export async function submitDraft(
  */
 
 /** How recent the code behind an HR request change must be, in seconds. */
-export const requestFreshChanges = Object.freeze({ decideHrStep: sensitiveChangeFreshSeconds });
+export const requestFreshChanges = Object.freeze({
+  decideHrStep: sensitiveChangeFreshSeconds,
+  skipManagerStep: sensitiveChangeFreshSeconds,
+  closeRequest: sensitiveChangeFreshSeconds,
+});
 
 /** A manager approves or rejects the manager step of a request from someone they manage now. */
 export async function decideManagerStep(
@@ -123,6 +131,52 @@ export async function decideHrStep(
     throw new RequestChangeRefused("not_authorized", "Only HR members decide the HR step.");
   }
   return change(() => requestService().decideHrStep(user, binding, options));
+}
+
+/*
+ * Endings. The requester withdraws their own pending request with their session alone, as they
+ * submitted it. HR skips a manager step that has no active manager, or closes a request, with a
+ * recent code and a reason the requester reads, so the page says so beside the field.
+ */
+
+/** The requester withdraws their own pending request, bound to the version their page showed. */
+export async function withdrawRequest(
+  caps: Capabilities,
+  binding: WithdrawBinding,
+  options: { requestId: string },
+) {
+  const user = actorFor(caps);
+  return change(() => requestService().withdraw(user, binding, options));
+}
+
+/** An HR member moves on a manager step that has no active manager, with a recent code. */
+export async function skipManagerStep(
+  proof: FreshProof,
+  caps: Capabilities,
+  binding: SkipBinding,
+  options: ReasonOptions,
+) {
+  const user = actorFor(caps);
+  assertFreshProof(proof, caps, requestFreshChanges.skipManagerStep);
+  if (!caps.isHr) {
+    throw new RequestChangeRefused("not_authorized", "Only HR members skip a manager step.");
+  }
+  return change(() => requestService().skipManagerStep(user, binding, options));
+}
+
+/** An HR member closes a pending request that isn't their own, with a recent code. */
+export async function closeRequest(
+  proof: FreshProof,
+  caps: Capabilities,
+  binding: CloseBinding,
+  options: ReasonOptions,
+) {
+  const user = actorFor(caps);
+  assertFreshProof(proof, caps, requestFreshChanges.closeRequest);
+  if (!caps.isHr) {
+    throw new RequestChangeRefused("not_authorized", "Only HR members close a request.");
+  }
+  return change(() => requestService().closeRequest(user, binding, options));
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

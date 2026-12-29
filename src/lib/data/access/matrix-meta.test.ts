@@ -71,6 +71,9 @@ const writeModules: Record<string, readonly string[]> = {
     "submitDraft",
     "decideManagerStep",
     "decideHrStep",
+    "withdrawRequest",
+    "skipManagerStep",
+    "closeRequest",
   ],
 };
 /**
