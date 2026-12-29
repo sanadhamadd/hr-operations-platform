@@ -41,8 +41,9 @@ const constantModules = ["read-limits"];
  * HR's changes, each through the people service, and tests/data/access/people-changes.test.ts
  * checks each one for every viewer kind. policy-changes and faq-changes make HR's changes to
  * policies and FAQs through the content service, and their own tests check who may make each.
- * request-changes reads and changes a member's own drafts through the request service, which
- * decides in its transaction what is theirs; its own test checks each call and refusal.
+ * request-changes reads and changes a member's own drafts, and decides a request's steps, through
+ * the request service, which decides in its transaction what is theirs and who may decide; its own
+ * test checks each call and refusal.
  */
 const writeModules: Record<string, readonly string[]> = {
   "password-expiry": ["consumePasswordExpiry"],
@@ -62,7 +63,15 @@ const writeModules: Record<string, readonly string[]> = {
   ],
   "policy-changes": ["createPolicy", "savePolicyDraft", "publishPolicy", "discardPolicyDraft"],
   "faq-changes": ["createFaq", "editFaq", "restoreFaq", "confirmFaq", "mergeFaq", "splitFaq"],
-  "request-changes": ["myDraft", "myDrafts", "saveDraft", "discardDraft", "submitDraft"],
+  "request-changes": [
+    "myDraft",
+    "myDrafts",
+    "saveDraft",
+    "discardDraft",
+    "submitDraft",
+    "decideManagerStep",
+    "decideHrStep",
+  ],
 };
 /**
  * Modules that read nothing and hold a rule the access modules share, with exactly the functions

@@ -1,11 +1,14 @@
 import "server-only";
 
+import { assertFreshProof, sensitiveChangeFreshSeconds, type FreshProof } from "@/lib/auth/session";
 import type { ProblemCode } from "@/lib/forms/validate";
 
 import { assertCapabilities, DataUnavailable, type Capabilities } from "../internal/policy";
 import {
   requestService,
   RequestServiceError,
+  type DecisionBinding,
+  type DecisionOptions,
   type Draft,
   type DraftListing,
 } from "../internal/privileged/request-service";
@@ -85,6 +88,41 @@ export async function submitDraft(
 ) {
   const user = actorFor(caps);
   return change(() => requestService().submit(user, input, options));
+}
+
+/*
+ * Decisions on someone else's request. A manager decides with their session alone: managers have
+ * no second factor. An HR decision needs a recent code, as other sensitive changes do. The service
+ * decides who may act, in its transaction. A note given with a decision is shown to the requester,
+ * so the page says so beside the field.
+ */
+
+/** How recent the code behind an HR request change must be, in seconds. */
+export const requestFreshChanges = Object.freeze({ decideHrStep: sensitiveChangeFreshSeconds });
+
+/** A manager approves or rejects the manager step of a request from someone they manage now. */
+export async function decideManagerStep(
+  caps: Capabilities,
+  binding: DecisionBinding,
+  options: DecisionOptions,
+) {
+  const user = actorFor(caps);
+  return change(() => requestService().decideManagerStep(user, binding, options));
+}
+
+/** An HR member approves or rejects the HR step, with a recent code. */
+export async function decideHrStep(
+  proof: FreshProof,
+  caps: Capabilities,
+  binding: DecisionBinding,
+  options: DecisionOptions,
+) {
+  const user = actorFor(caps);
+  assertFreshProof(proof, caps, requestFreshChanges.decideHrStep);
+  if (!caps.isHr) {
+    throw new RequestChangeRefused("not_authorized", "Only HR members decide the HR step.");
+  }
+  return change(() => requestService().decideHrStep(user, binding, options));
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
