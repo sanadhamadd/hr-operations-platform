@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { FreshProofExpired } from "@/lib/auth/fresh-code";
+
 vi.mock("server-only", () => ({}));
 
 // The request's headers, as the browser sent them; only origin, host and sec-fetch-site are read.
@@ -301,6 +303,30 @@ describe("a refused change", () => {
     expect(JSON.parse(logged[0]!)).toMatchObject({ action: "editFaq", outcome: code });
     expect(logged[0]).not.toContain("Nope.");
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it.each(kinds)(
+    "%s asks for a new code when the code runs out after the session's check",
+    async (name, change) => {
+      requireHrAction.mockResolvedValueOnce({
+        response: NextResponse.json({ error: "reauthenticate" }, { status: 403 }),
+      });
+      const asked = await action(name)(null, form(valid[name]!));
+      fns[change].mockImplementationOnce(async () => {
+        throw new FreshProofExpired(requireHrAction.mock.calls.at(-1)![0].returnTo);
+      });
+      const ranOut = await action(name)(null, form(valid[name]!));
+      expect(ranOut).toEqual(asked);
+      expect(ranOut).toMatchObject({ kind: "reauthenticate" });
+      expect(revalidatePath).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still says unavailable for a proof refused for anything but its age", async () => {
+    fns.editFaq.mockRejectedValue(new TypeError("The fresh proof belongs to another account."));
+    expect(await action("editFaqAction")(null, form(valid.editFaqAction!))).toEqual({
+      kind: "unavailable",
+    });
   });
 
   it("an unexpected failure is unavailable, and nothing of it reaches the form", async () => {

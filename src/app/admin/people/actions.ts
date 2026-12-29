@@ -22,7 +22,13 @@ import {
   updateOrganisation,
 } from "@/lib/data/access/people-changes";
 
-import { formPage, logAction, sameOriginAction, toGateResult } from "./action-gate";
+import {
+  expiredCodeResult,
+  formPage,
+  logAction,
+  sameOriginAction,
+  toGateResult,
+} from "./action-gate";
 import { actionFields, readFields, type ActionResult } from "./action-results";
 
 /*
@@ -168,6 +174,8 @@ async function run<T>(
       logAction(action, error.code, error.requestId ?? requestId);
       return refusal(error, requestId);
     }
+    const expired = expiredCodeResult(error);
+    if (expired) return refused(action, expired);
     logAction(action, "failed", requestId);
     return { kind: "unavailable" };
   }

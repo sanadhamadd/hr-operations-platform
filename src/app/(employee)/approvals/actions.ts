@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { revalidatePath } from "next/cache";
 
-import { toGateResult } from "@/app/admin/people/action-gate";
+import { expiredCodeResult, toGateResult } from "@/app/admin/people/action-gate";
 import { readFields } from "@/app/admin/people/action-results";
 import {
   bindingOf,
@@ -95,6 +95,11 @@ export async function decideManagerStepAction(
         };
       }
       return refusalOf(error.code, error.message, "note");
+    }
+    const expired = expiredCodeResult(error);
+    if (expired) {
+      log("refused", requestId);
+      return fromGate(await expired);
     }
     log("failed", requestId);
     return { kind: "unavailable" };

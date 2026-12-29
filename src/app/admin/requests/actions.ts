@@ -22,7 +22,12 @@ import {
   skipManagerStep,
 } from "@/lib/data/access/request-changes";
 
-import { logAction, sameOriginAction, toGateResult } from "../people/action-gate";
+import {
+  expiredCodeResult,
+  logAction,
+  sameOriginAction,
+  toGateResult,
+} from "../people/action-gate";
 import { readFields } from "../people/action-results";
 
 /*
@@ -63,6 +68,11 @@ async function run(
     if (error instanceof RequestChangeRefused) {
       logAction(action, error.code, requestId);
       return refusalOf(error.code, error.message, action === "decideHrStep" ? "note" : "reason");
+    }
+    const expired = expiredCodeResult(error);
+    if (expired) {
+      logAction(action, "refused", requestId);
+      return fromGate(await expired);
     }
     logAction(action, "failed", requestId);
     return { kind: "unavailable" };

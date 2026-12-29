@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import type { NextResponse } from "next/server";
 
 import { requestPathHeader, safeReturnTo } from "@/lib/auth/redirect";
+import { FreshProofExpired, freshCodeNeeded } from "@/lib/auth/fresh-code";
 import { freshChallengePath } from "@/lib/auth/two-factor";
 
 import type { ActionResult } from "./action-results";
@@ -68,6 +69,15 @@ export async function toGateResult(
     return { kind: "reauthenticate", to: freshChallengePath(await postedFrom(returnTo)) };
   }
   return { kind: "forbidden" };
+}
+
+/**
+ * A change's error as the session's refusal when the code ran out after the session checked it, so
+ * the member is asked for a new code rather than told the records are unavailable; otherwise null.
+ */
+export function expiredCodeResult(error: unknown): Promise<ActionResult> | null {
+  if (!(error instanceof FreshProofExpired)) return null;
+  return toGateResult(freshCodeNeeded(error.returnTo), error.returnTo);
 }
 
 /** One log line for a refused or failed action: its name, the outcome and the request id only. */
