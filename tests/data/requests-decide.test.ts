@@ -23,6 +23,7 @@ import {
 import { addressChange, leaveRequest } from "@/lib/forms/samples";
 
 import { addMember, addOrg, useAppDatabase, type Org } from "./access/fixtures";
+import { expectReconciled } from "./request-fixtures";
 import type { TestDatabase } from "./support";
 
 vi.mock("server-only", () => ({}));
@@ -264,6 +265,8 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  // Every request these tests made is backed by its decisions and audit events.
+  if (db) await expectReconciled(await db.as("admin"));
   await db?.drop();
 });
 
