@@ -23,6 +23,7 @@ import {
   namedAudiences,
   noForm,
   type LinkedSectionView,
+  type FormOption,
   type Option,
   type SectionOption,
 } from "./labels";
@@ -62,7 +63,7 @@ export type FaqContent = {
  * The picker's choices: no form, then the active forms by title. A linked form that is no longer
  * active is kept as a choice, so saving an unrelated change keeps it rather than clearing it.
  */
-export function formChoices(forms: readonly Option[], linked: string | null): Option[] {
+export function formChoices(forms: readonly FormOption[], linked: string | null): FormOption[] {
   const none = { value: noForm, label: "No form" };
   const kept =
     linked !== null && !forms.some((form) => form.value === linked)
@@ -116,8 +117,8 @@ export function FaqEditor({
   initial: FaqContent;
   departments: readonly Option[];
   sections: readonly SectionOption[];
-  /** The active forms HR may link, as id and title. */
-  forms: readonly Option[];
+  /** The active forms HR may link, as id and title, with a short name where titles clash. */
+  forms: readonly FormOption[];
 }) {
   const editing = id !== undefined && version !== undefined;
   const [result, submit, pending] = useActionState(
@@ -131,6 +132,10 @@ export function FaqEditor({
   const [links, setLinks] = useState<LinkedSectionView[]>([...initial.linkedSections]);
   const [chosen, setChosen] = useState("");
   const [linkedForm, setLinkedForm] = useState(initial.linkedForm ?? noForm);
+  const choices = formChoices(forms, initial.linkedForm);
+  // A long title is cut off in the closed list, so the chosen form's short name, shown only when
+  // its title reads like another's, is said below it too.
+  const chosenShortName = choices.find((option) => option.value === linkedForm)?.shortName;
   const [reason, setReason] = useState("");
   const page = editing ? faqPage(id) : "/admin/faq/new";
   useDone(result, (done) =>
@@ -287,14 +292,18 @@ export function FaqEditor({
           id="faq-form"
           name="linkedForm"
           value={linkedForm}
+          aria-describedby={chosenShortName ? "faq-form-short-name" : undefined}
           onChange={(event) => setLinkedForm(event.target.value)}
         >
-          {formChoices(forms, initial.linkedForm).map((option) => (
+          {choices.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>
           ))}
         </select>
+        {chosenShortName ? (
+          <p id="faq-form-short-name">Short name of the chosen form: {chosenShortName}</p>
+        ) : null}
         <p>Members see the link only if the form is for them.</p>
       </div>
       {editing ? (

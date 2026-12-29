@@ -5,6 +5,12 @@
 
 export type Option = { value: string; label: string };
 
+/**
+ * A form HR may link. `shortName` is set only when another form's title reads the same, so the
+ * two can be told apart: it is the form's slug.
+ */
+export type FormOption = Option & { shortName?: string };
+
 /** A policy section an FAQ may link to, from the policy's current published version. */
 export type SectionOption = { policyId: string; sectionId: string; label: string };
 
