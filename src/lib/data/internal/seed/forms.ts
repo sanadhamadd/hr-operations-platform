@@ -25,24 +25,46 @@ import {
 /** The forms a new installation starts with: synthetic examples, not real HR processes. */
 export const seedForms: readonly FormDefinition[] = [leaveRequest, equipmentRequest, addressChange];
 
-/** What the seed command did with one form: published it, or skipped it as retired. */
-export type SeedResult = PublishResult | { slug: string; outcome: "skipped_retired" };
+/**
+ * What the seed command did with one form: published it, skipped it as retired, or couldn't set it
+ * up, with the publisher's reason, whose words hold no value.
+ */
+export type SeedResult =
+  | PublishResult
+  | { slug: string; outcome: "skipped_retired" }
+  | { slug: string; outcome: "failed"; reason: string };
 
 /**
  * Publishes every seed form, in order, and reports what happened to each. A retired form is
- * skipped, never made active again: someone retired it on purpose.
+ * skipped, never made active again: someone retired it on purpose. A form the publisher refuses,
+ * for example one whose audience names a department since deleted, is reported and the rest are
+ * still set up. Any other error, the database's included, stops the run.
  */
-export async function publishSeedForms(publisher: FormPublisher): Promise<SeedResult[]> {
+export async function publishSeedForms(
+  publisher: FormPublisher,
+  forms: readonly FormDefinition[] = seedForms,
+): Promise<SeedResult[]> {
   const results: SeedResult[] = [];
-  for (const definition of seedForms) {
+  for (const definition of forms) {
     try {
       results.push(await publisher.publish(definition));
     } catch (error) {
-      if (!(error instanceof FormPublisherError) || error.code !== "retired") throw error;
-      results.push({ slug: definition.slug, outcome: "skipped_retired" });
+      if (!(error instanceof FormPublisherError)) throw error;
+      results.push(
+        error.code === "retired"
+          ? { slug: definition.slug, outcome: "skipped_retired" }
+          : { slug: definition.slug, outcome: "failed", reason: error.message },
+      );
     }
   }
   return results;
+}
+
+/** The closing line when some seed forms couldn't be set up, or null when all were. */
+export function seedFailures(results: readonly SeedResult[]): string | null {
+  const failed = results.filter((result) => result.outcome === "failed").map(({ slug }) => slug);
+  if (failed.length === 0) return null;
+  return `${failed.length} of ${results.length} sample forms couldn't be set up: ${failed.join(", ")}.`;
 }
 
 /** Makes the retired seed form with `slug` active again, as its sample defines it now. */
@@ -82,6 +104,7 @@ const outcomeWords: Record<PublishResult["outcome"], string> = {
   created: "published as version 1",
   new_version: "published as a new version",
   reactivated: "made active again",
+  already_active: "already active, nothing changed",
   unchanged: "unchanged",
 };
 
@@ -121,6 +144,7 @@ export function seedLine(result: SeedResult): string {
   if (result.outcome === "skipped_retired") {
     return `${result.slug}: skipped, it is retired (reactivate <slug> makes it active again).`;
   }
+  if (result.outcome === "failed") return `${result.slug}: couldn't be set up. ${result.reason}`;
   return `${result.slug}: ${outcomeWords[result.outcome]} (version ${result.number}).`;
 }
 
@@ -148,7 +172,13 @@ async function main(args: string[]): Promise<void> {
       console.log(seedLine(await reactivateSeedForm(publisher, parsed.slug)));
       return;
     }
-    for (const result of await publishSeedForms(publisher)) console.log(seedLine(result));
+    const results = await publishSeedForms(publisher);
+    for (const result of results) console.log(seedLine(result));
+    const failures = seedFailures(results);
+    if (failures) {
+      console.error(failures);
+      process.exitCode = 1;
+    }
   } finally {
     await client.close();
   }
