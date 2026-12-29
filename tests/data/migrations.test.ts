@@ -31,6 +31,10 @@ import {
 } from "@/lib/data/internal/migrations/0018-question-vectors";
 import { analyticsIndexesMigration } from "@/lib/data/internal/migrations/0022-analytics-indexes";
 import { formsAndRequestsMigration } from "@/lib/data/internal/migrations/0023-forms-and-requests";
+import {
+  requestQueueIndexMigration,
+  requestQueueIndexName,
+} from "@/lib/data/internal/migrations/0025-request-queue-index";
 import { storedVector } from "@/lib/data/internal/privileged/question-service";
 
 import { idFactory } from "./access/fixtures";
@@ -204,7 +208,7 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -223,7 +227,7 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -240,7 +244,7 @@ describe("migration 8", () => {
 
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     ]);
   });
 });
@@ -285,7 +289,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -342,7 +346,7 @@ describe("migration 13", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+      applied: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
     });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
@@ -949,7 +953,9 @@ describe("migration 22", () => {
       },
     ];
     await questions.insertMany(before as never);
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [22, 23, 24] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
+      applied: [22, 23, 24, 25],
+    });
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [] });
     await analyticsIndexesMigration.up(db.root);
     expect((await questions.indexes()).map((index) => index.name).sort()).toEqual([
@@ -1295,7 +1301,10 @@ describe("migration 23", () => {
   });
 
   it("indexes the queues and lookups, and deletes by TTL only drafts, answers, notes and counts", async () => {
-    const db = await freshDatabase("request_indexes", migrations);
+    const db = await freshDatabase(
+      "request_indexes",
+      migrations.filter((migration) => migration.id <= 23),
+    );
     const names = async (name: string) =>
       (await db.root.collection(name).indexes()).map((index) => index.name).sort();
     const ttl = async (name: string) =>
@@ -1364,7 +1373,7 @@ describe("migration 23", () => {
     await expect(audit.insertOne(event("request", uuid(40)))).rejects.toMatchObject(refused);
     await audit.insertOne(event("question_group", uuid(6)));
 
-    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [23, 24] });
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [23, 24, 25] });
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [] });
     await formsAndRequestsMigration.up(db.root);
 
@@ -1373,6 +1382,71 @@ describe("migration 23", () => {
     await audit.insertOne(event("question_group", uuid(7)));
     await expect(audit.insertOne(event("draft", uuid(40)))).rejects.toMatchObject(refused);
     expect(await audit.countDocuments()).toBe(4);
+  });
+});
+
+describe("migration 25", () => {
+  const requestIndexes = async (db: Db) =>
+    (await db.collection(collections.requests).indexes())
+      .map((index) => [index.name, index.key])
+      .sort();
+  const queueIndexes = (names: string[]) =>
+    names.filter((name) => name.startsWith("currentKind_submittedAt"));
+
+  /** The database as the migration sees it, except that dropping an index stops the run. */
+  function stoppedBeforeTheDrop(db: Db): Db {
+    const bound = <T extends object>(target: T, value: unknown) =>
+      typeof value === "function" ? value.bind(target) : value;
+    return new Proxy(db, {
+      get(target, property) {
+        if (property !== "collection") return bound(target, Reflect.get(target, property));
+        return (name: string) => {
+          const collection = target.collection(name);
+          return new Proxy(collection, {
+            get(inner, key) {
+              if (key === "dropIndex") {
+                return async () => {
+                  throw new Error("stopped");
+                };
+              }
+              return bound(inner, Reflect.get(inner, key));
+            },
+          });
+        };
+      },
+    });
+  }
+
+  it("replaces HR's queue index with one holding the id tie-break, and changes nothing again", async () => {
+    const db = await freshDatabase("request_queue_index", migrations);
+    const after = await requestIndexes(db.admin);
+    expect(after).toContainEqual([
+      requestQueueIndexName,
+      { currentKind: 1, submittedAt: 1, _id: 1 },
+    ]);
+    expect(queueIndexes(after.map(([name]) => String(name)))).toEqual([requestQueueIndexName]);
+    await requestQueueIndexMigration.up(db.admin);
+    expect(await requestIndexes(db.admin)).toEqual(after);
+  });
+
+  it("creates the new index before dropping the old, and finishes when run after a stop between", async () => {
+    const db = await freshDatabase(
+      "request_queue_resume",
+      migrations.filter((migration) => migration.id <= 24),
+    );
+    const names = async () =>
+      queueIndexes((await requestIndexes(db.admin)).map(([name]) => String(name)));
+    expect(await names()).toEqual(["currentKind_submittedAt"]);
+
+    await expect(requestQueueIndexMigration.up(stoppedBeforeTheDrop(db.admin))).rejects.toThrow(
+      "stopped",
+    );
+    // Stopped between the two: both are there, so the queue was never without one.
+    expect(await names()).toEqual(["currentKind_submittedAt", requestQueueIndexName]);
+
+    await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [25] });
+    expect(await names()).toEqual([requestQueueIndexName]);
+    expect(await recordedIds(db.admin)).toContain(25);
   });
 });
 

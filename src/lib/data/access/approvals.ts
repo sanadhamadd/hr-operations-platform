@@ -100,9 +100,10 @@ export type RequestForDecision = {
 /** Requests on one page of a queue. */
 export const queuePageSize = 50;
 /**
- * The manager steps HR's queue checks for "needs a manager", oldest first. A pending manager step
- * past this many is listed by the manager queue of whoever manages its requester, and shows here
- * once older ones end.
+ * The manager steps one read of HR's queue checks for "needs a manager", oldest first. The queue
+ * reads them a batch at a time, from where the last batch ended, until its page is settled: more
+ * than a page of them are stranded, they are past the last on a page of HR steps, or none is left.
+ * So none is missed, however many come before it.
  */
 export const managerStepScanLimit = 500;
 
@@ -229,6 +230,12 @@ async function standingOf(requesterPersonIds: unknown[]): Promise<Standing> {
   };
 }
 
+/** Both standings together: a requester is in a set if either has them. */
+const joined = (a: Standing, b: Standing): Standing => ({
+  needing: new Set([...a.needing, ...b.needing]),
+  left: new Set([...a.left, ...b.left]),
+});
+
 /** The distinct requester person ids of these rows. */
 const requestersOf = (rows: Document[]) => [
   ...new Map(rows.map((row) => [String(row.requesterPersonId), row.requesterPersonId])).values(),
@@ -299,7 +306,36 @@ export async function hrQueue(
   assertCapabilities(caps);
   if (!caps.isHr) return { requests: [], full: false };
   const notOwn = { state: "pending", ...notOwnBy(caps) };
-  const [atHr, atManager] = await Promise.all([
+  const sort = { submittedAt: 1, _id: 1 } as const;
+  /** The next batch of manager steps, oldest first, after this one (from the first with none). */
+  const managerStepsAfter = (last: Document | null) =>
+    readAccessData(() =>
+      db()
+        .collection(collections.requests)
+        .find(
+          {
+            currentKind: "manager",
+            ...notOwn,
+            ...(last
+              ? {
+                  $or: [
+                    { submittedAt: { $gt: last.submittedAt } },
+                    { submittedAt: last.submittedAt, _id: { $gt: last._id } },
+                  ],
+                }
+              : {}),
+          },
+          {
+            projection: queueFields,
+            sort,
+            hint: "currentKind_submittedAt_id",
+            limit: managerStepScanLimit,
+            maxTimeMS: readTimeLimitMs,
+          },
+        )
+        .toArray(),
+    );
+  const [atHr, first] = await Promise.all([
     strandedOnly
       ? Promise.resolve([])
       : readAccessData(() =>
@@ -309,37 +345,38 @@ export async function hrQueue(
               { currentKind: "hr", ...notOwn },
               {
                 projection: queueFields,
-                sort: { submittedAt: 1, _id: 1 },
-                hint: "currentKind_submittedAt",
+                sort,
+                hint: "currentKind_submittedAt_id",
                 limit: queuePageSize + 1,
                 maxTimeMS: readTimeLimitMs,
               },
             )
             .toArray(),
         ),
-    readAccessData(() =>
-      db()
-        .collection(collections.requests)
-        .find(
-          { currentKind: "manager", ...notOwn },
-          {
-            projection: queueFields,
-            sort: { submittedAt: 1, _id: 1 },
-            hint: "currentKind_submittedAt",
-            limit: managerStepScanLimit,
-            maxTimeMS: readTimeLimitMs,
-          },
-        )
-        .toArray(),
-    ),
+    managerStepsAfter(null),
   ]);
-  const standing = await standingOf(requestersOf([...atHr, ...atManager]));
-  const stranded = atManager.filter(
-    (row) =>
-      standing.needing.has(String(row.requesterPersonId)) ||
-      standing.left.has(String(row.requesterPersonId)),
-  );
-  const merged = [...atHr, ...stranded].sort(
+  // With more than a page at the HR step, a manager step after the page's last can't be on the
+  // page, and the queue is already full: the batches stop there.
+  const after = atHr.length > queuePageSize ? atHr[queuePageSize - 1]!.submittedAt : null;
+  let standing = await standingOf(requestersOf([...atHr, ...first]));
+  const isStranded = (row: Document) =>
+    standing.needing.has(String(row.requesterPersonId)) ||
+    standing.left.has(String(row.requesterPersonId));
+  const stranded = first.filter(isStranded);
+  let batch = first;
+  while (
+    batch.length === managerStepScanLimit &&
+    stranded.length <= queuePageSize &&
+    !(after && batch.at(-1)!.submittedAt > after)
+  ) {
+    batch = await managerStepsAfter(batch.at(-1)!);
+    standing = joined(standing, await standingOf(requestersOf(batch)));
+    stranded.push(...batch.filter(isStranded));
+  }
+  // The HR steps and the first batch are read at once, so a request moved on from its manager step
+  // between the two can be in both: it is listed once, at the HR step.
+  const atHrIds = new Set(atHr.map((row) => String(row._id)));
+  const merged = [...atHr, ...stranded.filter((row) => !atHrIds.has(String(row._id)))].sort(
     (a, b) =>
       (a.submittedAt as Date).getTime() - (b.submittedAt as Date).getTime() ||
       String(a._id).localeCompare(String(b._id)),
