@@ -164,13 +164,19 @@ describe("privileged credential isolation", () => {
 
   it("keeps the form publisher's and retention command's connection strings to setup", () => {
     // run-setup.ts writes them into .env.data for the command line; the application's client names
-    // them only to refuse them. Each command adds itself here when it is built.
-    for (const name of ["MONGODB_FORMS_URL", "MONGODB_RETENTION_URL"]) {
+    // them only to refuse them. Each command adds itself here when it is built: the form publisher's
+    // command reads its own from .env.data.
+    const commands: Record<string, string[]> = {
+      MONGODB_FORMS_URL: [join("src", "lib", "data", "internal", "seed", "forms.ts")],
+      MONGODB_RETENTION_URL: [],
+    };
+    for (const [name, command] of Object.entries(commands)) {
       const readers = allFiles.filter((path) => readFileSync(path, "utf8").includes(name));
       expect(readers.sort()).toEqual(
         [
           join("src", "lib", "data", "internal", "client.ts"),
           join("src", "lib", "data", "internal", "run-setup.ts"),
+          ...command,
         ].sort(),
       );
     }

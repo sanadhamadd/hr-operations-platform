@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   contentContext,
+  formContext,
   maxNearestQuestions,
   nearestQuestionVectors,
   provisionerContext,
@@ -178,6 +179,34 @@ describe("the transaction context", () => {
       .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
       .filter((file) => readFileSync(join(root, file), "utf8").includes("inQuestionTransaction"));
     expect(callers).toEqual(["src/lib/data/internal/privileged/question-service.ts"]);
+  });
+
+  it("gives the form publisher forms to read, insert and update, and versions and audit to append", async () => {
+    const { db, calls } = fakeDatabase();
+    const tx = formContext(db, session);
+    expect(Object.keys(tx).sort()).toEqual(["auditEvents", "departments", "formVersions", "forms"]);
+    // A form is never removed; a version is never changed or removed.
+    expect(Object.keys(tx.forms).sort()).toEqual(["findOne", "insertOne", "updateOne"]);
+    expect(Object.keys(tx.formVersions).sort()).toEqual(["findOne", "insertOne"]);
+    expect(Object.keys(tx.auditEvents)).toEqual(["insertOne"]);
+    // Read only, to check that a department audience exists.
+    expect(Object.keys(tx.departments)).toEqual(["findOne"]);
+    for (const handle of Object.values(tx)) expect(Object.isFrozen(handle)).toBe(true);
+    await tx.formVersions.insertOne({ number: 1 }, { session: { id: "other" } } as never);
+    expect(calls).toEqual([
+      {
+        collection: "formVersions",
+        method: "insertOne",
+        options: expect.objectContaining({ session }),
+      },
+    ]);
+  });
+
+  it("lets only the form publisher open a form transaction", () => {
+    const callers = applicationFiles
+      .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
+      .filter((file) => readFileSync(join(root, file), "utf8").includes("inFormTransaction"));
+    expect(callers).toEqual(["src/lib/data/internal/privileged/form-publisher.ts"]);
   });
 
   it("lets only the question service search question vectors", () => {

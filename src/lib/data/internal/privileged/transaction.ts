@@ -184,6 +184,18 @@ export type RequestTx = {
   touchGuards(names: readonly OrgGuardId[]): Promise<void>;
 };
 
+/**
+ * The form publisher's context: forms can be read, inserted and updated (never removed); versions
+ * and audit events can only be appended; departments are read-only, to check a form's audiences.
+ * It reads nothing else, as the hr-forms role grants nothing else.
+ */
+export type FormTx = {
+  forms: Pick<Handle, "findOne" | "insertOne" | "updateOne">;
+  formVersions: Pick<Handle, "findOne" | "insertOne">;
+  auditEvents: Pick<Handle, "insertOne">;
+  departments: Pick<Handle, "findOne">;
+};
+
 function bind(
   collection: Collection<StoredDocument>,
   session: ClientSession,
@@ -564,6 +576,27 @@ export function inContentTransaction<T>(
   return run(client, database, contentContext, work, options);
 }
 
+/** The form publisher's context for one attempt. Exported for the shape tests only. */
+export function formContext(
+  db: Db,
+  session: ClientSession,
+  assertOpen: () => void = () => {},
+): FormTx {
+  const handle = (name: string) => bind(db.collection<StoredDocument>(name), session, assertOpen);
+  const forms = handle(collections.forms);
+  const versions = handle(collections.formVersions);
+  return Object.freeze({
+    forms: Object.freeze({
+      findOne: forms.findOne,
+      insertOne: forms.insertOne,
+      updateOne: forms.updateOne,
+    }),
+    formVersions: Object.freeze({ findOne: versions.findOne, insertOne: versions.insertOne }),
+    auditEvents: Object.freeze({ insertOne: handle(collections.auditEvents).insertOne }),
+    departments: Object.freeze({ findOne: handle(collections.departments).findOne }),
+  });
+}
+
 /**
  * The same transaction for the question service, over the question user's client. Nothing else
  * may call it (scan in transaction.test.ts).
@@ -588,6 +621,19 @@ export function inRequestTransaction<T>(
   options: { timeLimitMs?: number } = {},
 ): Promise<T> {
   return run(client, database, requestContext, work, options);
+}
+
+/**
+ * The same transaction for the form publisher, over the hr-forms user's client. Nothing else may
+ * call it (scan in transaction.test.ts).
+ */
+export function inFormTransaction<T>(
+  client: MongoClient,
+  database: string,
+  work: (tx: FormTx) => Promise<T>,
+  options: { timeLimitMs?: number } = {},
+): Promise<T> {
+  return run(client, database, formContext, work, options);
 }
 
 async function run<C, T>(
