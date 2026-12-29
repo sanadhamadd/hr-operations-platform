@@ -32,8 +32,9 @@ import {
   type Refusal,
   type Viewer,
 } from "./access";
+import { FreshProofExpired, freshCodeNeeded } from "./fresh-code";
 import { requestPathHeader, safeReturnTo } from "./redirect";
-import { freshChallengePath, freshProof, freshProofSeconds } from "./two-factor";
+import { freshProof, freshProofSeconds } from "./two-factor";
 import { verifySession, type AuthClient, type VerifiedSession } from "./verified-session";
 
 export type { PasswordExpiry };
@@ -289,6 +290,8 @@ declare const freshProofBrand: unique symbol;
 export type FreshProof = {
   readonly authUserId: string;
   readonly at: number;
+  /** The page requireHrAction was asked to return to, for a new code if this one runs out. */
+  readonly returnTo: string;
   readonly [freshProofBrand]: true;
 };
 
@@ -319,15 +322,16 @@ function openProofRegistry(): WeakSet<object> {
 
 const freshProofs = openProofRegistry();
 
-function mintFreshProof(authUserId: string, at: number): FreshProof {
-  const proof = Object.freeze({ authUserId, at }) as FreshProof;
+function mintFreshProof(authUserId: string, at: number, returnTo: string): FreshProof {
+  const proof = Object.freeze({ authUserId, at, returnTo }) as FreshProof;
   proofAdd.call(freshProofs, proof);
   return proof;
 }
 
 /**
  * Throws TypeError unless `proof` came from requireHrAction for the same account as `caps` and
- * its code is at most `maxAgeSeconds` old. A sensitive change calls this before anything else.
+ * its code is at most `maxAgeSeconds` old; FreshProofExpired, a TypeError, when only its age is
+ * wrong. A sensitive change calls this before anything else.
  */
 export function assertFreshProof(
   proof: FreshProof,
@@ -342,9 +346,7 @@ export function assertFreshProof(
   if (proof.authUserId !== caps.authUserId) {
     throw new TypeError("The fresh proof belongs to another account.");
   }
-  if (!(now - proof.at <= maxAgeSeconds)) {
-    throw new TypeError("The fresh proof is older than this change allows.");
-  }
+  if (!(now - proof.at <= maxAgeSeconds)) throw new FreshProofExpired(proof.returnTo);
 }
 
 /**
@@ -392,17 +394,12 @@ export async function requireHrAction({
       }
       const at = authorized.assurance?.freshTotpAt;
       if (!freshProof(authorized.assurance, freshWithin, now) || typeof at !== "number") {
-        return {
-          response: NextResponse.json(
-            { error: "reauthenticate", to: freshChallengePath(returnTo) },
-            { status: 403, headers: noStore },
-          ),
-        };
+        return { response: freshCodeNeeded(returnTo) };
       }
       return {
         viewer: authorized,
         capabilities: authorized.capabilities,
-        proof: mintFreshProof(authorized.capabilities.authUserId, at),
+        proof: mintFreshProof(authorized.capabilities.authUserId, at, returnTo),
       };
     }
     case "unauthenticated":

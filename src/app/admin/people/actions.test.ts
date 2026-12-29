@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { NextResponse } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { FreshProofExpired } from "@/lib/auth/fresh-code";
+
 vi.mock("server-only", () => ({}));
 
 // The request's headers, as the browser sent them; only origin, host and sec-fetch-site are read.
@@ -260,6 +262,32 @@ describe("the session's refusal", () => {
     expect(await action("disableAction")(null, form(forged))).toEqual({
       kind: "reauthenticate",
       to: "/auth/two-factor?reason=fresh&returnTo=%2Fadmin%2Fpeople",
+    });
+  });
+
+  it("asks for a new code when the code runs out after the session's check, as for an old one", async () => {
+    for (const [name, change, window] of kinds) {
+      if (window === null) continue;
+      requireHrAction.mockResolvedValueOnce(refusedWith(403, { error: "reauthenticate" }));
+      const asked = await action(name)(null, form(valid[name]!));
+      // The proof carries the page the session was asked to return to; the data layer refuses it.
+      fns[change].mockImplementationOnce(async () => {
+        throw new FreshProofExpired(requireHrAction.mock.calls.at(-1)![0].returnTo);
+      });
+      revalidatePath.mockClear();
+      const ranOut = await action(name)(null, form(valid[name]!));
+      expect(ranOut, name).toEqual(asked);
+      expect(ranOut, name).toMatchObject({ kind: "reauthenticate" });
+      expect(revalidatePath, name).not.toHaveBeenCalled();
+    }
+  });
+
+  it("still says unavailable for a proof refused for anything but its age", async () => {
+    fns.terminate.mockRejectedValue(
+      new TypeError("A fresh proof from requireHrAction is required."),
+    );
+    expect(await action("terminateAction")(null, form(valid.terminateAction!))).toEqual({
+      kind: "unavailable",
     });
   });
 
