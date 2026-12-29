@@ -95,6 +95,8 @@ jobs:
       # The same compose.yaml and pinned image as local runs; returns once the container is healthy.
       - run: npm run data:start
       - run: npm run test:data
+      # The concurrency tests again, three runs in a row, so a race that fails only sometimes shows.
+      - run: npm run test:data:races
       # compose.yaml needs the generated root password even to read logs; the script only checks the
       # file and never prints it.
       - if: failure()

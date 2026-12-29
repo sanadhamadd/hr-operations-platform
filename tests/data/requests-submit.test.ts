@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
@@ -153,6 +154,16 @@ async function writtenBy(member: { authUserId: string }) {
 
 const nothing = { requests: 0, records: 0, answers: 0, audits: 0, events: 0 };
 const one = { requests: 1, records: 1, answers: 1, audits: 1, events: 1 };
+
+/** The member's submit count for the UTC day of `at`, as the service keys it; 0 when none. */
+async function submitCount(member: { authUserId: string }, at: Date) {
+  const day = at.toISOString().slice(0, 10);
+  const key = createHash("sha256").update(`${member.authUserId}:submit:${day}`).digest("hex");
+  const row = await root
+    .collection<Document>(collections.dailyCounts)
+    .findOne({ _id: key } as never);
+  return Number(row?.count ?? 0);
+}
 
 async function guardVersions() {
   const guards = await root.collection<Document>(collections.orgGuards).find({}).toArray();
@@ -430,7 +441,7 @@ describe("what the page needs to submit", () => {
 });
 
 describe("one request per draft", () => {
-  it("answers the same id to 10 concurrent submits of one draft, writing one of each, over 20 rounds", async () => {
+  it("answers the same id to 10 concurrent submits of one draft, writing one of each, over 20 rounds (F1)", async () => {
     const service = serviceAt({ at: start });
     const form = await publish();
     for (let round = 0; round < 20; round++) {
@@ -447,6 +458,8 @@ describe("one request per draft", () => {
       expect(ids.size, `round ${round}`).toBe(1);
       expect([...ids][0]).toMatch(/^[0-9a-f-]{36}$/);
       expect(await writtenBy(member), `round ${round}`).toEqual(one);
+      // The day's count went up by exactly one.
+      expect(await submitCount(member, start), `round ${round}`).toBe(1);
     }
   });
 
@@ -582,34 +595,48 @@ describe("the form must still be the draft's", () => {
 });
 
 describe("the daily submit limit (F17)", () => {
-  it("stops 25 concurrent submits at exactly 20, writing nothing for the rest, and starts again the next day", async () => {
+  it("stops 25 concurrent submits at exactly 20, writing nothing for the rest, and starts again the next day, over 20 rounds", async () => {
     const clock = { at: start };
     const service = serviceAt(clock);
-    const member = await addReport();
+    // The forms are shared: a draft, and so the count, is each round's own member's.
     const forms = await Promise.all(Array.from({ length: 26 }, () => publish()));
-    const drafts = [];
-    for (const form of forms) drafts.push(await draftFor(service, member, form));
+    for (let round = 0; round < 20; round++) {
+      clock.at = start;
+      const member = await addReport();
+      const drafts = [];
+      for (const form of forms) drafts.push(await draftFor(service, member, form));
 
-    const results = await Promise.allSettled(
-      drafts.slice(0, 25).map((draft) => service.submit(as(member), draft, http)),
-    );
-    const codes = results.map(codeOf);
-    expect(codes.filter((code) => code === "ok")).toHaveLength(20);
-    expect(codes.filter((code) => code !== "ok")).toEqual(Array(5).fill("rate_limited"));
-    expect(await writtenBy(member)).toEqual({
-      requests: 20,
-      records: 20,
-      answers: 20,
-      audits: 20,
-      events: 20,
-    });
-    // The refused drafts are kept.
-    expect(await countIn(collections.requestDrafts, { ownerId: member.authUserId })).toBe(6);
+      const results = await Promise.allSettled(
+        drafts.slice(0, 25).map((draft) => service.submit(as(member), draft, http)),
+      );
+      const codes = results.map(codeOf);
+      expect(
+        codes.filter((code) => code === "ok"),
+        `round ${round}`,
+      ).toHaveLength(20);
+      expect(
+        codes.filter((code) => code !== "ok"),
+        `round ${round}`,
+      ).toEqual(Array(5).fill("rate_limited"));
+      expect(await writtenBy(member), `round ${round}`).toEqual({
+        requests: 20,
+        records: 20,
+        answers: 20,
+        audits: 20,
+        events: 20,
+      });
+      expect(await submitCount(member, start), `round ${round}`).toBe(20);
+      // The refused drafts are kept.
+      expect(
+        await countIn(collections.requestDrafts, { ownerId: member.authUserId }),
+        `round ${round}`,
+      ).toBe(6);
 
-    clock.at = new Date("2027-03-02T00:00:01Z");
-    await service.submit(as(member), drafts[25]!, http);
-    expect((await writtenBy(member)).requests).toBe(21);
-  });
+      clock.at = new Date("2027-03-02T00:00:01Z");
+      await service.submit(as(member), drafts[25]!, http);
+      expect((await writtenBy(member)).requests, `round ${round}`).toBe(21);
+    }
+  }, 300_000);
 });
 
 describe("the top of the organisation", () => {
