@@ -8,7 +8,6 @@ import { collections } from "@/lib/data/internal/collections";
 import type { Db } from "@/lib/data/internal/connection";
 import { createFakeEmbedder } from "@/lib/data/internal/embeddings";
 import { createIndexer, type Indexer } from "@/lib/data/internal/indexer/indexer";
-import { chunkVectorIndexName } from "@/lib/data/internal/migrations/0016-chunk-vector-index";
 import type { Capabilities } from "@/lib/data/internal/policy";
 import {
   createContentService,
@@ -27,6 +26,7 @@ import {
   type Org,
 } from "./access/fixtures";
 import type { TestDatabase } from "./support";
+import { chunksVectorSearchable } from "./vector-search-ready";
 
 // The access modules are server-only; outside Next.js the marker would throw.
 vi.mock("server-only", () => ({}));
@@ -119,28 +119,13 @@ async function embeddedSection(heading: string, body: string) {
   return { policyId, sectionId: sectionIds[0]! };
 }
 
-async function vectorSearchable(faqId: string) {
-  await vi.waitFor(
-    async () => {
-      const found = await root
-        .collection(collections.knowledgeChunks)
-        .aggregate([
-          {
-            $vectorSearch: {
-              index: chunkVectorIndexName,
-              path: "embedding",
-              queryVector: await fake.embedQuery("anything"),
-              numCandidates: 1_000,
-              limit: 1_000,
-              filter: { embeddingModel: { $eq: fake.model } },
-            },
-          },
-          { $project: { sourceId: 1 } },
-        ])
-        .toArray();
-      expect(found.map((chunk) => String(chunk.sourceId))).toContain(faqId);
-    },
-    { timeout: 60_000, interval: 250 },
+/** Waits until vector search can find every embedded chunk of the source, not just one. */
+async function vectorSearchable(sourceId: string) {
+  await chunksVectorSearchable(
+    root,
+    [oid(sourceId)],
+    fake.model,
+    await fake.embedQuery("anything"),
   );
 }
 
