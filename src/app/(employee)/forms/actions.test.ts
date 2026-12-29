@@ -119,6 +119,38 @@ describe("the save-and-submit action", () => {
     });
   });
 
+  it("says the answers may not have been saved when the records can't be reached", async () => {
+    mocks.saveDraft.mockRejectedValue(new TypeError("Connection lost."));
+    for (const intent of ["save", "submit"] as const) {
+      expect(await saveDraftAction(null, post(intent, { "answer.reason": "Mine" }))).toEqual({
+        kind: "unavailable",
+        values: { reason: "Mine" },
+      });
+    }
+    expect(mocks.submitDraft).not.toHaveBeenCalled();
+  });
+
+  it("says a submit cut off after its save may have been sent, keeping the saved version", async () => {
+    for (const cutOff of [
+      () => mocks.submitDraft.mockRejectedValueOnce(new TypeError("Connection lost.")),
+      () => mocks.submitDraft.mockRejectedValueOnce(new RequestChangeRefused("unavailable", "No.")),
+    ]) {
+      cutOff();
+      expect(await saveDraftAction(null, post("submit", { "answer.reason": "Mine" }))).toEqual({
+        kind: "unconfirmed",
+        draft: { version: 4 },
+        values: { reason: "Mine" },
+      });
+    }
+    // A submit the service refused outright is still said as such.
+    mocks.submitDraft.mockRejectedValueOnce(new RequestChangeRefused("busy", "Busy."));
+    expect(await saveDraftAction(null, post("submit", { "answer.reason": "Mine" }))).toEqual({
+      kind: "busy",
+      draft: { version: 4 },
+      values: { reason: "Mine" },
+    });
+  });
+
   it("submits a new draft with the key its save returned, reading nothing back", async () => {
     mocks.submitDraft.mockResolvedValue({ requestId: "00000000-0000-4000-8000-000000000002" });
     await expect(

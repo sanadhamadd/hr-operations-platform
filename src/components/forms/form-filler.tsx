@@ -4,6 +4,7 @@ import { useActionState } from "react";
 
 import type { Answers, Field } from "@/lib/forms/fields";
 
+import { discardUnknownWords } from "./discard-draft";
 import { answerName, postedAnswers, problemWords } from "./posted";
 import type { DraftResult, DraftState } from "./types";
 import styles from "./forms.module.css";
@@ -16,7 +17,9 @@ const resultWords: Partial<Record<DraftResult["kind"], string>> = {
   not_found: "This form isn't available to you any more.",
   rate_limited: "You've reached today's limit. Your answers are kept; try again tomorrow.",
   busy: "Many changes are being made at once. Try again in a moment.",
-  unavailable: "Your answers couldn't be saved just now. Try again in a moment.",
+  unavailable: "Your answers may not have been saved. They're still here: try again in a moment.",
+  unconfirmed:
+    "Your answers are saved, but your request may not have been sent. Check your requests before you send it again.",
   forbidden: "This page was opened from another site. Reload it and try again.",
 };
 
@@ -175,7 +178,13 @@ export function FormFiller({
   const current = (saved && "draft" in saved && saved.draft) || draft;
   const problems = result?.kind === "invalid" ? result.problems : {};
   const halfRanges = result && "halfRanges" in result ? (result.halfRanges ?? []) : [];
-  const message = result ? resultWords[result.kind] : undefined;
+  // A cut-off discard leaves the draft's removal unknown, not whether answers were saved.
+  const message =
+    discarded?.kind === "unavailable"
+      ? discardUnknownWords
+      : result
+        ? resultWords[result.kind]
+        : undefined;
   // What the member last posted wins over the page's saved answers, which are a load behind.
   const shown = (saved && "values" in saved && saved.values) || values;
   // React resets a form once its action ends, to each field's default. A new version or new

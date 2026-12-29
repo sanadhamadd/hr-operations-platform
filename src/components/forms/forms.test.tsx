@@ -18,6 +18,7 @@ vi.mock("react", async (original) => ({
 }));
 
 const { FormFiller } = await import("./form-filler");
+const { DiscardDraft } = await import("./discard-draft");
 const { postedAnswers, problemWords } = await import("./posted");
 
 const fields: Field[] = [
@@ -35,8 +36,13 @@ const fields: Field[] = [
 ];
 
 const action = vi.fn();
-const render = (saved: DraftResult | null, values = {}, draft = { version: 3 }) => {
-  state.queue = [saved, null];
+const render = (
+  saved: DraftResult | null,
+  values = {},
+  draft = { version: 3 },
+  discarded: DraftResult | null = null,
+) => {
+  state.queue = [saved, discarded];
   return renderToStaticMarkup(
     <FormFiller
       formId="507f1f77bcf86cd799439011"
@@ -206,6 +212,33 @@ describe("the form", () => {
       // A refusal that couldn't read the post still shows what was typed.
       expect(render(second, { reason: "Old" })).toContain('value="Typed"');
     }
+  });
+
+  it("says only what is known after an outage: maybe not saved, or saved and maybe sent", () => {
+    const unsaved = render({ kind: "unavailable", values: { reason: "Kept" } });
+    expect(unsaved).toContain("Your answers may not have been saved.");
+    expect(unsaved).toContain('value="Kept"');
+    expect(unsaved).not.toMatch(/couldn(&#x27;|')t be saved/);
+    const unsent = render({
+      kind: "unconfirmed",
+      draft: { version: 5 },
+      values: { reason: "Kept" },
+    });
+    expect(unsent).toContain("Your answers are saved, but your request may not have been sent.");
+    expect(unsent).toContain("Check your requests before you send it again.");
+  });
+
+  it("says a discard cut off by an outage may not have removed the draft, on either page", () => {
+    const words = "The draft may not have been discarded. Reload the page to see whether it";
+    const filler = render(null, {}, { version: 3 }, { kind: "unavailable" });
+    expect(filler).toContain(words);
+    expect(filler).not.toContain("may not have been saved");
+    state.queue = [{ kind: "unavailable" }];
+    const listed = renderToStaticMarkup(
+      <DiscardDraft formId="f" version={2} label="Discard the leave draft" action={action} />,
+    );
+    expect(listed).toContain(words);
+    expect(listed).not.toMatch(/couldn(&#x27;|')t be discarded/);
   });
 
   it("starts from the page's version when nothing has been saved yet", async () => {
