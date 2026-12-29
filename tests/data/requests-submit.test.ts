@@ -570,6 +570,40 @@ describe("the form must still be the draft's", () => {
     }
   });
 
+  it("refuses a forged form id as not_found, writing nothing, and the draft still submits", async () => {
+    const service = serviceAt({ at: start });
+    const member = await addReport();
+    const form = await publish();
+    const draft = await draftFor(service, member, form);
+    // A form the member may use but has no draft of, one for another audience, a retired one, an
+    // unknown id and one that isn't an id at all: each is refused, whatever key and version come
+    // with it.
+    const undrafted = await publish();
+    const otherAudience = await publish(["managers"]);
+    const retired = await publish();
+    await root
+      .collection(collections.forms)
+      .updateOne({ _id: idOf(retired.formId) } as Document, { $set: { status: "retired" } });
+    for (const formId of [
+      undrafted.formId,
+      otherAudience.formId,
+      retired.formId,
+      String(org.newId()),
+      "not-an-id",
+    ]) {
+      const error = await refused(
+        service.submit(as(member), { ...draft, formId }, http),
+        "not_found",
+      );
+      expect(error.problems, formId).toBeUndefined();
+      expect(await writtenBy(member), formId).toEqual(nothing);
+    }
+    expect(await countIn(collections.requestDrafts, { ownerId: member.authUserId })).toBe(1);
+    // The key and version were the draft's own: with its own form id it goes through.
+    await service.submit(as(member), draft, http);
+    expect(await writtenBy(member)).toEqual(one);
+  });
+
   it("refuses a disabled member and a terminated person, writing nothing", async () => {
     const service = serviceAt({ at: start });
     const form = await publish();

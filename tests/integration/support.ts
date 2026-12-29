@@ -341,6 +341,18 @@ export function trackUser(userId: string, password?: string): void {
   if (password) testPasswords.push(password);
 }
 
+/** Every Auth account's email, for a file to check it leaves none of its own behind. */
+export async function authAccountEmails(): Promise<string[]> {
+  const emails: string[] = [];
+  for (let page = 1; ; page += 1) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) throw new Error(`Could not list the accounts: ${error.message}`);
+    // An empty page ends the list, whatever page size the server keeps to.
+    if (data.users.length === 0) return emails;
+    emails.push(...data.users.map((user) => user.email ?? user.id));
+  }
+}
+
 export async function deleteTestUsers(): Promise<void> {
   // Grants first, through the provisioner, so no account is deleted while it holds one. The
   // shared root HR fixture is never in this list.

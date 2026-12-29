@@ -177,6 +177,21 @@ describe("the save-and-submit action", () => {
     );
   });
 
+  it("answers a form it can't open as not found, saving and submitting nothing, whatever ids are posted", async () => {
+    // Unknown, retired or another audience's: the form is read from the slug alone.
+    mocks.getForm.mockResolvedValue(null);
+    for (const intent of ["save", "submit"] as const) {
+      const form = post(intent, { "answer.reason": "Words" });
+      form.set("formId", formId);
+      expect(await saveDraftAction(null, form), intent).toEqual({ kind: "not_found" });
+    }
+    expect(mocks.getForm).toHaveBeenCalledWith(expect.anything(), "leave");
+    expect(mocks.saveDraft).not.toHaveBeenCalled();
+    expect(mocks.myDraft).not.toHaveBeenCalled();
+    expect(mocks.submitDraft).not.toHaveBeenCalled();
+    expect(mocks.redirect).not.toHaveBeenCalled();
+  });
+
   it("reads nothing for a post from another site", async () => {
     mocks.sameOrigin = false;
     expect(await saveDraftAction(null, post("save", {}))).toEqual({ kind: "forbidden" });
