@@ -548,6 +548,39 @@ describe("nobody decides their own request (F8)", () => {
 });
 
 describe("the manager step's decider is the manager now", () => {
+  it("asks a manager made HR since their session was read for a code, and writes nothing", async () => {
+    // The access layer saw a manager, so it checked no code; the role read in the transaction is
+    // HR, and that is the one that counts. The promotion falls between the two reads by
+    // construction, not by timing.
+    const promoted = await addMember(root, org, { role: "manager" });
+    const employee = await addReport(promoted);
+    const id = await requestOf(employee);
+    await root
+      .collection(collections.memberships)
+      .updateOne({ personId: promoted.person._id } as Document, { $set: { role: "hr" } });
+    await refused(
+      service.decideManagerStep(as(promoted), managerStep(id), {
+        ...http,
+        freshCodeChecked: false,
+      }),
+      "fresh_code_needed",
+    );
+    await refused(
+      service.decideManagerStep(as(promoted), managerStep(id), http),
+      "fresh_code_needed",
+    );
+    expect(await written(id)).toEqual({ decisions: 0, notes: 0, audits: 0, events: 0 });
+    expect(await decisionCount(promoted)).toBe(0);
+    // With a code checked, the same member decides; a plain manager never needs one.
+    await service.decideManagerStep(as(promoted), managerStep(id), {
+      ...http,
+      freshCodeChecked: true,
+    });
+    const plain = await requestOf(await addReport());
+    await service.decideManagerStep(as(boss), managerStep(plain), http);
+    expect(await requestDoc(plain)).toMatchObject({ step: 1, version: 2 });
+  });
+
   it("is nobody on a chain with no manager step: the requester's manager is told not found", async () => {
     const employee = await addReport();
     const id = await requestOf(employee, hrOnly);
@@ -877,7 +910,11 @@ describe("the HR step's decider", () => {
     const hrManager = await addMember(root, org, { role: "hr", permissions: [] });
     const employee = await addReport(hrManager);
     const id = await requestOf(employee);
-    await service.decideManagerStep(as(hrManager), managerStep(id), http);
+    // An HR member deciding as manager has entered a recent code, which the access layer checked.
+    await service.decideManagerStep(as(hrManager), managerStep(id), {
+      ...http,
+      freshCodeChecked: true,
+    });
     await refused(service.decideHrStep(as(hrManager), hrStep(id, 2, 1), http), "not_authorized");
     expect(await written(id)).toMatchObject({ decisions: 1 });
     await service.decideHrStep(as(hrTwo), hrStep(id, 2, 1), http);

@@ -124,6 +124,20 @@ describe("a manager's decision", () => {
     });
   });
 
+  it("sends a member made HR since the session was read for a code, back to this page", async () => {
+    // The session said manager, so no code was asked; the service read HR and wrote nothing.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mocks.decideManagerStep.mockRejectedValue(
+      new mocks.RequestChangeRefused("fresh_code_needed", "A recent code is needed."),
+    );
+    expect(await post(fields)).toEqual({
+      kind: "reauthenticate",
+      to: freshChallengePath(`/approvals/${id}`),
+    });
+    expect(mocks.requireHrAction).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it("says only unavailable when the change fails for any other reason", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mocks.decideManagerStep.mockRejectedValue(new Error("connect ECONNREFUSED db.internal"));

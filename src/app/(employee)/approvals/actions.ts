@@ -16,6 +16,7 @@ import {
 } from "@/components/requests/results";
 import { sameOriginAction } from "@/lib/auth/request-origin";
 import { requireEmployeeAccess, requireHrAction, type FreshProof } from "@/lib/auth/session";
+import { freshChallengePath } from "@/lib/auth/two-factor";
 import {
   decideManagerStep,
   RequestChangeRefused,
@@ -86,6 +87,13 @@ export async function decideManagerStepAction(
   } catch (error) {
     if (error instanceof RequestChangeRefused) {
       log(error.code, requestId);
+      // Made HR since the session was read: sent for a code like any HR member, nothing written.
+      if (error.code === "fresh_code_needed") {
+        return {
+          kind: "reauthenticate",
+          to: freshChallengePath(pageOf(form.get("id"), approvalsPage)),
+        };
+      }
       return refusalOf(error.code, error.message, "note");
     }
     log("failed", requestId);
