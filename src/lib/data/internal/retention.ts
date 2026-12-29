@@ -30,10 +30,18 @@ export const retentionUser = "hr-retention";
 /** How long answers and notes are kept after a request ends (decision 6). */
 export const retentionMonths = 12;
 
-/** `at` plus the retention period, in UTC calendar months. */
+/**
+ * `at` plus the retention period, in UTC calendar months, at the same time of day. A day the later
+ * month doesn't have becomes its last day, so 29 February is kept until 28 February, not 1 March.
+ */
 export function keptUntil(at: Date): Date {
   const until = new Date(at.getTime());
+  until.setUTCDate(1);
   until.setUTCMonth(until.getUTCMonth() + retentionMonths);
+  const lastDay = new Date(
+    Date.UTC(until.getUTCFullYear(), until.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+  until.setUTCDate(Math.min(at.getUTCDate(), lastDay));
   return until;
 }
 

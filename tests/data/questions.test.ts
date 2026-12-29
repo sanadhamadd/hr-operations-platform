@@ -1357,15 +1357,22 @@ describe("small groups", () => {
 });
 
 describe("after 90 days", () => {
-  const ttlSleep = async (seconds: number) => {
-    const admin = (await db.as("root")).client.db("admin");
-    const { was } = await admin.command({ setParameter: 1, ttlMonitorSleepSecs: seconds });
-    return Number(was);
-  };
+  type TtlSetting = "ttlMonitorEnabled" | "ttlMonitorSleepSecs";
+  const admin = async () => (await db.as("root")).client.db("admin");
+  /** Sets one of the server's TTL monitor settings. */
+  const setTtl = async (name: TtlSetting, value: boolean | number) =>
+    (await admin()).command({ setParameter: 1, [name]: value });
+  /** The server's TTL monitor settings as they are now. */
+  const ttlSettings = async () =>
+    (await admin()).command({ getParameter: 1, ttlMonitorEnabled: 1, ttlMonitorSleepSecs: 1 });
 
   it("keeps only the anonymous question and the count; the words, asker and key are gone", async () => {
-    const previous = await ttlSleep(1);
+    const previous = await ttlSettings();
     try {
+      // The words below are written already expired. A pass deleting them before they are checked
+      // would fail the checks, so the monitor is off until it is time for them to go.
+      await setTtl("ttlMonitorEnabled", false);
+      await setTtl("ttlMonitorSleepSecs", 1);
       const old = new Date(Date.now() - (questionTextRetentionDays + 1) * dayMs);
       const text = fresh("Who approves overtime");
       const { questionId, groupId, meaning } = await meaningService(() => old).recordAsk(
@@ -1409,6 +1416,7 @@ describe("after 90 days", () => {
         });
       }
 
+      await setTtl("ttlMonitorEnabled", true);
       await vi.waitFor(
         async () => {
           expect(await textOf(questionId)).toBeNull();
@@ -1444,7 +1452,14 @@ describe("after 90 days", () => {
         },
       );
     } finally {
-      await ttlSleep(previous);
+      // Each setting is restored even when restoring the other fails.
+      const restored = await Promise.allSettled(
+        (["ttlMonitorEnabled", "ttlMonitorSleepSecs"] as const).map((name) =>
+          setTtl(name, previous[name]),
+        ),
+      );
+      const failed = restored.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
     }
   }, 120_000);
 });
