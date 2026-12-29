@@ -422,7 +422,7 @@ describe("the daily save limit", () => {
     expect(draft?.expiresAt).toEqual(new Date(seconds(24).getTime() + draftLifetimeMs));
   });
 
-  it("never lets concurrent saves at the limit's edge both pass, over 20 rounds", async () => {
+  it("never lets concurrent saves at the limit's edge both pass, over 20 rounds (F17)", async () => {
     const service = serviceAt({ at: start }, 1);
     const forms = await Promise.all([publish(["all"]), publish(["all"])]);
     for (let round = 0; round < 20; round++) {
