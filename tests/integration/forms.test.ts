@@ -27,9 +27,10 @@ import {
  * approved; a stale tab's submit refused; slugs and ids outside the allowlist answered as not
  * found; a forged decision on one's own request refused; a requester withdrawing their own
  * request; a leaver's request closed by HR; an address change that no manager ever sees, closed
- * by HR once recorded; and HR's actions kept from a session without a recent code and from a
- * manager. Every post is the body the page's own form sends, and no answer, note or reason posted
- * here reaches the server's log.
+ * by HR once recorded; HR's actions kept from a session without a recent code and from a
+ * manager; and an HR member who manages the requester deciding the manager step only with a
+ * recent code, and never the HR step after it. Every post is the body the page's own form
+ * sends, and no answer, note or reason posted here reaches the server's log.
  *
  * A manager step skipped because no manager can decide it, and the HR step kept from whoever
  * skipped it, are left to the data tests: the product never lets that state arise over HTTP, as
@@ -658,6 +659,103 @@ describe("an HR action without a recent code", { timeout: 420_000 }, () => {
     });
     expect(decided.kind, JSON.stringify(decided.result)).toBe("ok");
     expect(await requesterSees(requester, id)).toMatch(/Approved, \d{1,2} \w+ \d{4}/);
+  });
+});
+
+describe("an HR member who is also the requester's manager", { timeout: 420_000 }, () => {
+  it("needs a recent code to decide the manager step, then can't decide the HR step", async () => {
+    // An HR session whose code is past the window, made at the start of the suite, and an
+    // employee who reports to that HR member. The move is made by the other HR member, so this
+    // session's factor is first used for the code below.
+    const aged = await agedSession("hrManager", requestFreshSeconds);
+    const agedPerson = await stores.provisioner.findPerson({ workEmail: aged.user.email });
+    if (!agedPerson) throw new Error("The aged account's person is missing.");
+    const report = await member("employee", "forms-hr-report");
+    await setManager(hr, report.personId, { personId: agedPerson.personId } as Member);
+    const id = await submit(report, "leave-request", leaveAnswers("Leave for the HR manager"));
+    expect(await requesterSees(report, id)).toContain("Waiting for your manager");
+
+    const page = `/approvals/${id}`;
+    const queue = await aged.browser.get("/approvals");
+    expect(queue.status).toBe(200);
+    expect(main(queue.body)).toContain(`/approvals/${id}`);
+
+    // Without a recent code: the page asks for one and shows no field.
+    const shown = await aged.browser.get(page);
+    expect(shown.status).toBe(200);
+    expect(main(shown.body)).toContain("Enter a code to act on this request");
+    expect(shown.body).toContain(`href="${freshChallengePath(page).replaceAll("&", "&amp;")}"`);
+    expect(fieldOn(shown.body, "version")).toBeNull();
+    expect(shown.body).not.toContain('data-action="decide"');
+
+    // A post forged from what the page would have bound is sent for a code, and writes nothing.
+    const refused = await post(aged.browser, "decideManagerStepAction", page, {
+      id,
+      version: "1",
+      stepIndex: "0",
+      stepKind: "manager",
+      outcome: "approved",
+      note: remember("Approved without a code"),
+    });
+    expect(refused.kind, JSON.stringify(refused.result)).toBe("reauthenticate");
+    expect(refused.result!.to).toBe(freshChallengePath(page));
+    const untouched = await requesterSees(report, id);
+    expect(untouched).toContain("Waiting for your manager");
+    expect(untouched).not.toContain("Approved without a code");
+
+    // With a code entered now, the page offers the decision; the request is still at version 1,
+    // so the refused post changed nothing. The factor was last used when the suite began, so the
+    // next code needs no wait for a new step.
+    await passFreshChallenge(aged.browser, aged.factor, {
+      challenge: freshChallengePath(page),
+      returnTo: page,
+    });
+    const fresh = await aged.browser.get(page);
+    expect(fresh.status).toBe(200);
+    expect(main(fresh.body)).not.toContain("Enter a code to act on this request");
+    const binding = bindingOn(fresh.body);
+    expect(binding).toEqual({ id, version: "1", stepIndex: "0", stepKind: "manager" });
+    const decided = await post(aged.browser, "decideManagerStepAction", page, {
+      ...binding,
+      outcome: "approved",
+      note: remember("Approved by the HR manager"),
+    });
+    expect(decided.kind, JSON.stringify(decided.result)).toBe("ok");
+    expect(await requesterSees(report, id)).toContain("Waiting for HR");
+
+    // Whoever decided the manager step can't decide the HR step, even with a recent code: the
+    // page offers them no decision (only the close any HR member may make), and a decision forged
+    // from the binding that close form shows is refused, with nothing written.
+    const hrPage = `/admin/requests/${id}`;
+    const hrView = await aged.browser.get(hrPage);
+    expect(hrView.status).toBe(200);
+    expect(main(hrView.body)).not.toContain("Enter a code to act on this request");
+    expect(hrView.body).not.toContain('data-action="decide"');
+    expect(hrView.body).toContain('data-action="close"');
+    const hrBinding = bindingOn(hrView.body);
+    expect(hrBinding).toMatchObject({ id, stepIndex: "1", stepKind: "hr" });
+    const forged = await post(aged.browser, "decideHrStepAction", hrPage, {
+      ...hrBinding,
+      outcome: "approved",
+      note: remember("Approved twice by one person"),
+    });
+    expect(forged.kind, JSON.stringify(forged.result)).toBe("forbidden");
+    const waiting = await requesterSees(report, id);
+    expect(waiting).toContain("Waiting for HR");
+    expect(waiting).not.toContain("Approved twice by one person");
+
+    // Another HR member still can, from the same version: the refusal was about the person, not
+    // the step, and wrote nothing.
+    await freshCode(hr, hrPage);
+    const other = await pageOf(hr, hrPage);
+    expect(bindingOn(other)).toEqual(hrBinding);
+    const approved = await post(hr.browser, "decideHrStepAction", hrPage, {
+      ...bindingOn(other),
+      outcome: "approved",
+      note: "",
+    });
+    expect(approved.kind, JSON.stringify(approved.result)).toBe("ok");
+    expect(await requesterSees(report, id)).toMatch(/Approved, \d{1,2} \w+ \d{4}/);
   });
 });
 
