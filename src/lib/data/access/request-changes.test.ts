@@ -176,9 +176,22 @@ describe("decisions", () => {
   };
   const options = { note: "Enjoy the time off.", requestId: "r-1" };
 
-  it("pass a manager's decision to the service with no code, once", async () => {
+  it("pass a manager's decision to the service with no code, once, saying none was checked", async () => {
     await changes.decideManagerStep(null, manager(), binding, options);
-    expect(service.decideManagerStep).toHaveBeenCalledExactlyOnceWith(user, binding, options);
+    expect(service.decideManagerStep).toHaveBeenCalledExactlyOnceWith(user, binding, {
+      ...options,
+      freshCodeChecked: false,
+    });
+  });
+
+  it("never lets a caller say a code was checked when none was", async () => {
+    // The service asks for a code when the role it reads is HR and this is false, so only the
+    // check here may set it: a value passed in is replaced.
+    await changes.decideManagerStep(null, manager(), binding, {
+      ...options,
+      freshCodeChecked: true,
+    } as never);
+    expect(service.decideManagerStep.mock.calls[0]![2]).toMatchObject({ freshCodeChecked: false });
   });
 
   it("pass an HR member's decision at the manager step only with a fresh proof", async () => {
@@ -191,7 +204,10 @@ describe("decisions", () => {
     }
     expect(service.decideManagerStep).not.toHaveBeenCalled();
     await changes.decideManagerStep(freshProof(299), hrMember(), binding, options);
-    expect(service.decideManagerStep).toHaveBeenCalledExactlyOnceWith(user, binding, options);
+    expect(service.decideManagerStep).toHaveBeenCalledExactlyOnceWith(user, binding, {
+      ...options,
+      freshCodeChecked: true,
+    });
     expect(changes.requestFreshChanges.decideManagerStep).toBe(300);
   });
 
@@ -226,14 +242,17 @@ describe("decisions", () => {
     // The service refuses one's own request; the wrapper must neither swap the actor nor soften
     // the answer, at either step.
     const hrBinding = { ...binding, stepIndex: 1, stepKind: "hr" as const };
-    for (const [call, decide] of [
+    // Each passes its options exactly; the manager step adds only whether a code was checked.
+    for (const [call, decide, passed] of [
       [
         service.decideManagerStep,
         () => changes.decideManagerStep(null, manager(), binding, options),
+        { ...options, freshCodeChecked: false },
       ],
       [
         service.decideHrStep,
         () => changes.decideHrStep(freshProof(), hrMember(), hrBinding, options),
+        options,
       ],
     ] as const) {
       call.mockRejectedValueOnce(
@@ -242,7 +261,7 @@ describe("decisions", () => {
       const refusal = await decide().catch((error: unknown) => error);
       expect(refusal).toBeInstanceOf(changes.RequestChangeRefused);
       expect((refusal as { code: string }).code).toBe("not_authorized");
-      expect(call).toHaveBeenCalledExactlyOnceWith(user, expect.anything(), options);
+      expect(call).toHaveBeenCalledExactlyOnceWith(user, expect.anything(), passed);
     }
   });
 

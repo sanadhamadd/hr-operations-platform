@@ -36,7 +36,8 @@ export class RequestServiceError extends Error {
       | "rate_limited"
       | "already_decided"
       | "changed"
-      | "requester_left",
+      | "requester_left"
+      | "fresh_code_needed",
     message: string,
     /** For invalid_input: the problem with each field, by key. Never the values given. */
     readonly problems?: Readonly<Record<string, ProblemCode>>,
@@ -120,12 +121,14 @@ export type RequestService = {
   /**
    * Approves or rejects the manager step of the request of someone the actor manages now, read in
    * the transaction; never the actor's own. A reject needs a reason; an approval may carry a note.
-   * Either is shown to the requester.
+   * Either is shown to the requester. An actor whose role, read in the transaction, is HR needs
+   * `freshCodeChecked`, which only the access layer sets, after checking a recent code: without it
+   * the answer is fresh_code_needed and nothing is written.
    */
   decideManagerStep(
     user: ActingUser,
     binding: DecisionBinding,
-    options: DecisionOptions,
+    options: DecisionOptions & { freshCodeChecked?: boolean },
   ): Promise<{ version: number }>;
   /**
    * Approves or rejects the HR step. The actor is an active HR member who is neither the requester
@@ -683,7 +686,7 @@ export function createRequestService({
     user: ActingUser,
     action: Action,
     input: unknown,
-    options: { note?: string; reason?: string; requestId: string },
+    options: { note?: string; reason?: string; requestId: string; freshCodeChecked?: boolean },
   ): Promise<{ version: number }> {
     const binding = checkedBinding(action, input);
     // A withdraw stores no note, so one passed to it is refused rather than silently dropped.
@@ -774,6 +777,12 @@ export function createRequestService({
           // The decider of this step may still hear "already decided" about their own outcome.
           if (!eligible && earlier?.deciderId !== member.authUserId) {
             fail("not_found", "No such request.");
+          }
+          // An HR member deciding as the requester's manager needs a recent code, as at every HR
+          // change. The access layer checks one when the session says HR; the role read here is the
+          // one that counts, so a member made HR since the session was read is asked for a code.
+          if (action === "manager" && isHrRole(member.role) && options.freshCodeChecked !== true) {
+            fail("fresh_code_needed", "An HR member needs a recent code to decide this step.");
           }
 
           if (request.state !== "pending" || (earlier && action !== "withdraw")) {

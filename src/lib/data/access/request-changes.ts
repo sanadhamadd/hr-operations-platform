@@ -123,7 +123,10 @@ export async function decideManagerStep(
 ) {
   const user = actorFor(caps);
   if (caps.isHr) assertFreshProof(proof as FreshProof, caps, requestFreshChanges.decideManagerStep);
-  return change(() => requestService().decideManagerStep(user, binding, options));
+  // Set here alone, after the check above: the service asks for a code when the role it reads is
+  // HR and this is false, so a member made HR since the session was read is not let through.
+  const checked = { ...options, freshCodeChecked: caps.isHr };
+  return change(() => requestService().decideManagerStep(user, binding, checked));
 }
 
 /** An HR member approves or rejects the HR step, with a recent code. */
