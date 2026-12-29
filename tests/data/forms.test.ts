@@ -23,6 +23,7 @@ import {
   parseFormsArgs,
   publishSeedForms,
   reactivateSeedForm,
+  seedFailures,
   seedForms,
   seedLine,
 } from "@/lib/data/internal/seed/forms";
@@ -506,6 +507,78 @@ describe("retiring", () => {
     });
   });
 
+  it("answers already active when asked to reactivate an active form, and writes nothing", async () => {
+    const form = definition();
+    await publisher.publish(form);
+    const before = await formBySlug(form.slug);
+    const versions = (await versionsOf(form.slug)).length;
+    const audits = (await auditOf(form.slug)).length;
+    // The same definition, and a changed one: neither is published by a reactivation.
+    for (const asked of [form, { ...form, description: "A changed description." }]) {
+      await expect(publisher.publish(asked, { reactivate: true })).resolves.toMatchObject({
+        outcome: "already_active",
+        number: 1,
+      });
+    }
+    expect(await formBySlug(form.slug)).toEqual(before);
+    expect(await versionsOf(form.slug)).toHaveLength(versions);
+    expect(await auditOf(form.slug)).toHaveLength(audits);
+  });
+
+  it("sets up the other seed forms when one can't be published, and says which", async () => {
+    // A department like the fixture's, deleted once a form names it.
+    const existing = await root.collection(collections.departments).findOne({});
+    const department = {
+      ...existing,
+      _id: oid("65a1b2c3d4e5f60718293a4c"),
+      code: "GONE",
+      name: "Gone soon",
+    };
+    await root.collection(collections.departments).insertOne(department);
+    const forms = [definition(), definition({ audiences: [String(department._id)] }), definition()];
+    await expect(publisher.publish(forms[1]!)).resolves.toMatchObject({ outcome: "created" });
+    await root.collection(collections.departments).deleteOne({ _id: department._id });
+    const refused = { ...forms[1]!, description: "Changed after the department went." };
+
+    const results = await publishSeedForms(publisher, [forms[0]!, refused, forms[2]!]);
+    expect(results.map(({ slug, outcome }) => [slug, outcome])).toEqual([
+      [forms[0]!.slug, "created"],
+      [refused.slug, "failed"],
+      [forms[2]!.slug, "created"],
+    ]);
+    expect(results[1]).toMatchObject({ reason: expect.stringContaining("no such department") });
+    expect(await formBySlug(forms[2]!.slug)).toMatchObject({ status: "active" });
+    expect(await versionsOf(refused.slug)).toHaveLength(1);
+    expect(seedFailures(results)).toBe(`1 of 3 sample forms couldn't be set up: ${refused.slug}.`);
+  });
+
+  it("skips a retired seed form whose department was deleted, and checks it on reactivation", async () => {
+    const existing = await root.collection(collections.departments).findOne({});
+    const department = { ...existing, _id: oid("65a1b2c3d4e5f60718293a4d"), code: "GONE2" };
+    await root.collection(collections.departments).insertOne(department);
+    const retired = definition({ audiences: [String(department._id)] });
+    const active = definition({ audiences: [String(department._id)] });
+    await publisher.publish(retired);
+    await publisher.publish(active);
+    await publisher.retire(retired.slug);
+    await root.collection(collections.departments).deleteOne({ _id: department._id });
+
+    const results = await publishSeedForms(publisher, [retired]);
+    expect(results).toEqual([{ slug: retired.slug, outcome: "skipped_retired" }]);
+    expect(seedFailures(results)).toBeNull();
+    // An active form asked to reactivate is answered as such, whatever its audience names now.
+    await expect(publisher.publish(active, { reactivate: true })).resolves.toMatchObject({
+      outcome: "already_active",
+    });
+    // Reactivating the retired one publishes, so its departments are checked.
+    await expect(publisher.publish(retired, { reactivate: true })).rejects.toMatchObject({
+      code: "invalid_definition",
+      problems: ["audience 1: no such department"],
+    });
+    expect(await formBySlug(retired.slug)).toMatchObject({ status: "retired" });
+    expect(await versionsOf(retired.slug)).toHaveLength(1);
+  });
+
   it("changes only a form's status, version and time, whatever it does to it", async () => {
     const form = definition();
     await publisher.publish(form);
@@ -586,6 +659,13 @@ describe("the command's entry", () => {
     expect(seedLine({ slug: "leave-request", outcome: "skipped_retired" })).toBe(
       "leave-request: skipped, it is retired (reactivate <slug> makes it active again).",
     );
+    expect(
+      seedLine({ slug: "leave-request", formId: "x", number: 2, outcome: "already_active" }),
+    ).toBe("leave-request: already active, nothing changed (version 2).");
+    expect(seedLine({ slug: "leave-request", outcome: "failed", reason: "No such thing." })).toBe(
+      "leave-request: couldn't be set up. No such thing.",
+    );
+    expect(seedFailures([{ slug: "leave-request", outcome: "skipped_retired" }])).toBeNull();
   });
 });
 
