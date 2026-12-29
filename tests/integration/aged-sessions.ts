@@ -28,6 +28,7 @@ export const agedSessionKinds = {
   peopleAccess: { role: "hr", peopleManage: true },
   passwordEmployee: { role: "employee", peopleManage: false },
   passwordHr: { role: "hr", peopleManage: true },
+  requests: { role: "hr", peopleManage: false },
 } as const satisfies Record<string, { role: MembershipRole; peopleManage: boolean }>;
 
 export type AgedSessionKind = keyof typeof agedSessionKinds;

@@ -9,11 +9,16 @@ import {
 } from "./support";
 
 /*
- * The HR inbox over HTTP: HR sees its three queues, with no forms and nothing about who asked; a
+ * The HR inbox over HTTP: HR sees its four queues, with no forms and nothing about who asked; a
  * member and a manager are sent to the access-denied page before anything is read.
  */
 
-const queues = ["Open questions", "FAQs to review", "Answers marked unhelpful"];
+const queues = [
+  "Requests to decide",
+  "Open questions",
+  "FAQs to review",
+  "Answers marked unhelpful",
+];
 
 afterAll(async () => {
   expectNoCredentialLeaks();
@@ -28,7 +33,7 @@ function main(html: string): string {
 }
 
 describe("the HR inbox", { timeout: 120_000 }, () => {
-  it("shows HR the three queues, with no forms and no asker", async () => {
+  it("shows HR the four queues, with no forms and no asker", async () => {
     const browser = await signedInBrowser(await seedHrAccount("inbox", false));
     const page = await browser.get("/admin/inbox");
     expect(page.status).toBe(200);
