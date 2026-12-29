@@ -86,8 +86,9 @@ const fixtureManager = "LW-0001";
 
 /**
  * Runs `npm run data:setup` for the integration database as a developer would, with passwords it
- * generates itself, and returns the application's connection settings it wrote. It needs the
- * MongoDB container (`npm run data:start`); the root password comes from .env.data.
+ * generates itself, seeds it and publishes the sample forms, and returns the application's
+ * connection settings it wrote. It needs the MongoDB container (`npm run data:start`); the root
+ * password comes from .env.data.
  */
 function setUpMongo(): Record<string, string> {
   const file = join(mkdtempSync(join(tmpdir(), "hr-integration-mongo-")), "settings.json");
@@ -99,6 +100,15 @@ function setUpMongo(): Record<string, string> {
     const settings = JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
     execFileSync("npm", ["run", "--silent", "data:seed"], {
       env: { ...process.env, MONGODB_DATABASE: mongoDatabase },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    // The three sample forms, published by their own command and user, as a developer would.
+    execFileSync("npm", ["run", "--silent", "data:forms"], {
+      env: {
+        ...process.env,
+        MONGODB_DATABASE: mongoDatabase,
+        MONGODB_FORMS_URL: settings.formsUrl,
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     return {
