@@ -63,6 +63,8 @@ export type AccessDecision =
 
 export const loginPath = "/login";
 export const twoFactorPath = "/auth/two-factor";
+/** Where an HR member with no authenticator sets one up, with a setup code from an operator. */
+export const enrolPath = "/auth/enrol";
 
 /**
  * The amr method the Auth server records for a session opened from a password-reset link. Auth's
@@ -123,10 +125,12 @@ export type SecondFactorState = "challenge" | "enrol" | "reset-needed";
 
 /**
  * Where a member whose second factor is not in order goes: the challenge when they hold a trusted
- * factor, /access-denied otherwise (there is no enrol page yet; reset-needed recovers only through
- * the command-line reset). `returnTo` is checked again by the challenge (safeReturnTo).
+ * factor, the setup page when they hold none, /access-denied otherwise (reset-needed recovers only
+ * through an operator). `returnTo` is checked again by the challenge (safeReturnTo); setting up an
+ * authenticator never returns anywhere, since HR pages stay shut until an operator confirms it.
  */
 export function secondFactorPath(state: string | undefined, returnTo?: string | null): string {
+  if (state === "enrol") return enrolPath;
   if (state !== "challenge") return accessDeniedPath;
   return returnTo ? `${twoFactorPath}?${new URLSearchParams({ returnTo })}` : twoFactorPath;
 }
