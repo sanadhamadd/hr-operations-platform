@@ -100,6 +100,7 @@ describe("isProtectedPath", () => {
     "/policies/annual-leave",
     "/faq",
     "/faq/64b7f0c2a1b2c3d4e5f60710",
+    "/notifications",
     "/admin",
     "/admin/people",
     "/api/session",

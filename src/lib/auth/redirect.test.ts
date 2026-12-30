@@ -57,6 +57,7 @@ describe("safeReturnTo", () => {
     "/policies/annual-leave#s-1a2b3c4d5e6f7a8b",
     "/faq",
     "/faq/64b7f0c2a1b2c3d4e5f60710",
+    "/notifications",
     "/admin",
     "/admin/people",
     "/admin/inbox#x",
