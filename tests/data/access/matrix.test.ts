@@ -20,6 +20,7 @@ import * as approvalsModule from "@/lib/data/access/approvals";
 import * as analyticsModule from "@/lib/data/access/analytics";
 import * as askModule from "@/lib/data/access/ask";
 import * as matchingModule from "@/lib/data/access/matching";
+import * as inboxModule from "@/lib/data/access/inbox";
 import * as notificationsModule from "@/lib/data/access/notifications";
 import * as retrievalModule from "@/lib/data/access/retrieval";
 import { createIndexer } from "@/lib/data/internal/indexer/indexer";
@@ -70,6 +71,7 @@ const modules: Record<string, Record<string, unknown>> = {
   forms: formsModule,
   requests: requestsModule,
   approvals: approvalsModule,
+  inbox: inboxModule,
   notifications: notificationsModule,
 };
 

@@ -111,7 +111,8 @@ export type Entry = {
     | "forms"
     | "requests"
     | "approvals"
-    | "notifications";
+    | "notifications"
+    | "inbox";
   // request-changes holds only writes, which matrix-meta lists apart: no entry here.
   fn: string;
   case: string;
@@ -1291,6 +1292,19 @@ export const matrix: Entry[] = [
       (await fn(caps as never, "../requests" as never)) ??
       (await fn(caps as never, "00000000-0000-4000-8000-00000000dead" as never)),
     expect: everyone(hidden),
+  },
+  {
+    module: "inbox",
+    fn: "openGroupCount",
+    case: "the open question groups, counted up to the cap: HR's alone",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      const counted = allow(
+        ["count", "more"],
+        (result) => (result as { count: number }).count >= 1,
+      );
+      return { ...everyone(refused), hr: counted, peopleHr: counted };
+    })(),
   },
   // The four notice rows depend on their order: the mark row marks the employee's notice, so
   // the mark-all row after it finds that one already done.

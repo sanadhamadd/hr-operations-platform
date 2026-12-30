@@ -91,6 +91,7 @@ const protectedPrefixes = [
   "/questions",
   "/policies",
   "/faq",
+  "/notifications",
   "/admin",
   "/api",
 ];

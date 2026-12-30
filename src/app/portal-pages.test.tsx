@@ -15,7 +15,11 @@ const mocks = vi.hoisted(() => ({
   redirect: vi.fn(),
   requireEmployeeAccess: vi.fn(),
   requireHrAccess: vi.fn(),
+  unreadCount: vi.fn(),
+  openGroupCount: vi.fn(),
 }));
+// The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
+const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extends Error {} }));
 
 // The chat page passes its actions, which reach the data layer, to the ask box.
 vi.mock("server-only", () => ({}));
@@ -23,6 +27,13 @@ vi.mock("next/navigation", () => ({ redirect: mocks.redirect, usePathname: () =>
 vi.mock("@/lib/auth/session", () => ({
   requireEmployeeAccess: mocks.requireEmployeeAccess,
   requireHrAccess: mocks.requireHrAccess,
+}));
+vi.mock("@/lib/data/internal/policy", () => outage);
+// The layouts' counts: the bell's in both, and the inbox's in the admin header.
+vi.mock("@/lib/data/access/notifications", () => ({ unreadCount: mocks.unreadCount }));
+vi.mock("@/lib/data/access/inbox", () => ({
+  openGroupCount: mocks.openGroupCount,
+  inboxCountCap: 10,
 }));
 
 type AsyncPage = () => Promise<ReactElement>;
@@ -68,6 +79,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.requireEmployeeAccess.mockResolvedValue(viewer);
   mocks.requireHrAccess.mockResolvedValue(viewer);
+  mocks.unreadCount.mockResolvedValue({ unread: 0 });
+  mocks.openGroupCount.mockResolvedValue({ count: 0, more: false });
 });
 
 describe("portal pages", () => {
@@ -97,6 +110,7 @@ describe("portal pages", () => {
         "(employee)/policies/[slug]/page.tsx",
         "(employee)/faq/page.tsx",
         "(employee)/faq/[id]/page.tsx",
+        "(employee)/notifications/page.tsx",
         "admin/analytics/page.tsx",
         "admin/faq/page.tsx",
         "admin/faq/new/page.tsx",
@@ -218,6 +232,64 @@ describe("page access checks", () => {
     mocks.requireHrAccess.mockRejectedValue(new AccessDenied());
 
     await expect(AdminLayout({ children: null } as never)).rejects.toBeInstanceOf(AccessDenied);
+  });
+});
+
+describe("the header's notice bell and inbox link", () => {
+  const employeeHeader = async () =>
+    renderToStaticMarkup(await EmployeeLayout({ children: <p>Page</p> } as never));
+  const adminHeader = async () =>
+    renderToStaticMarkup(await AdminLayout({ children: <p>Page</p> } as never));
+
+  it("shows the bell with the unread count in both headers, 99+ past 99", async () => {
+    mocks.unreadCount.mockResolvedValue({ unread: 3 });
+    expect(await employeeHeader()).toContain('aria-label="Notifications, 3 unread"');
+    mocks.unreadCount.mockResolvedValue({ unread: 100 });
+    expect(await employeeHeader()).toContain("(99+)");
+    expect(await adminHeader()).toContain("(99+)");
+    mocks.unreadCount.mockResolvedValue({ unread: 0 });
+    const none = await employeeHeader();
+    expect(none).toContain('aria-label="Notifications"');
+    expect(none).toContain('href="/notifications"');
+  });
+
+  it("leaves the bell out when the notices can't be read, and still renders the page", async () => {
+    mocks.unreadCount.mockRejectedValue(new outage.DataUnavailable("down"));
+    const employee = await employeeHeader();
+    expect(employee).not.toContain('href="/notifications"');
+    expect(employee).toContain("<p>Page</p>");
+    const admin = await adminHeader();
+    expect(admin).not.toContain('href="/notifications"');
+    expect(admin).toContain("In the inbox (0)");
+  });
+
+  it("lets any other failure of the count through", async () => {
+    mocks.unreadCount.mockRejectedValue(new TypeError("bug"));
+    await expect(employeeHeader()).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it("shows HR the inbox count apart from the bell, never added to it, capped at 10 or more", async () => {
+    mocks.unreadCount.mockResolvedValue({ unread: 2 });
+    mocks.openGroupCount.mockResolvedValue({ count: 3, more: false });
+    const admin = await adminHeader();
+    expect(admin).toContain("In the inbox (3)");
+    expect(admin).toContain('aria-label="Notifications, 2 unread"');
+    expect(admin).not.toContain("(5)");
+    mocks.openGroupCount.mockResolvedValue({ count: 10, more: true });
+    expect(await adminHeader()).toContain("In the inbox (10 or more)");
+  });
+
+  it("leaves the inbox link out when its count can't be read, keeping the bell", async () => {
+    mocks.unreadCount.mockResolvedValue({ unread: 1 });
+    mocks.openGroupCount.mockRejectedValue(new outage.DataUnavailable("down"));
+    const admin = await adminHeader();
+    expect(admin).not.toContain("In the inbox");
+    expect(admin).toContain('aria-label="Notifications, 1 unread"');
+  });
+
+  it("has no inbox link in the employee header, and never reads the inbox count there", async () => {
+    expect(await employeeHeader()).not.toContain("In the inbox");
+    expect(mocks.openGroupCount).not.toHaveBeenCalled();
   });
 });
 

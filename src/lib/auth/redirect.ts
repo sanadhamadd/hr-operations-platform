@@ -46,6 +46,7 @@ const returnablePages = [
   "/questions",
   "/policies",
   "/faq",
+  "/notifications",
   "/admin",
 ];
 
