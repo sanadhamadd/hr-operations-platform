@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-import { isProtectedPath, loginPath, unavailablePath } from "@/lib/auth/access";
+import { enrolPath, isProtectedPath, loginPath, unavailablePath } from "@/lib/auth/access";
 import { requestPathHeader } from "@/lib/auth/redirect";
 import { updateSession } from "@/lib/supabase/proxy";
 
@@ -15,13 +15,20 @@ import { updateSession } from "@/lib/supabase/proxy";
  * Styles keep 'unsafe-inline' and carry no nonce: the built-in not-found and error pages use
  * style attributes, which a nonce cannot allow, and browsers ignore 'unsafe-inline' as soon as a
  * nonce is present in the same directive.
+ *
+ * Images come from the site alone, except on the authenticator setup page: its QR code is an SVG
+ * the action returns, shown as a data: image (never as markup), so that page alone allows data:.
  */
-export function contentSecurityPolicy(nonce: string, isDevelopment: boolean): string {
+export function contentSecurityPolicy(
+  nonce: string,
+  isDevelopment: boolean,
+  pathname = "",
+): string {
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDevelopment ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self'",
+    pathname === enrolPath ? "img-src 'self' data:" : "img-src 'self'",
     "font-src 'self'",
     "connect-src 'self'",
     "object-src 'none'",
@@ -38,7 +45,8 @@ export function contentSecurityPolicy(nonce: string, isDevelopment: boolean): st
  */
 export async function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
-  const csp = contentSecurityPolicy(nonce, process.env.NODE_ENV === "development");
+  const { pathname, search } = request.nextUrl;
+  const csp = contentSecurityPolicy(nonce, process.env.NODE_ENV === "development", pathname);
 
   // The page's path alone, for the challenge to return to; set (never appended), so a value the
   // browser sent is replaced, and without the query, so no page link travels with it.
@@ -48,7 +56,9 @@ export async function proxy(request: NextRequest) {
     [requestPathHeader]: request.nextUrl.pathname,
   });
   response.headers.set("Content-Security-Policy", csp);
-  const { pathname, search } = request.nextUrl;
+  // The setup page checks its own session, as the challenge does, but its action's answer holds a
+  // new authenticator's secret: neither is ever stored by the browser or a cache.
+  if (pathname === enrolPath) response.headers.set("Cache-Control", "private, no-store");
 
   if (!isProtectedPath(pathname)) return response;
 

@@ -46,6 +46,7 @@ vi.mock("@/lib/data/internal/policy", () => ({
 const {
   assertFreshProof,
   authorizeApiRequest,
+  enrolmentContext,
   requireEmployeeAccess,
   requireHrAccess,
   requireHrAction,
@@ -287,7 +288,7 @@ describe("the entry points", () => {
 
   it.each([
     ["challenge", "/auth/two-factor"],
-    ["enrol", "/access-denied"],
+    ["enrol", "/auth/enrol"],
     ["reset-needed", "/access-denied"],
   ])("sends a page with a pending second factor (%s) to %s", async (state, path) => {
     resolveCapabilities.mockResolvedValue(pending(state));
@@ -344,10 +345,13 @@ describe("the entry points", () => {
 
     it("never changes where enrol and reset-needed go", async () => {
       requestHeaders = new Headers({ "x-request-path": "/admin/people" });
-      for (const state of ["enrol", "reset-needed"]) {
+      for (const [state, path] of [
+        ["enrol", "/auth/enrol"],
+        ["reset-needed", "/access-denied"],
+      ]) {
         resolveCapabilities.mockResolvedValue(pending(state));
         await expect(requireHrAccess()).rejects.toMatchObject({
-          digest: expect.stringContaining(";/access-denied;"),
+          digest: expect.stringContaining(`;${path};`),
         });
       }
     });
@@ -440,7 +444,88 @@ describe("requireHrAction", () => {
   });
 });
 
+describe("enrolmentContext", () => {
+  /** The request's client, its getUser counted; the context makes it through createClient. */
+  const countedClient = (userError?: unknown) => {
+    const made = authClient(userError);
+    const getUser = vi.fn(made.auth.getUser);
+    client = { auth: { ...made.auth, getUser } };
+    return getUser;
+  };
+
+  it("reads the session and the records afresh on every call, never cached", async () => {
+    const getUser = countedClient();
+    resolveCapabilities.mockResolvedValue(pending("enrol"));
+    expect((await enrolmentContext()).viewer).toMatchObject({ reason: "enrol" });
+    resolveCapabilities.mockResolvedValue(pending("reset-needed"));
+    expect((await enrolmentContext()).viewer).toMatchObject({ reason: "reset-needed" });
+    expect(getUser).toHaveBeenCalledTimes(2);
+    expect(resolveCapabilities).toHaveBeenCalledTimes(2);
+  });
+
+  it("has no session and no viewer when signed out", async () => {
+    client = { auth: { getUser: async () => ({ data: { user: null }, error: null }) } };
+    expect(await enrolmentContext()).toEqual({ session: null, viewer: null });
+    expect(resolveCapabilities).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "the records cannot be read",
+      () => resolveCapabilities.mockRejectedValue(new DataUnavailable()),
+    ],
+    [
+      "the Auth server cannot be reached",
+      () => countedClient(new AuthRetryableFetchError("fetch failed", 0)),
+    ],
+  ])("gives no session, and an unavailable viewer, when %s", async (_, outage) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    outage();
+    const { session, viewer } = await enrolmentContext();
+    expect(session).toBeNull();
+    expect(viewer).toMatchObject({ refusal: "unavailable" });
+  });
+
+  it("gives a refused member's verified session with the refusal, for the gate to decide", async () => {
+    resolveCapabilities.mockResolvedValue(
+      Object.freeze({ ...pending("reset-needed"), awaitingConfirmation: true }),
+    );
+    const pendingContext = await enrolmentContext();
+    expect(pendingContext.session).toMatchObject({ authUserId: userId });
+    expect(pendingContext.viewer).toMatchObject({
+      refusal: "second-factor",
+      reason: "reset-needed",
+      awaitingConfirmation: true,
+    });
+
+    resolveCapabilities.mockRejectedValue(new AccessDenied("disabled"));
+    const disabled = await enrolmentContext();
+    expect(disabled.session).toMatchObject({ authUserId: userId });
+    expect(disabled.viewer).toMatchObject({ refusal: "disabled", membership: null });
+  });
+
+  it("gives a member with access their session and access", async () => {
+    resolveCapabilities.mockResolvedValue(capabilities);
+    const { session, viewer } = await enrolmentContext();
+    expect(session).toMatchObject({ authUserId: userId });
+    expect(viewer).toMatchObject({
+      refusal: null,
+      membership: { role: "manager", status: "active" },
+    });
+  });
+});
+
 describe("secondFactorStatus", () => {
+  it("carries an authenticator waiting on an operator, as wording", async () => {
+    resolveCapabilities.mockResolvedValue(
+      Object.freeze({ ...pending("reset-needed"), awaitingConfirmation: true }),
+    );
+    expect(await secondFactorStatus(await viewerFor(authClient() as never))).toMatchObject({
+      state: "reset-needed",
+      awaitingConfirmation: true,
+    });
+  });
+
   it("carries a reset's password expiry, and nothing else does", async () => {
     const passwordExpiry = Object.freeze({ expiresAt: new Date(1_800_086_400_000) });
     resolveCapabilities.mockResolvedValue(

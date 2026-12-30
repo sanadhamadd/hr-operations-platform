@@ -72,6 +72,75 @@ describe("the page path the proxy passes on", () => {
   });
 });
 
+describe("the page security policy", () => {
+  beforeEach(() => {
+    updateSession.mockReset();
+    updateSession.mockResolvedValue({ response: NextResponse.next(), userId: "u", outage: false });
+  });
+
+  /** One directive of a policy, by name. */
+  const directive = (policy: string | null, name: string) =>
+    policy
+      ?.split("; ")
+      .find((part) => part.startsWith(`${name} `))
+      ?.slice(name.length + 1);
+  /** The policy on the response and the one passed on with the request, which must agree. */
+  const policiesFor = async (path: string, method = "GET") => {
+    const response = await proxy(request(path, method));
+    const passedOn = (updateSession.mock.calls.at(-1)![1] as Record<string, string>)[
+      "content-security-policy"
+    ];
+    return { response, policy: response.headers.get("Content-Security-Policy"), passedOn };
+  };
+
+  it("allows data: images on the setup page alone, for its QR code, and stores none of it", async () => {
+    for (const method of ["GET", "POST"]) {
+      const { response, policy, passedOn } = await policiesFor("/auth/enrol", method);
+      expect(directive(policy, "img-src"), method).toBe("'self' data:");
+      expect(passedOn, method).toBe(policy);
+      expect(response.headers.get("Cache-Control"), method).toBe("private, no-store");
+    }
+  });
+
+  it.each([
+    "/",
+    "/login",
+    "/auth/two-factor",
+    "/auth/two-factor/verify",
+    "/auth/set-password",
+    "/auth/forgot-password",
+    "/auth/reset-password",
+    "/auth/update-password",
+    "/auth/login",
+    "/access-denied",
+    "/admin/inbox",
+    "/chat",
+    "/api/admin/access",
+    // Near the setup page, but not it.
+    "/auth/enrol/",
+    "/auth/enrol/start",
+    "/auth/enrolment",
+    "/AUTH/ENROL",
+    "/admin/auth/enrol",
+  ])(
+    "leaves images to the site alone on %s, the rest of the policy as on the setup page",
+    async (path) => {
+      const { policy, passedOn } = await policiesFor(path);
+      expect(directive(policy, "img-src")).toBe("'self'");
+      expect(passedOn).toBe(policy);
+      // Only img-src differs; the nonce differs per request, so it is set aside.
+      const { policy: setup } = await policiesFor("/auth/enrol");
+      const withoutImages = (value: string | null) =>
+        value!
+          .split("; ")
+          .filter((part) => !part.startsWith("img-src "))
+          .join("; ")
+          .replace(/'nonce-[^']+'/, "'nonce'");
+      expect(withoutImages(policy)).toBe(withoutImages(setup));
+    },
+  );
+});
+
 describe("the proxy's matcher", () => {
   const root = process.cwd();
   /** Every page and layout under src/app that starts from a page access check. */

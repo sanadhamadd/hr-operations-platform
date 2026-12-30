@@ -62,7 +62,7 @@ describe("a reset link's session reaches no HR data", () => {
     const member = await createTestUser("hr", "reach-c1", { secondFactor: false });
     const { browser, landing } = await recoverySession(member);
     expect(landing).toBe("/auth/set-password");
-    await expectNoHrReach(browser, "/access-denied");
+    await expectNoHrReach(browser, "/auth/enrol");
   });
 
   it("c2: an HR member after an authenticator reset", { timeout: 60_000 }, async () => {
@@ -74,7 +74,7 @@ describe("a reset link's session reaches no HR data", () => {
     await new Promise((resolve) => setTimeout(resolve, 7_000));
     const { browser, landing } = await recoverySession(member);
     expect(landing).toBe("/access-denied");
-    await expectNoHrReach(browser, "/access-denied");
+    await expectNoHrReach(browser, "/auth/enrol");
   });
 
   it("e: an HR member whose factor is no longer trusted", async () => {

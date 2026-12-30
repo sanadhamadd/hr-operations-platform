@@ -6,6 +6,7 @@ import { AuthPage } from "@/components/auth/auth-page";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import {
   decideAccess,
+  enrolPath,
   loginPath,
   twoFactorPath,
   unavailablePath,
@@ -19,8 +20,11 @@ import { loginMessages, secondFactorMessages } from "../login/messages";
 
 export const metadata: Metadata = { title: "Access denied" };
 
-/** The refusal in the sign-in page's words; the reason only changes the wording. */
-function messageFor(decision: AccessDecision, reason?: string): string {
+/**
+ * The refusal in the sign-in page's words; the reason only changes the wording, as does waiting on
+ * an operator to confirm a new authenticator, which grants nothing.
+ */
+function messageFor(decision: AccessDecision, reason?: string, awaiting?: boolean): string {
   switch (decision) {
     case "unauthenticated":
       return redirect(loginPath);
@@ -31,6 +35,7 @@ function messageFor(decision: AccessDecision, reason?: string): string {
     case "no-membership":
       return loginMessages["no-membership"];
     case "second-factor":
+      if (reason === "reset-needed" && awaiting) return secondFactorMessages.awaiting;
       return (
         secondFactorMessages[reason as keyof typeof secondFactorMessages] ??
         secondFactorMessages.challenge
@@ -47,7 +52,7 @@ export default async function AccessDeniedPage() {
   // The reason is worked out from the current membership rather than taken from the URL.
   const viewer = await getViewer();
   const decision = decideAccess(viewer, "employee");
-  const message = messageFor(decision, viewer?.reason);
+  const message = messageFor(decision, viewer?.reason, viewer?.awaitingConfirmation === true);
 
   return (
     <AuthPage title="Access denied" intro={message}>
@@ -56,6 +61,11 @@ export default async function AccessDeniedPage() {
       ) : null}
       {decision === "second-factor" && viewer?.reason === "challenge" ? (
         <Link href={twoFactorPath}>Enter the code</Link>
+      ) : null}
+      {decision === "second-factor" && viewer?.reason === "enrol" ? (
+        // A plain link, not next/link: the setup page's security policy allows its QR code as a
+        // data: image, and an in-app navigation would keep this page's policy, which doesn't.
+        <a href={enrolPath}>Set up your authenticator</a>
       ) : null}
       <SignOutButton />
     </AuthPage>

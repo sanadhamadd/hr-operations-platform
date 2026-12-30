@@ -172,12 +172,12 @@ describe("a change to the trust registry", () => {
 });
 
 describe("an HR member with no factor", () => {
-  it("signs in to /access-denied, which says an authenticator app is needed", async () => {
+  it("signs in to the setup page, and /access-denied says an authenticator app is needed", async () => {
     const user = await createTestUser("hr", "two-factor-none", { secondFactor: false });
     const browser = new Browser();
     const login = await signIn(browser, user);
     expect(login.status).toBe(303);
-    expect(login.location).toBe("/access-denied");
+    expect(login.location).toBe("/auth/enrol");
     expect(browser.hasSession()).toBe(true);
     await expectSecondFactorRefusal(browser, "enrol");
   });

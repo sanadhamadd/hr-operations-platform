@@ -85,7 +85,8 @@ describe("POST /auth/login", () => {
   it.each([
     ["challenge", undefined, "/auth/two-factor"],
     ["challenge", "/admin/people", "/auth/two-factor?returnTo=%2Fadmin%2Fpeople"],
-    ["enrol", "/admin/people", "/access-denied"],
+    // Setting up an authenticator never returns anywhere: HR pages stay shut until it is confirmed.
+    ["enrol", "/admin/people", "/auth/enrol"],
     ["reset-needed", undefined, "/access-denied"],
   ])(
     "keeps the session of an HR member whose second factor is %s (next %s) and sends them to %s",
