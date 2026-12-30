@@ -43,10 +43,18 @@ const constantModules = ["read-limits"];
  * policies and FAQs through the content service, and their own tests check who may make each.
  * request-changes reads and changes a member's own drafts, and decides a request's steps, through
  * the request service, which decides in its transaction what is theirs and who may decide; its own
- * test checks each call and refusal.
+ * test checks each call and refusal. enrolment checks a one-time code, spends its grant and audits
+ * the result for the account the session verified, taking no capabilities; tests/data/enrolment.test.ts
+ * covers it.
  */
 const writeModules: Record<string, readonly string[]> = {
   "password-expiry": ["consumePasswordExpiry"],
+  enrolment: [
+    "checkEnrolmentCode",
+    "recordEnrolmentUse",
+    "currentEnrolmentUse",
+    "recordFactorEnrolled",
+  ],
   "people-changes": [
     "createPerson",
     "updateDetails",

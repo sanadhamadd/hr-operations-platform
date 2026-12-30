@@ -88,6 +88,8 @@ const allowed = [
   "src/lib/data/internal/migrations/index.ts",
   "src/lib/data/internal/security/roles.ts",
   "src/lib/data/internal/policy.ts",
+  // Reads resetAt alone, on the application login, so a code issued before a reset never counts.
+  "src/lib/data/internal/enrolment-uses.ts",
   // The provisioner's transaction context and commands write it; the people service's context
   // never reaches it (see the scans below).
   "src/lib/data/internal/privileged/transaction.ts",

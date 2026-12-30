@@ -9,6 +9,7 @@ import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import {
   assertCurrentPerson,
+  auditActor,
   assertHoldsNoGrant,
   assertValidManager,
   checkReportingLine,
@@ -326,6 +327,25 @@ export type PeopleService = {
    * account, and a scan (factor-trust.test.ts) keeps that module its only importer.
    */
   usePasswordExpiry(authUserId: string, expiresAt: Date): Promise<boolean>;
+
+  /**
+   * Spends the enrolment grant `grantId` for the account by inserting its use record, naming the
+   * authenticator enrolled with it. True when this call spent it; false when the grant already had
+   * a use: the record's _id is the grant's, so of two concurrent calls exactly one gets true. Like
+   * usePasswordExpiry it checks no actor and reads no grant; its only caller is the enrolment access
+   * module, which checked the grant for the signed-in session's own account first.
+   */
+  spendEnrolmentGrant(authUserId: string, grantId: ObjectId, factorId: string): Promise<boolean>;
+
+  /**
+   * Audits that an active HR member verified the authenticator enrolled with a grant. It records
+   * the factor, the grant and the grant's reason, never a code or secret. Its only caller is the
+   * enrolment access module, which checked the member's use record first.
+   */
+  recordFactorEnrolled(
+    authUserId: string,
+    enrolled: { grantId: string; factorId: string; reason: string },
+  ): Promise<void>;
 };
 
 function accountId(value: unknown): string {
@@ -752,6 +772,50 @@ function buildPeopleService(
         if (error instanceof PeopleServiceError && error.code === "conflict") return false;
         throw error;
       }
+    },
+
+    async spendEnrolmentGrant(userIdInput, grantId, factorIdInput) {
+      const authUserId = accountId(userIdInput);
+      const factorId = accountId(factorIdInput);
+      if (!(grantId instanceof ObjectId)) return fail("invalid_input", "The grant is not valid.");
+      try {
+        // No guard is touched: the unique _id alone decides, and the insert changes nothing else.
+        const use = { _id: grantId, authUserId, factorId, usedAt: new Date() };
+        await transact((tx) => tx.recordEnrolmentGrantUse(use), false);
+        return true;
+      } catch (error) {
+        // The one insert in the transaction is the use record, so a conflict means already used.
+        if (error instanceof PeopleServiceError && error.code === "conflict") return false;
+        throw error;
+      }
+    },
+
+    async recordFactorEnrolled(userIdInput, { grantId, factorId, reason }) {
+      const authUserId = accountId(userIdInput);
+      await transact(async (tx) => {
+        const membership = await tx.memberships.findOne({ _id: authUserId });
+        if (membership?.status !== "active" || membership.role !== "hr") {
+          return fail("not_authorized", "Only an active HR member enrols an authenticator.");
+        }
+        const person = await tx.people.findOne({ _id: membership.personId });
+        if (!person || person.anonymisedAt || person.employmentStatus === "terminated") {
+          return fail("not_authorized", "The member has no current person record.");
+        }
+        const actor = { personId: person._id as ObjectId, authUserId, role: "hr" as const };
+        await tx.auditEvents.insertOne({
+          at: new Date(),
+          actor: auditActor(actor),
+          action: "factor.enrolled",
+          target: { type: "membership", id: authUserId },
+          before: null,
+          after: {
+            factorId: accountId(factorId),
+            grantId: String(grantId),
+            reason: String(reason),
+          },
+          requestId: randomUUID(),
+        });
+      });
     },
 
     async createPerson(user, input, options = {}) {

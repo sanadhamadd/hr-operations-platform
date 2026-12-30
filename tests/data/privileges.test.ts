@@ -59,6 +59,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("factorTrust", ["find"]),
       on("departments", ["find"]),
       on("enrolmentGrants", ["find"]),
+      on("enrolmentGrantUses", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find"]),
       on("passwordExpiryUses", ["find"]),
@@ -93,6 +94,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       // No factorTrust action: an update grant would cover trustedFactorIds too.
       on("orgGuards", ["find", "update"]),
       on("passwordExpiryUses", ["insert"]),
+      // Insert only, and nothing at all on the grants: the code check reads them as the app.
+      on("enrolmentGrantUses", ["insert"]),
       on("people", ["find", "insert", "update"]),
       on("permissions", ["find"]),
     ],
@@ -104,6 +107,8 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("departments", ["find"]),
       // Insert-only: no role may change or remove a grant once issued.
       on("enrolmentGrants", ["find", "insert"]),
+      // Read as context for confirming an enrolment; never written.
+      on("enrolmentGrantUses", ["find"]),
       on("locations", ["find"]),
       on("memberships", ["find", "insert", "update"]),
       on("orgGuards", ["find", "update"]),
@@ -124,6 +129,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("contentEvents", ["find"]),
       on("departments", ["find"]),
       on("enrolmentGrants", ["find"]),
+      on("enrolmentGrantUses", ["find"]),
       on("exampleItems", ["find"]),
       on("faqVersions", ["find"]),
       on("faqs", ["find"]),
@@ -264,19 +270,24 @@ describe("custom roles", () => {
     },
   );
 
-  it("lets only the people admin insert password expiry uses, and no role change or remove one", async () => {
-    const writers = [];
-    for (const spec of roleSpecs) {
-      const info = await root.command({ rolesInfo: spec.name, showPrivileges: true });
-      const [role] = info.roles as RoleInfo[];
-      for (const privilege of role.privileges) {
-        const onUses = ["", collections.passwordExpiryUses].includes(privilege.resource.collection);
-        const writes = privilege.actions.filter((a) => ["insert", "update", "remove"].includes(a));
-        if (onUses && writes.length > 0) writers.push([spec.name, writes.sort()]);
+  it.each([collections.passwordExpiryUses, collections.enrolmentGrantUses])(
+    "lets only the people admin insert into %s, and no role change or remove a use",
+    async (uses) => {
+      const writers = [];
+      for (const spec of roleSpecs) {
+        const info = await root.command({ rolesInfo: spec.name, showPrivileges: true });
+        const [role] = info.roles as RoleInfo[];
+        for (const privilege of role.privileges) {
+          const onUses = ["", uses].includes(privilege.resource.collection);
+          const writes = privilege.actions.filter((a) =>
+            ["insert", "update", "remove"].includes(a),
+          );
+          if (onUses && writes.length > 0) writers.push([spec.name, writes.sort()]);
+        }
       }
-    }
-    expect(writers).toEqual([["hrPeopleAdmin", ["insert"]]]);
-  });
+      expect(writers).toEqual([["hrPeopleAdmin", ["insert"]]]);
+    },
+  );
 
   it("lets only the migration role list search indexes, and change them only on the chunks and question vectors", async () => {
     const holders = [];

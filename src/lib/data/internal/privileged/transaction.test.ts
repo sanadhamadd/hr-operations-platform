@@ -62,10 +62,16 @@ const methods = [
 ];
 
 describe("the transaction context", () => {
-  it("offers exactly the bound handles, touchGuards and the password expiry's use record", () => {
+  it("offers exactly the bound handles, touchGuards and the two use records", () => {
     const tx = transactionContext(fakeDatabase().db, session);
     expect(Object.keys(tx).sort()).toEqual(
-      [...handles, "permissions", "recordPasswordExpiryUse", "touchGuards"].sort(),
+      [
+        ...handles,
+        "permissions",
+        "recordPasswordExpiryUse",
+        "recordEnrolmentGrantUse",
+        "touchGuards",
+      ].sort(),
     );
     for (const name of handles) {
       expect(Object.keys(tx[name as keyof typeof tx]).sort()).toEqual(methods);
@@ -78,11 +84,25 @@ describe("the transaction context", () => {
     const { db, calls } = fakeDatabase();
     const tx = provisionerContext(db, session);
     expect(Object.keys(tx).sort()).toEqual(
-      [...handles, "permissions", "factorTrust", "enrolmentGrants", "touchGuards"].sort(),
+      [
+        ...handles,
+        "permissions",
+        "factorTrust",
+        "enrolmentGrants",
+        "enrolmentGrantUses",
+        "touchGuards",
+      ].sort(),
     );
     expect(Object.keys(tx.permissions).sort()).toEqual(methods);
     expect(Object.keys(tx.factorTrust).sort()).toEqual(methods);
-    expect(Object.keys(tx.enrolmentGrants).sort()).toEqual(methods);
+    // Grants are read and inserted, never changed.
+    expect(Object.keys(tx.enrolmentGrants).sort()).toEqual(["findMany", "findOne", "insertOne"]);
+    // Use records are read only here: only the people service spends a grant.
+    expect(Object.keys(tx.enrolmentGrantUses).sort()).toEqual([
+      "countDocuments",
+      "findMany",
+      "findOne",
+    ]);
     expect(Object.isFrozen(tx)).toBe(true);
     await tx.permissions.updateOne({}, { $set: {} }, { session: { id: "other" } } as never);
     expect(calls).toEqual([

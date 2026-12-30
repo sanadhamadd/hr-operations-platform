@@ -9,6 +9,7 @@ import type {
   FindOptions,
   InsertOneOptions,
   MongoClient,
+  ObjectId,
   Sort,
   UpdateFilter,
   UpdateOptions,
@@ -102,6 +103,20 @@ export type PeopleTx = Tx & {
    * not reachable from this context at all.
    */
   recordPasswordExpiryUse(userId: string, expiresAt: Date, usedAt: Date): Promise<void>;
+  /**
+   * Spends an enrolment grant by inserting its use record. The record's _id is the grant's, so a
+   * second use of one grant fails with a duplicate key. It only inserts; the grants themselves are
+   * not reachable from this context.
+   */
+  recordEnrolmentGrantUse(use: EnrolmentGrantUse): Promise<void>;
+};
+
+/** One use of an enrolment grant, as migration 26 stores it. */
+export type EnrolmentGrantUse = {
+  _id: ObjectId;
+  authUserId: string;
+  factorId: string;
+  usedAt: Date;
 };
 
 /**
@@ -113,7 +128,10 @@ export type PeopleTx = Tx & {
 export type ProvisionerTx = Omit<Tx, "permissions"> & {
   permissions: Handle;
   factorTrust: Handle;
-  enrolmentGrants: Handle;
+  /** Read and inserted, never changed: a newer grant replaces an older one. */
+  enrolmentGrants: AppendHandle;
+  /** Read only, as context for confirm-enrolment; a use is written by the people service alone. */
+  enrolmentGrantUses: ReadHandle;
 };
 
 /** A collection the transaction may append to and read, but never change. */
@@ -247,6 +265,14 @@ function bind(
   } satisfies Handle);
 }
 
+function appendOnly(handle: Handle): AppendHandle {
+  return Object.freeze({
+    findOne: handle.findOne,
+    findMany: handle.findMany,
+    insertOne: handle.insertOne,
+  });
+}
+
 function readOnly(handle: Handle): ReadHandle {
   return Object.freeze({
     findOne: handle.findOne,
@@ -286,6 +312,7 @@ export function transactionContext(
 ): PeopleTx {
   const touchGuards = guardToucher(db, session, assertOpen);
   const expiryUses = db.collection<{ _id: string; usedAt: Date }>(collections.passwordExpiryUses);
+  const grantUses = db.collection<EnrolmentGrantUse>(collections.enrolmentGrantUses);
 
   return Object.freeze({
     people: bind(db.collection<StoredDocument>(collections.people), session, assertOpen),
@@ -303,6 +330,10 @@ export function transactionContext(
         { session },
       );
     },
+    async recordEnrolmentGrantUse(use) {
+      assertOpen();
+      await grantUses.insertOne({ ...use }, { session });
+    },
     touchGuards,
   });
 }
@@ -316,14 +347,16 @@ export function provisionerContext(
   // The provisioner never records a password expiry's use; that is the people service's alone.
   const shared: Partial<PeopleTx> = { ...transactionContext(db, session, assertOpen) };
   delete shared.recordPasswordExpiryUse;
+  delete shared.recordEnrolmentGrantUse;
   return Object.freeze({
     ...(shared as Tx),
     permissions: bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),
     factorTrust: bind(db.collection<StoredDocument>(collections.factorTrust), session, assertOpen),
-    enrolmentGrants: bind(
-      db.collection<StoredDocument>(collections.enrolmentGrants),
-      session,
-      assertOpen,
+    enrolmentGrants: appendOnly(
+      bind(db.collection<StoredDocument>(collections.enrolmentGrants), session, assertOpen),
+    ),
+    enrolmentGrantUses: readOnly(
+      bind(db.collection<StoredDocument>(collections.enrolmentGrantUses), session, assertOpen),
     ),
   });
 }

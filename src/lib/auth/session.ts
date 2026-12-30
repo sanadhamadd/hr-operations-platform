@@ -88,6 +88,30 @@ const refusalFor: Record<AccessDenied["reason"], Exclude<Refusal, "unavailable">
 export async function viewerFor(
   source: AuthClient | (() => Promise<AuthClient>),
 ): Promise<SessionViewer | null> {
+  return (await sessionAndViewer(source)).viewer;
+}
+
+/**
+ * For the authenticator setup page and its actions: the verified session and the viewer resolved
+ * from that same session. The session is null when signed out, or when the Auth server or the
+ * records could not be read (the viewer then says "unavailable").
+ */
+export type EnrolmentContext =
+  | { readonly session: VerifiedSession; readonly viewer: SessionViewer }
+  | { readonly session: null; readonly viewer: SessionViewer | null };
+
+/**
+ * The enrolment context for this request, read fresh on every call rather than cached, so each
+ * action works out its gate again from a new read. The data functions it serves take the session.
+ */
+export async function enrolmentContext(): Promise<EnrolmentContext> {
+  return sessionAndViewer(createClient);
+}
+
+async function sessionAndViewer(
+  source: AuthClient | (() => Promise<AuthClient>),
+): Promise<EnrolmentContext> {
+  let verified: VerifiedSession | null = null;
   let email = "";
   let userId = "";
   let assurance: Assurance | undefined;
@@ -96,14 +120,15 @@ export async function viewerFor(
     // fails closed like the rest.
     const supabase = typeof source === "function" ? await source() : source;
     const session = await verifySession(supabase);
-    if (!session) return null;
+    if (!session) return { session: null, viewer: null };
+    verified = session;
     ({ email, authUserId: userId } = session);
     assurance = assuranceOf(session);
     const capabilities = await resolveCapabilities(session);
     if (!isCapabilities(capabilities)) {
       // An HR member whose second factor is not in order: signed in, but with no access until it
       // is; the state words the message and, later, picks the next step.
-      return {
+      const viewer: SessionViewer = {
         userId,
         email,
         membership: null,
@@ -111,10 +136,12 @@ export async function viewerFor(
         reason: capabilities.state,
         registryEntry: capabilities.registryEntry,
         ...(capabilities.passwordExpiry ? { passwordExpiry: capabilities.passwordExpiry } : {}),
+        awaitingConfirmation: capabilities.awaitingConfirmation,
         assurance,
       };
+      return { session, viewer };
     }
-    return {
+    const viewer: SessionViewer = {
       userId,
       email,
       membership: { role: capabilities.role, status: "active" },
@@ -123,10 +150,11 @@ export async function viewerFor(
       ...(capabilities.isHr ? { registryEntry: "trusted" as const } : {}),
       assurance,
     };
+    return { session, viewer };
   } catch (error) {
     unstable_rethrow(error);
-    if (error instanceof AccessDenied) {
-      return {
+    if (error instanceof AccessDenied && verified) {
+      const viewer: SessionViewer = {
         userId,
         email,
         membership: null,
@@ -134,12 +162,13 @@ export async function viewerFor(
         reason: error.reason,
         assurance,
       };
+      return { session: verified, viewer };
     }
     if (!(error instanceof DataUnavailable)) {
       // Unexpected: logged by kind only, with no account details or values.
       console.error(`Session check failed: ${error instanceof Error ? error.name : "unknown"}`);
     }
-    return { userId, email, membership: null, refusal: "unavailable" };
+    return { session: null, viewer: { userId, email, membership: null, refusal: "unavailable" } };
   }
 }
 
@@ -155,6 +184,8 @@ export type SecondFactorStatus = {
   registryEntry?: "none" | "trusted" | "reset";
   /** Present only while a reset's password expiry is recorded; see SessionViewer. */
   passwordExpiry?: PasswordExpiry;
+  /** Present on a pending state: an authenticator set up with a code awaits an operator. */
+  awaitingConfirmation?: boolean;
 } & Assurance;
 
 /**
@@ -174,6 +205,7 @@ export async function secondFactorStatus(
       isHr: true,
       registryEntry: current.registryEntry,
       ...(current.passwordExpiry ? { passwordExpiry: current.passwordExpiry } : {}),
+      awaitingConfirmation: current.awaitingConfirmation === true,
       ...current.assurance,
     };
   }

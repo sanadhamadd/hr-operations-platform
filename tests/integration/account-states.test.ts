@@ -396,6 +396,7 @@ describe("the second factor of HR fixtures", () => {
       authUserId: user.userId,
       state: "enrol",
       registryEntry: "none",
+      awaitingConfirmation: false,
     });
   });
 

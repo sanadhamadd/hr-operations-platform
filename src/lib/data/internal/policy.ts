@@ -6,6 +6,7 @@ import { assertVerifiedSession, type VerifiedSession } from "@/lib/auth/verified
 
 import { getDatabase } from "./client";
 import { collections, passwordExpiryUseId } from "./collections";
+import { newestUse } from "./enrolment-uses";
 import { isHrRole } from "./roles";
 
 /*
@@ -55,6 +56,11 @@ export type PendingSecondFactor = {
   readonly registryEntry: RegistryEntry;
   /** Present only after a reset that expired the password; see passwordExpiryOf. */
   readonly passwordExpiry?: PasswordExpiry;
+  /**
+   * The member set up an authenticator with a one-time code and is waiting for an operator to
+   * confirm it: see awaitingOperator. It words the message only and never grants access.
+   */
+  readonly awaitingConfirmation: boolean;
 };
 
 /**
@@ -335,11 +341,15 @@ export async function resolveCapabilities(
               { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs },
             ),
         )) !== null;
+      const awaitingConfirmation =
+        state === "reset-needed" &&
+        (await read(async () => awaitingOperator(db, session, trust, authUserId)));
       return Object.freeze({
         authUserId,
         state,
         registryEntry: registryEntryOf(session, trust, provisioned),
         ...(passwordExpiry ? { passwordExpiry } : {}),
+        awaitingConfirmation,
       });
     }
   }
@@ -370,6 +380,26 @@ export async function resolveCapabilities(
   } as Omit<Capabilities, typeof capabilitiesBrand>) as Capabilities;
   weakSetAdd.call(issued, caps);
   return caps;
+}
+
+/**
+ * Whether the account's only verified factor is an untrusted TOTP factor that its newest enrolment
+ * use names, used after any reset: set up with a one-time code, and not yet confirmed. Anything
+ * else needing a reset (another type, a second factor, one set up some other way) is false.
+ */
+async function awaitingOperator(
+  db: Awaited<ReturnType<typeof getDatabase>>,
+  session: VerifiedSession,
+  trust: FactorTrust | null,
+  authUserId: string,
+): Promise<boolean> {
+  const [factor, ...others] = session.verifiedFactors;
+  if (!factor || others.length > 0 || factor.type !== "totp") return false;
+  if ((trust?.trustedFactorIds ?? []).includes(factor.id)) return false;
+  const use = await newestUse(db, authUserId, new Date(), readTimeLimitMs);
+  if (!use || use.factorId !== factor.id) return false;
+  const resetAt = trust?.resetAt;
+  return !(resetAt instanceof Date) || use.usedAt > resetAt;
 }
 
 /** Who later FAQ answers and notices may address this user as: their department and location. */
