@@ -11,10 +11,12 @@ import styles from "./portal-shell.module.css";
 type PortalShellProps = {
   portal: Portal;
   userEmail: string;
+  /** Links shown first in the header, such as the notice bell; the shell reads nothing itself. */
+  headerLinks?: ReactNode;
   children: ReactNode;
 };
 
-export function PortalShell({ portal, userEmail, children }: PortalShellProps) {
+export function PortalShell({ portal, userEmail, headerLinks, children }: PortalShellProps) {
   return (
     <div className={styles.shell}>
       <a className={styles.skipLink} href="#main-content">
@@ -29,6 +31,7 @@ export function PortalShell({ portal, userEmail, children }: PortalShellProps) {
           <span className={styles.portalLabel}>{portal.label}</span>
         </div>
         <div className={styles.account}>
+          {headerLinks}
           <Link className={styles.switchLink} href="/">
             Switch portal
           </Link>

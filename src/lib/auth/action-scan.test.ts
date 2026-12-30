@@ -112,6 +112,9 @@ export const plainActionNames: readonly string[] = [
   // confirms it on the command line. Each works out the "enrol" gate again from a fresh session.
   "startEnrolmentAction",
   "verifyEnrolmentAction",
+  // A member's own notices: marking one read changes nothing anyone else sees.
+  "openNoticeAction",
+  "markAllNoticesReadAction",
 ];
 
 const dataAccess = /^(?:@\/lib\/data\/access|(?:\.\.\/)+(?:lib\/)?data\/access)(?:\/|$)/;

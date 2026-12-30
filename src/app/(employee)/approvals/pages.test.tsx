@@ -33,6 +33,7 @@ vi.mock("./actions", () => ({ decideManagerStepAction: vi.fn() }));
 
 const { default: QueuePage } = await import("./page");
 const { default: ApprovalPage } = await import("./[id]/page");
+const { default: ApprovalNotFound } = await import("./[id]/not-found");
 
 /*
  * The manager's pages, for managers and HR only. A request is shown while it waits on the viewer
@@ -128,6 +129,15 @@ describe("a request opened by its manager", () => {
     const bug = new TypeError("x is undefined");
     mocks.requestForDecision.mockRejectedValue(bug);
     await expect(ApprovalPage({ params: Promise.resolve({ id }) } as never)).rejects.toBe(bug);
+  });
+
+  it("answers every not-found the same way, so a stale waiting notice ends on one sentence", () => {
+    // Next renders this segment's not-found.tsx for each notFound() the detail page throws.
+    const html = renderToStaticMarkup(<ApprovalNotFound />);
+    expect(html).toContain(
+      "This request isn&#x27;t waiting on you any more, or doesn&#x27;t exist.",
+    );
+    expect(html).toContain('href="/approvals"');
   });
 
   it("is not found when the read gives nothing: the requester, a colleague, a missing id", async () => {
