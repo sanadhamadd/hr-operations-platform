@@ -922,6 +922,20 @@ export const matrix: Entry[] = [
     },
   },
   {
+    module: "questions",
+    fn: "closeGroup",
+    case: "the world's group, without a fresh code: refused for every viewer",
+    call: (fn, caps, world) =>
+      fn(
+        undefined as never,
+        caps as never,
+        world.questionGroupId as never,
+        "Reason" as never,
+        { requestId: "matrix-close" } as never,
+      ),
+    expect: everyone(forged),
+  },
+  {
     module: "acting-user",
     fn: "actingUserFor",
     case: "the viewer's own account",

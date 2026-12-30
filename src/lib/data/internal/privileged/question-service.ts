@@ -12,10 +12,13 @@ import {
 
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
+import { textProblem } from "@/lib/forms/fields";
+
 import { isVectorOf, type Embedder } from "../embeddings";
 import { questionLimits, questionTextRetentionDays } from "../migrations/0017-questions";
 import { answerRecordLimits } from "../migrations/0020-answer-records";
 import type { ActingUser } from "./people-service";
+import { resolveOpenGroup } from "./resolve-group";
 import { auditActor, currentPeople, toObjectId, userIdPattern, type Actor } from "./rules";
 import {
   inQuestionTransaction,
@@ -113,8 +116,15 @@ export type QuestionService = {
    * its asker only, while the words are kept; a question that was not answered is refused.
    */
   markHelpful(user: ActingUser, questionId: string, helpful: boolean): Promise<void>;
-  /** HR marks a group resolved; the same words then open a new group. Audited. */
-  resolveGroup(user: ActingUser, groupId: string, options: { requestId: string }): Promise<void>;
+  /**
+   * HR closes a group without an FAQ, saying why; the same words then open a new group. Audited
+   * with the reason. Nobody is told.
+   */
+  resolveGroup(
+    user: ActingUser,
+    groupId: string,
+    options: { reason: string; requestId: string },
+  ): Promise<void>;
   /** How many questions the acting user has asked on the current UTC day. A number, nothing else. */
   asksToday(user: ActingUser): Promise<number>;
   /**
@@ -148,6 +158,23 @@ export const openKeyOf = (text: string) => sha256(normalisedQuestion(text));
 /** A daily count's key: a hash of the account and the day, so it holds no plain account id. */
 const dailyKeyOf = (authUserId: string, day: Date) =>
   sha256(`${authUserId}:${day.toISOString().slice(0, 10)}`);
+
+/** The longest reason for closing a group, the audit event's limit. */
+export const closeReasonLimit = 500;
+
+/** A close reason: present, within its limit, on one line, and passing the shared text rule. */
+function closeReason(value: unknown): string {
+  if (typeof value !== "string") return fail("invalid_input", "A reason is required.");
+  const reason = value.trim();
+  if (reason.length === 0) return fail("invalid_input", "A reason is required.");
+  if (reason.length > closeReasonLimit) {
+    return fail("invalid_input", `The reason is longer than ${closeReasonLimit} characters.`);
+  }
+  if (textProblem(reason) !== null) {
+    return fail("invalid_input", "The reason has characters that aren't allowed.");
+  }
+  return reason;
+}
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -715,20 +742,12 @@ export function createQuestionService({
       if (typeof requestId !== "string" || requestId.length === 0 || requestId.length > 100) {
         return fail("invalid_input", "A change needs its request id.");
       }
+      const reason = closeReason(options?.reason);
       await transact(async (tx) => {
         const { actor } = await loadMember(tx, user, true);
-        const group = await tx.questionGroups.findOne(
-          { _id: groupId },
-          { projection: { state: 1, count: 1 } },
-        );
-        if (!group) return fail("not_found", "No such question group.");
         const at = now();
-        const { matchedCount } = await tx.questionGroups.updateOne(
-          { _id: groupId, state: "open" },
-          { $set: { state: "resolved", resolvedAt: at, resolvedBy: (actor as Actor).authUserId } },
-        );
-        if (matchedCount === 0) return fail("conflict", "This group is already resolved.");
-        await tx.openKeys.deleteOne({ groupId });
+        const resolved = await resolveOpenGroup(tx, groupId, (actor as Actor).authUserId, at);
+        if ("refused" in resolved) return fail(resolved.refused, resolved.message);
         await tx.auditEvents.insertOne({
           at,
           actor: auditActor(actor as Actor),
@@ -736,10 +755,11 @@ export function createQuestionService({
           target: { type: "question_group", id: groupId },
           // A count under five is not recorded, as it is not shown.
           before:
-            Number(group.count) >= smallCellMinimum
-              ? { state: "open", count: group.count }
+            resolved.count >= smallCellMinimum
+              ? { state: "open", count: resolved.count }
               : { state: "open", countBand: "under_5" },
           after: { state: "resolved" },
+          reason,
           requestId,
         });
       });

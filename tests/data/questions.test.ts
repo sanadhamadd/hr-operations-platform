@@ -4,7 +4,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { buildAnswer } from "@/lib/data/access/answers";
 import { staleAnswerCounts } from "@/lib/data/access/faqs";
-import { myQuestions, questionGroups } from "@/lib/data/access/questions";
+import {
+  closeGroup,
+  freshGroupClose,
+  GroupCloseRefused,
+  myQuestions,
+  questionGroups,
+} from "@/lib/data/access/questions";
 import { collections } from "@/lib/data/internal/collections";
 import { createFakeEmbedder, type Embedder } from "@/lib/data/internal/embeddings";
 import type { Db, Document } from "@/lib/data/internal/connection";
@@ -41,6 +47,14 @@ import type { TestDatabase } from "./support";
 
 // The reads are server-only; outside Next.js the marker would throw.
 vi.mock("server-only", () => ({}));
+
+// closeGroup reaches the service through questionService(), which reads a URL this file has no
+// password for; it gets the real service the file builds, over the question user's connection.
+const shared = vi.hoisted(() => ({ service: undefined as unknown }));
+vi.mock("@/lib/data/internal/privileged/question-service", async (original) => ({
+  ...(await original<object>()),
+  questionService: () => shared.service,
+}));
 
 const dayMs = 86_400_000;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -85,6 +99,7 @@ beforeAll(async () => {
   ({ db, root } = await useAppDatabase(import.meta.url));
   questionsDb = await db.as("questions");
   service = createQuestionService({ client: questionsDb.client, database: db.name });
+  shared.service = service;
   org = await addOrg(root);
   employee = await addMember(root, org);
   colleague = await addMember(root, org);
@@ -233,16 +248,17 @@ describe("grouping by the exact words", () => {
     expect(normalisedQuestion("“Leave”  Policy?!")).toBe('"leave" policy');
   });
 
-  it("never joins a resolved group: the same words open a new one, and the resolve is audited", async () => {
+  it("never joins a resolved group: the same words open a new one, and the close is audited with its reason", async () => {
     const text = fresh("When are payslips sent");
     const first = await service.recordAsk(as(employee), { text, outcome: "not_answered" });
     const groupId = String(first.groupId);
+    const reason = "Covered by the payroll calendar";
     await expect(
-      service.resolveGroup(as(employee), groupId, { requestId: "req-q-1" }),
+      service.resolveGroup(as(employee), groupId, { reason, requestId: "req-q-1" }),
     ).rejects.toMatchObject({ code: "not_authorized" });
-    await service.resolveGroup(as(hr), groupId, { requestId: "req-q-1" });
+    await service.resolveGroup(as(hr), groupId, { reason: `  ${reason} `, requestId: "req-q-1" });
     await expect(
-      service.resolveGroup(as(hr), groupId, { requestId: "req-q-2" }),
+      service.resolveGroup(as(hr), groupId, { reason, requestId: "req-q-2" }),
     ).rejects.toMatchObject({ code: "conflict" });
     expect(await groupOf(groupId)).toMatchObject({ state: "resolved", resolvedBy: hr.authUserId });
     const audit = await root
@@ -255,11 +271,95 @@ describe("grouping by the exact words", () => {
       // A count under five is not recorded, as it is not shown.
       before: { state: "open", countBand: "under_5" },
       after: { state: "resolved" },
+      reason,
     });
 
     const again = await service.recordAsk(as(colleague), { text, outcome: "not_answered" });
     expect(again.groupId).not.toBe(groupId);
     expect(await groupOf(groupId)).toMatchObject({ count: 1, state: "resolved" });
+  });
+});
+
+describe("closing a group without an FAQ", () => {
+  const openGroup = async () => {
+    const first = await service.recordAsk(as(employee), {
+      text: fresh("Can I bring a guest to the office"),
+      outcome: "not_answered",
+    });
+    return String(first.groupId);
+  };
+  const closeWith = (groupId: string, reason: unknown) =>
+    service.resolveGroup(as(hr), groupId, { reason: reason as string, requestId: "req-q-close" });
+
+  it("needs a reason under the shared text rule, and refuses without changing the group", async () => {
+    const groupId = await openGroup();
+    for (const reason of [
+      undefined,
+      "",
+      "   ",
+      "x".repeat(501),
+      "two\nlines",
+      "<b>bold</b>",
+      "hidden\u200bmark",
+      { $ne: "" },
+    ]) {
+      await expect(closeWith(groupId, reason)).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    expect(await groupOf(groupId)).toMatchObject({ state: "open" });
+    await closeWith(groupId, "x".repeat(500));
+    expect(await groupOf(groupId)).toMatchObject({ state: "resolved" });
+  });
+
+  it("removes the group's open key, so the same words open a new group", async () => {
+    const groupId = await openGroup();
+    expect(await root.collection(collections.openKeys).countDocuments({ groupId })).toBe(1);
+    await closeWith(groupId, "Not something HR answers");
+    expect(await root.collection(collections.openKeys).countDocuments({ groupId })).toBe(0);
+  });
+
+  /** A proof as requireHrAction issues one, `age` seconds old, in the registry it checks. */
+  const proofFor = (member: { authUserId: string }, age = 0) => {
+    const proof = Object.freeze({
+      authUserId: member.authUserId,
+      at: Date.now() / 1000 - age,
+      returnTo: "/admin/faq",
+    });
+    const registry = Object.getOwnPropertyDescriptor(
+      globalThis,
+      Symbol.for("hr-operations-platform.fresh-proofs"),
+    )?.value as WeakSet<object>;
+    registry.add(proof);
+    return proof as never;
+  };
+
+  it("lets an HR member with a fresh code close a group, and refuses anyone else", async () => {
+    const groupId = await openGroup();
+    const hrCaps = await capsFor(sessionFor(hr.authUserId));
+    const employeeCaps = await capsFor(sessionFor(employee.authUserId));
+    const close = (proof: never, caps: Capabilities, id = groupId) =>
+      closeGroup(proof, caps, id, "Answered in the handbook", { requestId: "req-q-access" });
+    expect(freshGroupClose).toBe(300);
+    await expect(close(proofFor(hr, 301), hrCaps)).rejects.toThrow(TypeError);
+    await expect(close(proofFor(hr), employeeCaps)).rejects.toThrow(TypeError);
+    await expect(close(proofFor(employee), employeeCaps)).rejects.toMatchObject({
+      name: "GroupCloseRefused",
+      code: "not_authorized",
+    });
+    expect(await groupOf(groupId)).toMatchObject({ state: "open" });
+    await close(proofFor(hr), hrCaps);
+    expect(await groupOf(groupId)).toMatchObject({ state: "resolved", resolvedBy: hr.authUserId });
+    const again = await close(proofFor(hr), hrCaps).catch((error: unknown) => error);
+    expect(again).toBeInstanceOf(GroupCloseRefused);
+    expect(again).toMatchObject({ code: "conflict" });
+  });
+
+  it("refuses a malformed or unknown group id", async () => {
+    await expect(closeWith("not-a-group", "Reason")).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+    await expect(closeWith("00000000-0000-4000-8000-000000000000", "Reason")).rejects.toMatchObject(
+      { code: "not_found" },
+    );
   });
 });
 
@@ -1140,7 +1240,10 @@ describe("grouping by meaning", { timeout: 120_000 }, () => {
     const n = newTopic();
     const first = await ask(employee, asked(n));
     await searchable(first.questionId, asked(n));
-    await service.resolveGroup(as(hr), String(first.groupId), { requestId: "req-q-meaning" });
+    await service.resolveGroup(as(hr), String(first.groupId), {
+      reason: "Answered elsewhere",
+      requestId: "req-q-meaning",
+    });
     const later = await ask(colleague, asked(n, 9));
     expect(later.groupId).not.toBe(first.groupId);
     expect(await groupOf(String(first.groupId))).toMatchObject({ count: 1, state: "resolved" });
