@@ -15,6 +15,10 @@ import {
   requestsRole,
   formPublisherRole,
   retentionRole,
+  notifierRole,
+  noticesRole,
+  suggestionsRole,
+  accessLogRole,
   roleSpecs,
 } from "./security/roles";
 
@@ -29,6 +33,10 @@ export const userNames = {
   requests: "hr-requests",
   forms: "hr-forms",
   retention: "hr-retention",
+  notifier: "hr-notifier",
+  notices: "hr-notices",
+  suggestions: "hr-suggestions",
+  accessLog: "hr-access-log",
 } as const;
 
 export type SetupOptions = {
@@ -52,6 +60,14 @@ export type SetupOptions = {
   formsPassword: string;
   /** The retention command's password, which dates answers and notes for deletion. */
   retentionPassword: string;
+  /** The notifier's password, which follows the outboxes and writes notices. */
+  notifierPassword: string;
+  /** The notification service's password, which marks notices read. */
+  noticesPassword: string;
+  /** The suggestion service's password, which adds FAQ suggestions and withdrawals. */
+  suggestionsPassword: string;
+  /** The access log's password, which adds entries and nothing else. */
+  accessLogPassword: string;
   migrations?: readonly Migration[];
 };
 
@@ -66,6 +82,10 @@ const passwordFields = [
   "requestsPassword",
   "formsPassword",
   "retentionPassword",
+  "notifierPassword",
+  "noticesPassword",
+  "suggestionsPassword",
+  "accessLogPassword",
 ] as const;
 
 /** The databases the test suites create for one run, the only ones dropTestDatabase removes. */
@@ -140,6 +160,14 @@ export async function setUpDatabase(options: SetupOptions): Promise<{ applied: n
         role: retentionRole.name,
         password: options.retentionPassword,
       },
+      { name: userNames.notifier, role: notifierRole.name, password: options.notifierPassword },
+      { name: userNames.notices, role: noticesRole.name, password: options.noticesPassword },
+      {
+        name: userNames.suggestions,
+        role: suggestionsRole.name,
+        password: options.suggestionsPassword,
+      },
+      { name: userNames.accessLog, role: accessLogRole.name, password: options.accessLogPassword },
     ]);
   } finally {
     await root.close();

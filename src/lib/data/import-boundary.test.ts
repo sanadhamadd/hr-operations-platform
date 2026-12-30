@@ -321,6 +321,10 @@ describe("data access boundary", () => {
     // The form publisher, the only writer of forms.
     "src/lib/data/internal/privileged/form-publisher.ts",
   ];
+  // The notifier's folder reads requests and follows the request outbox.
+  const notifierFolder = "src/lib/data/internal/notifier/";
+  const mayNameRequestCollection = (path: string) =>
+    mayNameRequestCollections.includes(path) || path.startsWith(notifierFolder);
   const namesRequestCollection = (source: string) =>
     requestCollectionNames.some((name) =>
       new RegExp(`collections\\.${name}\\b|["'\`]${name}["'\`]`).test(source),
@@ -330,9 +334,74 @@ describe("data access boundary", () => {
     const naming = scannedFiles
       .filter((path) => path.startsWith("src/") && !/\.test\.tsx?$/.test(path))
       .filter((path) => namesRequestCollection(readFileSync(join(root, path), "utf8")));
-    expect(naming.filter((path) => !mayNameRequestCollections.includes(path))).toEqual([]);
+    expect(naming.filter((path) => !mayNameRequestCollection(path))).toEqual([]);
     // The scan sees the names where they are defined, so it is not blind.
     expect(naming).toContain("src/lib/data/internal/collections.ts");
+  });
+
+  // Notices, the notifier's state, the question and suggestion outboxes, suggestions and the
+  // access log are named only by these modules, registered before they are written so that each
+  // later task changes nothing here. The notifier's whole folder counts as one.
+  const noticeCollectionNames = [
+    "notifications",
+    "notificationReads",
+    "notifierState",
+    "retentionState",
+    "questionEvents",
+    "faqSuggestions",
+    "faqSuggestionTexts",
+    "faqSuggestionWithdrawals",
+    "suggestionCounts",
+    "suggestionEvents",
+    "accessEvents",
+  ];
+  const mayNameNoticeCollections = [
+    "src/lib/data/access/notifications.ts",
+    "src/lib/data/access/suggestions.ts",
+    "src/lib/data/access/suggestion-changes.ts",
+    "src/lib/data/access/inbox.ts",
+    "src/lib/data/internal/privileged/notification-service.ts",
+    "src/lib/data/internal/privileged/suggestion-service.ts",
+    "src/lib/data/internal/privileged/access-log.ts",
+    "src/lib/data/internal/privileged/resolve-group.ts",
+    // The "Viewed by" tab reads the access log here, merging repeats when read.
+    "src/lib/data/access/audit.ts",
+    // Answering a group and deciding a suggestion write the question and suggestion outboxes
+    // through the transaction's handles.
+    "src/lib/data/internal/privileged/content-service.ts",
+    "src/lib/data/internal/privileged/transaction.ts",
+    // The retention command removes outbox events the notifier has passed, and records it.
+    "src/lib/data/internal/retention.ts",
+    "src/lib/data/internal/collections.ts",
+    "src/lib/data/internal/security/roles.ts",
+    "src/lib/data/internal/migrations/0027-notifications.ts",
+    "src/lib/data/internal/migrations/0029-suggestions-and-access-events.ts",
+  ];
+  const mayNameNoticeCollection = (path: string) =>
+    mayNameNoticeCollections.includes(path) || path.startsWith(notifierFolder);
+  const namesNoticeCollection = (source: string) =>
+    noticeCollectionNames.some((name) =>
+      new RegExp(`collections\\.${name}\\b|["'\`]${name}["'\`]`).test(source),
+    );
+
+  it("lets only the registered modules name the notice, suggestion and access-log collections", () => {
+    const naming = scannedFiles
+      .filter((path) => path.startsWith("src/") && !/\.test\.tsx?$/.test(path))
+      .filter((path) => namesNoticeCollection(readFileSync(join(root, path), "utf8")));
+    expect(naming.filter((path) => !mayNameNoticeCollection(path))).toEqual([]);
+    expect(naming).toContain("src/lib/data/internal/collections.ts");
+  });
+
+  it("would catch another module naming a notice collection, and keeps the notifier's folder exact (fixture)", () => {
+    expect(namesNoticeCollection("db.collection(collections.accessEvents)")).toBe(true);
+    expect(namesNoticeCollection('db.collection("notificationReads")')).toBe(true);
+    expect(namesNoticeCollection('href="/notifications"')).toBe(false);
+    expect(mayNameNoticeCollection("src/lib/data/internal/notifier/worker.ts")).toBe(true);
+    expect(mayNameNoticeCollection("src/lib/data/internal/notifierx.ts")).toBe(false);
+    expect(mayNameNoticeCollection("src/lib/data/access/audit.ts")).toBe(true);
+    expect(mayNameNoticeCollection("src/lib/data/access/people.ts")).toBe(false);
+    expect(mayNameRequestCollection("src/lib/data/internal/notifier/recipients.ts")).toBe(true);
+    expect(mayNameRequestCollection("src/lib/data/internal/notifier-x.ts")).toBe(false);
   });
 
   it("would catch another module naming a request collection (fixture)", () => {
