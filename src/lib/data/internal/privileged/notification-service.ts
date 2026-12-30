@@ -50,7 +50,11 @@ export function readMarkId(notificationId: string, recipientId: string): string 
 
 /** True when every failed insert in `error` was a mark that already existed. */
 function onlyDuplicates(error: unknown): error is MongoBulkWriteError {
-  if (!(error instanceof MongoBulkWriteError) || error.writeConcernError) return false;
+  if (!(error instanceof MongoBulkWriteError)) return false;
+  // Thrown for its write errors, a bulk error carries a write-concern failure only in its result:
+  // the marks may not have been kept, so it is not counted done. The call is plain on purpose: a
+  // driver without it throws, loudly, where an optional call would read as no failure.
+  if (error.result.getWriteConcernError()) return false;
   const failures = Array.isArray(error.writeErrors) ? error.writeErrors : [error.writeErrors];
   return (
     failures.length > 0 && failures.every((failure) => failure.code === errorCodes.duplicateKey)

@@ -33,6 +33,7 @@ const service = vi.hoisted(() => ({
   confirmFaq: vi.fn(),
   mergeFaq: vi.fn(),
   splitFaq: vi.fn(),
+  answerGroup: vi.fn(),
 }));
 vi.mock("../internal/privileged/content-service", () => {
   class ContentServiceError extends Error {
@@ -43,11 +44,17 @@ vi.mock("../internal/privileged/content-service", () => {
       super(message);
     }
   }
-  return { ContentServiceError, contentService: () => service };
+  class GroupAlreadyResolved extends ContentServiceError {
+    constructor() {
+      super("conflict", "This question group was already resolved.");
+    }
+  }
+  return { ContentServiceError, GroupAlreadyResolved, contentService: () => service };
 });
 
 const changes = await import("./faq-changes");
-const { ContentServiceError } = await import("../internal/privileged/content-service");
+const { ContentServiceError, GroupAlreadyResolved } =
+  await import("../internal/privileged/content-service");
 const { DataUnavailable } = await import("../internal/policy");
 
 const capsFor = (fields: Record<string, unknown>) => {
@@ -74,6 +81,7 @@ const input = {
 };
 const user = { authUserId: "00000000-0000-4000-8000-0000000000a1" };
 const requestId = "8d3c1f7e-2b4a-4c6d-9e8f-0a1b2c3d4e5f";
+const groupId = "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c";
 
 beforeEach(() => {
   for (const fn of Object.values(service)) fn.mockReset().mockResolvedValue({ version: 2 });
@@ -237,6 +245,89 @@ describe("FAQ changes", () => {
     const unexpected = new Error("boom");
     service.editFaq.mockRejectedValueOnce(unexpected);
     await expect(edit()).rejects.toBe(unexpected);
+  });
+});
+
+describe("answering a question group", () => {
+  it("lets an HR member with a fresh code answer with a new FAQ or an edit, passing only known fields", async () => {
+    await changes.answerGroup(
+      freshProof(),
+      hr(),
+      groupId,
+      { faq: { ...input, status: "x" } as never },
+      {
+        requestId,
+      },
+    );
+    await changes.answerGroup(
+      freshProof(),
+      hr(),
+      groupId,
+      { faqId, version: 3, faq: input, reason: "Covers it", changedBy: "x" } as never,
+      { requestId, extra: 1 } as never,
+    );
+    expect(service.answerGroup.mock.calls[0]).toEqual([
+      user,
+      groupId,
+      { faq: input },
+      { requestId },
+    ]);
+    expect(service.answerGroup.mock.calls[1]).toEqual([
+      user,
+      groupId,
+      { faqId, version: 3, faq: input, reason: "Covers it" },
+      { requestId },
+    ]);
+  });
+
+  it("refuses a member who is not HR, forged capabilities and a stale code, before the service", () => {
+    const answer = (proof: never, caps: never) =>
+      changes.answerGroup(proof, caps, groupId, { faq: input }, { requestId });
+    expect(() => answer(freshProof(), employee())).toThrow(/Only HR/);
+    expect(() => answer(freshProof(), { isHr: true } as never)).toThrow(TypeError);
+    expect(() => answer(freshProof(301), hr())).toThrow(/too old/);
+    expect(() => answer({ at: Date.now() / 1000 } as never, hr())).toThrow(/fresh proof/);
+    expect(changes.freshGroupAnswer).toBe(300);
+    expect(service.answerGroup).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [0, 0, { told: 0, notTold: 0 }],
+    [5, 0, { told: 5, notTold: 0 }],
+    [5, 5, { told: 5, notTold: 5 }],
+    [0, 5, { told: 0, notTold: 5 }],
+    [4, 0, { someNotTold: false }],
+    [1, 0, { someNotTold: false }],
+    [5, 4, { someNotTold: true }],
+    [0, 4, { someNotTold: true }],
+    [4, 5, { someNotTold: true }],
+  ])(
+    "gives %i told and %i not told as %o, never a count of one to four",
+    async (told, notTold, reach) => {
+      service.answerGroup.mockResolvedValueOnce({ faqId, version: 1, number: 1, told, notTold });
+      const done = await changes.answerGroup(
+        freshProof(),
+        hr(),
+        groupId,
+        { faq: input },
+        { requestId },
+      );
+      expect(done).toEqual({ faqId, version: 1, number: 1, reach });
+    },
+  );
+
+  it("tells a group resolved first apart from an FAQ changed meanwhile", async () => {
+    const answer = () =>
+      changes.answerGroup(freshProof(), hr(), groupId, { faq: input }, { requestId });
+    service.answerGroup.mockRejectedValueOnce(new GroupAlreadyResolved());
+    await expect(answer()).rejects.toMatchObject({
+      name: "FaqChangeRefused",
+      code: "group_resolved",
+    });
+    service.answerGroup.mockRejectedValueOnce(new ContentServiceError("conflict", "Changed."));
+    await expect(answer()).rejects.toMatchObject({ code: "conflict" });
+    service.answerGroup.mockRejectedValueOnce(new DataUnavailable());
+    await expect(answer()).rejects.toMatchObject({ code: "unavailable" });
   });
 });
 
