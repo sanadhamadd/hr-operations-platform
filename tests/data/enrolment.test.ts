@@ -115,6 +115,34 @@ describe("a one-time code", () => {
   });
 });
 
+describe("the edges of the newest grant", () => {
+  it("refuses a grant created at the very instant of the last reset", async () => {
+    const { authUserId, session } = await enrolling();
+    const at = new Date(Date.now() - 1_000);
+    const { code } = await grant(authUserId, at);
+    await trustFactorsFor(root, authUserId, [], { resetAt: at });
+    expect(await checkEnrolmentCode(session, code)).toBeNull();
+  });
+
+  it("breaks a tie in creation time by the higher id", async () => {
+    const { authUserId, session } = await enrolling();
+    const at = new Date(Date.now() - 1_000);
+    const lower = await grant(authUserId, at);
+    const higher = await grant(authUserId, at);
+    expect(higher.grantId > lower.grantId).toBe(true);
+    expect(await checkEnrolmentCode(session, higher.code)).toEqual({ grantId: higher.grantId });
+    expect(await checkEnrolmentCode(session, lower.code)).toBeNull();
+  });
+
+  it("still counts an older valid grant behind one dated ahead", async () => {
+    const { authUserId, session } = await enrolling();
+    const older = await grant(authUserId, new Date(Date.now() - 1_000));
+    const ahead = await grant(authUserId, new Date(Date.now() + 60_000), false);
+    expect(await checkEnrolmentCode(session, older.code)).toEqual({ grantId: older.grantId });
+    expect(await checkEnrolmentCode(session, ahead.code)).toBeNull();
+  });
+});
+
 describe("an older grant", () => {
   it("stays refused once the newest is used", async () => {
     const { authUserId, session } = await enrolling();
@@ -243,12 +271,16 @@ describe("the current use and the enrolled event", () => {
 });
 
 describe("waiting for an operator", () => {
-  /** A member whose one verified TOTP factor is untrusted, and its use record at `usedAt`. */
+  /**
+   * A member whose one verified TOTP factor is untrusted, and the use record at `usedAt` that
+   * spent their newest grant.
+   */
   async function enrolled(usedAt: Date, named = true) {
     const { authUserId } = await enrolling();
     const factorId = factor();
+    const { grantId } = await grant(authUserId, new Date(usedAt.getTime() - 1_000), false);
     await uses().insertOne(
-      { _id: new ObjectId(), authUserId, factorId: named ? factorId : factor(), usedAt },
+      { _id: new ObjectId(grantId), authUserId, factorId: named ? factorId : factor(), usedAt },
       { bypassDocumentValidation: true },
     );
     const session = (extra: { id: string; type: string }[] = []) =>
@@ -264,13 +296,20 @@ describe("waiting for an operator", () => {
     });
   });
 
-  it("is false for another factor, a second factor, or a use before the last reset", async () => {
+  it("is false for another factor, a second factor, a replaced code, or a use before the last reset", async () => {
     const other = await enrolled(new Date(), false);
     expect(await resolveCapabilities(other.session())).toMatchObject({
       awaitingConfirmation: false,
     });
     const two = await enrolled(new Date());
     expect(await resolveCapabilities(two.session([{ id: factor(), type: "totp" }]))).toMatchObject({
+      awaitingConfirmation: false,
+    });
+    // A newer code issued since the setup voids it, as confirm-enrolment holds.
+    const replaced = await enrolled(new Date(Date.now() - 1_000));
+    await grant(replaced.authUserId);
+    expect(await resolveCapabilities(replaced.session())).toMatchObject({
+      state: "reset-needed",
       awaitingConfirmation: false,
     });
     const before = await enrolled(new Date(Date.now() - 2 * hour));
