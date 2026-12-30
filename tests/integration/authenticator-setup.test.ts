@@ -71,43 +71,60 @@ const { encodeReply } = createRequire(import.meta.url)(
 type Answer = { kind?: string; qrImage?: string; secret?: string };
 
 /**
- * The text rows of an action's answer. React sends a string of 1,024 characters or more, such as
- * the QR, as its own row, `<id>:T<byte length in hex>,<text>`, and puts "$<id>" in its place.
- * Other rows run to the end of the line.
+ * An action's answer as React sends it: rows of `<id>:<payload>`. A string of 1,024 characters or
+ * more, such as the QR, is a row of its own, `<id>:T<byte length in hex>,<text>`, with no line end
+ * after it, and the object holds "$<id>" in its place. Every other row runs to the end of its line.
  */
-function textRows(body: string): Map<string, string> {
+function answerRows(body: string): { text: Map<string, string>; other: string[] } {
   const bytes = Buffer.from(body, "utf8");
-  const rows = new Map<string, string>();
+  const text = new Map<string, string>();
+  const other: string[] = [];
   let at = 0;
   while (at < bytes.length) {
     const colon = bytes.indexOf(":", at);
-    if (colon < 0) break;
+    if (colon < 0) throw new Error(`An answer row has no id: ${bytes.subarray(at, at + 40)}`);
     if (bytes[colon + 1] === "T".charCodeAt(0)) {
       const comma = bytes.indexOf(",", colon);
       const length = Number.parseInt(bytes.subarray(colon + 2, comma).toString("latin1"), 16);
-      const id = bytes.subarray(at, colon).toString("latin1");
-      rows.set(id, bytes.subarray(comma + 1, comma + 1 + length).toString("utf8"));
+      if (comma < 0 || !(length >= 0) || comma + 1 + length > bytes.length) {
+        throw new Error("An answer's text row is cut short.");
+      }
+      text.set(
+        bytes.subarray(at, colon).toString("latin1"),
+        bytes.subarray(comma + 1, comma + 1 + length).toString("utf8"),
+      );
       at = comma + 1 + length;
     } else {
       const end = bytes.indexOf("\n", colon);
-      at = end < 0 ? bytes.length : end + 1;
+      const stop = end < 0 ? bytes.length : end;
+      other.push(bytes.subarray(colon + 1, stop).toString("utf8"));
+      at = stop + 1;
     }
   }
-  return rows;
+  return { text, other };
 }
 
-/** An answer's fields as the page's React would see them: references followed, "$$" unescaped. */
+/**
+ * The setup action's answer, as the page's React reads it: the row holding an object with a
+ * "kind", its references to text rows followed and "$$" unescaped. A redirect's answer has none.
+ */
 function readAnswer(body: string): Answer {
-  const match = body.match(/\{"kind":"[a-z_-]+"[^{}]*\}/);
-  if (!match) return {};
-  const rows = textRows(body);
-  const fields = JSON.parse(match[0]) as Record<string, string>;
-  return Object.fromEntries(
-    Object.entries(fields).map(([name, value]) => {
-      if (/^\$[0-9a-f]+$/.test(value)) return [name, rows.get(value.slice(1)) ?? value];
-      return [name, value.startsWith("$$") ? value.slice(1) : value];
-    }),
-  ) as Answer;
+  const { text, other } = answerRows(body);
+  const found = other
+    .filter((payload) => payload.startsWith("{"))
+    .map((payload) => JSON.parse(payload) as Record<string, unknown>)
+    .find((row) => typeof row.kind === "string");
+  if (!found) return {};
+  const fields = Object.entries(found).map(([name, value]) => {
+    if (typeof value !== "string") return [name, value];
+    if (/^\$[0-9a-f]+$/.test(value)) {
+      const row = text.get(value.slice(1));
+      if (row === undefined) throw new Error(`The answer's ${name} names a row it doesn't hold.`);
+      return [name, row];
+    }
+    return [name, value.startsWith("$$") ? value.slice(1) : value];
+  });
+  return Object.fromEntries(fields) as Answer;
 }
 
 /** Posts one of the page's forms as useActionState does, with no previous state. */
