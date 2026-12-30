@@ -80,6 +80,8 @@ export type World = {
   strandedRequestId: string;
   /** The leaver's pending request, at their manager's (teamManager's) step; the newest pending. */
   leftRequestId: string;
+  /** An unread notice for the employee; the colleague has one too. */
+  employeeNoticeId: string;
 };
 
 /**
@@ -108,7 +110,8 @@ export type Entry = {
     | "analytics"
     | "forms"
     | "requests"
-    | "approvals";
+    | "approvals"
+    | "notifications";
   // request-changes holds only writes, which matrix-meta lists apart: no entry here.
   fn: string;
   case: string;
@@ -164,6 +167,12 @@ const faqVersionKeys = [
   "question",
   "reason",
 ].sort();
+
+const noticeKeys = ["createdAt", "id", "kind", "read", "ref"];
+/** Whether a list holds exactly these ids. */
+const sameIds = (result: unknown, expected: string[]) =>
+  JSON.stringify((result as { id: string }[]).map((row) => row.id).sort()) ===
+  JSON.stringify([...expected].sort());
 
 const formListingKeys = ["description", "slug", "title"];
 const formKeys = [...formListingKeys, "chain", "fields", "formId", "number", "versionId"].sort();
@@ -1282,6 +1291,63 @@ export const matrix: Entry[] = [
       (await fn(caps as never, "../requests" as never)) ??
       (await fn(caps as never, "00000000-0000-4000-8000-00000000dead" as never)),
     expect: everyone(hidden),
+  },
+  // The four notice rows depend on their order: the mark row marks the employee's notice, so
+  // the mark-all row after it finds that one already done.
+  {
+    module: "notifications",
+    fn: "myNotifications",
+    case: "the viewer's own notices: the employee's and the colleague's each see their one",
+    call: (fn, caps) => fn(caps as never),
+    expect: {
+      ...everyone(hidden),
+      employee: allow(noticeKeys, (result, world) => sameIds(result, [world.employeeNoticeId])),
+      colleague: allow(
+        noticeKeys,
+        (result, world) =>
+          (result as { id: string }[]).length === 1 &&
+          (result as { id: string }[])[0]!.id !== world.employeeNoticeId,
+      ),
+    },
+  },
+  {
+    module: "notifications",
+    fn: "unreadCount",
+    case: "the viewer's own unread notices: one for the employee, none for anyone else",
+    call: (fn, caps) => fn(caps as never),
+    expect: {
+      ...everyone(allow(["unread"], (result) => (result as { unread: number }).unread === 0)),
+      employee: allow(["unread"], (result) => (result as { unread: number }).unread === 1),
+      colleague: allow(["unread"], (result) => (result as { unread: number }).unread === 1),
+    },
+  },
+  {
+    module: "notifications",
+    fn: "markNoticeRead",
+    case: "the employee's notice: only the employee may mark it",
+    call: (fn, caps, world) => fn(caps as never, world.employeeNoticeId as never),
+    expect: {
+      ...everyone(hidden),
+      employee: allow(
+        ["kind", "ref"],
+        (result, world) =>
+          JSON.stringify(result) ===
+          JSON.stringify({
+            kind: "request.approved",
+            ref: { type: "request", id: world.employeeRequestId },
+          }),
+      ),
+    },
+  },
+  {
+    module: "notifications",
+    fn: "markAllNoticesRead",
+    case: "the viewer's own notices only: the employee's is marked already",
+    call: (fn, caps) => fn(caps as never),
+    expect: {
+      ...everyone(allow(["marked"], (result) => (result as { marked: number }).marked === 0)),
+      colleague: allow(["marked"], (result) => (result as { marked: number }).marked === 1),
+    },
   },
 ];
 

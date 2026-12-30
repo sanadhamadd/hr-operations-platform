@@ -9,6 +9,7 @@ import {
   formContext,
   maxNearestQuestions,
   nearestQuestionVectors,
+  noticeHandles,
   provisionerContext,
   questionContext,
   requestContext,
@@ -227,6 +228,29 @@ describe("the transaction context", () => {
       .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
       .filter((file) => readFileSync(join(root, file), "utf8").includes("inFormTransaction"));
     expect(callers).toEqual(["src/lib/data/internal/privileged/form-publisher.ts"]);
+  });
+
+  it("gives the notification service notice reads and mark inserts, and nothing else", () => {
+    const named: string[] = [];
+    const collection = (name: string) => {
+      named.push(name);
+      const methods = ["findOne", "find", "insertOne", "insertMany", "updateOne", "deleteOne"];
+      return Object.fromEntries(methods.map((method) => [method, () => undefined]));
+    };
+    const client = { db: () => ({ collection }) } as unknown as MongoClient;
+    const handles = noticeHandles(client, "hr");
+    expect(named.sort()).toEqual(["notificationReads", "notifications"]);
+    expect(Object.keys(handles).sort()).toEqual(["notificationReads", "notifications"]);
+    expect(Object.keys(handles.notifications).sort()).toEqual(["find", "findOne"]);
+    expect(Object.keys(handles.notificationReads).sort()).toEqual(["insertMany", "insertOne"]);
+    expect(Object.isFrozen(handles) && Object.isFrozen(handles.notificationReads)).toBe(true);
+  });
+
+  it("lets only the notification service take the notice handles", () => {
+    const callers = applicationFiles
+      .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
+      .filter((file) => readFileSync(join(root, file), "utf8").includes("noticeHandles"));
+    expect(callers).toEqual(["src/lib/data/internal/privileged/notification-service.ts"]);
   });
 
   it("lets only the question service search question vectors", () => {

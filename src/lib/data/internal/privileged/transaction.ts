@@ -476,6 +476,33 @@ export function requestContext(
   });
 }
 
+/** The notification service's handles: notices read to check the recipient, marks inserted. */
+export type NoticeHandles = Readonly<{
+  notifications: Readonly<Pick<Collection<Document>, "findOne" | "find">>;
+  notificationReads: Readonly<Pick<Collection<Document>, "insertOne" | "insertMany">>;
+}>;
+
+/**
+ * The notification service's handles. A read mark is one insert, so marking needs no
+ * transaction; notices are only read, and marks only inserted, never read back, changed or
+ * removed. Nothing else may call it (scan in transaction.test.ts).
+ */
+export function noticeHandles(client: MongoClient, database: string): NoticeHandles {
+  const db = client.db(database);
+  const notices = db.collection<Document>(collections.notifications);
+  const reads = db.collection<Document>(collections.notificationReads);
+  return Object.freeze({
+    notifications: Object.freeze({
+      findOne: notices.findOne.bind(notices),
+      find: notices.find.bind(notices),
+    }),
+    notificationReads: Object.freeze({
+      insertOne: reads.insertOne.bind(reads),
+      insertMany: reads.insertMany.bind(reads),
+    }),
+  });
+}
+
 /** The most question vectors one nearest search returns. */
 export const maxNearestQuestions = 50;
 
