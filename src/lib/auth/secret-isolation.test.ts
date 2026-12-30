@@ -215,9 +215,22 @@ describe("privileged credential isolation", () => {
     );
   });
 
-  it("keeps the two other web services' connection strings to setup until each service reads its own", () => {
-    // run-setup.ts writes them into .env.local; each later gains exactly its one service file.
-    for (const name of ["MONGODB_SUGGESTIONS_URL", "MONGODB_ACCESS_LOG_URL"]) {
+  it("lets only the suggestion service read the suggestion user's connection string", () => {
+    // run-setup.ts writes it into .env.local for the server; nothing else names it.
+    const readers = allFiles.filter((path) =>
+      readFileSync(path, "utf8").includes("MONGODB_SUGGESTIONS_URL"),
+    );
+    expect(readers.sort()).toEqual(
+      [
+        join("src", "lib", "data", "internal", "privileged", "suggestion-service.ts"),
+        join("src", "lib", "data", "internal", "run-setup.ts"),
+      ].sort(),
+    );
+  });
+
+  it("keeps the access log's connection string to setup until its service reads it", () => {
+    // run-setup.ts writes it into .env.local; it later gains exactly its one service file.
+    for (const name of ["MONGODB_ACCESS_LOG_URL"]) {
       const readers = allFiles.filter((path) => readFileSync(path, "utf8").includes(name));
       expect(readers.sort(), name).toEqual([
         join("src", "lib", "data", "internal", "run-setup.ts"),
