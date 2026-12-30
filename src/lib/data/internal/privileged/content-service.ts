@@ -6,6 +6,7 @@ import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import { policyLimits, sectionIdPattern, slugPattern } from "../migrations/0010-policies";
 import { audienceKinds, faqLimits } from "../migrations/0011-faqs";
+import { maxAskersPerEvent } from "../migrations/0027-notifications";
 import {
   flaggableFilter,
   noneStale,
@@ -14,6 +15,7 @@ import {
   type StaleSections,
 } from "../stale-sections";
 import type { ActingUser } from "./people-service";
+import { resolveOpenGroup } from "./resolve-group";
 import {
   auditActor,
   currentPeople,
@@ -162,7 +164,58 @@ export type ContentService = {
     input: FaqInput,
     options: { reason: string; requestId: string },
   ): Promise<{ faqId: string; version: number; number: number; sourceVersion: number }>;
+  /**
+   * Answers open question group `groupId` with a new FAQ, or with a new version of an existing
+   * one at the version the editor opened, in one transaction: the FAQ is written as createFaq or
+   * editFaq writes it, the group is resolved and its open key removed, and the askers whose words
+   * are still kept and who can open the FAQ are named in question events, at most 500 to an event,
+   * for the notifier to tell. `notTold` counts the askers with kept words who can't open it.
+   */
+  answerGroup(
+    user: ActingUser,
+    groupId: string,
+    answer: GroupAnswer,
+    options: { requestId: string },
+  ): Promise<{ faqId: string; version: number; number: number; told: number; notTold: number }>;
 };
+
+/**
+ * The group was already resolved, by another answer or a close, so nothing was written. A
+ * conflict, told apart from an FAQ changed meanwhile, whose page reloads differently.
+ */
+export class GroupAlreadyResolved extends PeopleServiceError {
+  constructor() {
+    super("conflict", "This question group was already resolved.");
+    this.name = "GroupAlreadyResolved";
+  }
+}
+
+/** A group's answer: a new FAQ, or an edit of an existing one at the version it was opened at. */
+export type GroupAnswer =
+  { faq: FaqInput } | { faqId: string; version: number; faq: FaqInput; reason: string };
+
+/** How many questions, words or accounts one read of a group's askers takes. */
+export const askerBatch = maxAskersPerEvent;
+
+/** A count under this is not recorded in an audit event, as it is not shown. */
+const smallCountMinimum = 5;
+
+/**
+ * Whether a member can open an FAQ with `audiences`: the FAQ audience rule over the member's role
+ * and department, as readerAudiences gives it for a resolved viewer (a data test keeps the two
+ * equal). HR read every FAQ; others read "all", their own department, and "managers" while they
+ * manage.
+ */
+export function canOpenFaq(
+  member: { role: string; departmentId: string | null },
+  audiences: readonly string[],
+): boolean {
+  if (member.role === "hr") return true;
+  const own = ["all"];
+  if (member.departmentId) own.push(member.departmentId);
+  if (member.role === "manager") own.push("managers");
+  return audiences.some((audience) => own.includes(audience));
+}
 
 /** An FAQ's content as received. Anything else in the input is ignored. */
 export type FaqInput = {
@@ -553,13 +606,8 @@ export function createContentService({
     return { versionId, version: faq.version + 1, number };
   }
 
-  /** Writes a new active FAQ with its first version, audited, in the caller's transaction. */
-  async function insertFaq(
-    tx: ContentTx,
-    actor: Actor,
-    parsed: ParsedFaq,
-    requestId: string,
-  ): Promise<ObjectId> {
+  /** Writes a new active FAQ with its first version, audited. Returns its id and audiences. */
+  async function insertFaq(tx: ContentTx, actor: Actor, parsed: ParsedFaq, requestId: string) {
     await checkReferences(tx, parsed);
     await checkLinkedForm(tx, parsed.linkedForm ?? null, null);
     const now = new Date();
@@ -596,12 +644,12 @@ export function createContentService({
       at: now,
       requestId,
     });
-    return faqId;
+    return { faqId, audiences: snapshot.audiences as readonly string[] };
   }
 
   /**
-   * Writes the FAQ's next version at the expected version, audited, in the caller's transaction.
-   * Phrasings kept from the current FAQ keep who added them and when.
+   * Writes the FAQ's next version at the expected version, audited. Phrasings kept keep who added
+   * them and when. Returns the new version and number and the FAQ's audiences.
    */
   async function updateFaq(
     tx: ContentTx,
@@ -610,7 +658,7 @@ export function createContentService({
     expectedVersion: number,
     parsed: ParsedFaq,
     { reason, requestId }: { reason: string; requestId: string },
-  ): Promise<{ version: number; number: number }> {
+  ) {
     const faq = await faqAt(tx, faqId, expectedVersion);
     await checkReferences(tx, parsed);
     const current = contentOf(faq);
@@ -649,7 +697,69 @@ export function createContentService({
       at: now,
       requestId,
     });
-    return { version: written.version, number: written.number };
+    return {
+      version: written.version,
+      number: written.number,
+      audiences: snapshot.audiences as readonly string[],
+    };
+  }
+
+  /**
+   * The accounts that asked in group `groupId` and whose words are still kept at `at`, each once.
+   * The group's questions and their words are read in batches by id, never one read per asker.
+   * Of a question's words only the asker and the expiry are read. Each batch sorts the group's
+   * question ids in memory (the group index has no id), which is tested to 1,200 askers; nothing
+   * larger is proven.
+   */
+  async function keptAskers(tx: ContentTx, groupId: string, at: Date): Promise<string[]> {
+    const askers = new Set<string>();
+    let after: string | undefined;
+    for (;;) {
+      const questions = await tx.questions.findMany(
+        after === undefined ? { groupId } : { groupId, _id: { $gt: after } },
+        { limit: askerBatch, sort: { _id: 1 }, projection: { _id: 1 } },
+      );
+      if (questions.length === 0) break;
+      const words = await tx.questionTexts.findMany(
+        { _id: { $in: questions.map((question) => question._id) }, expiresAt: { $gt: at } },
+        { limit: askerBatch, projection: { _id: 0, askedBy: 1, expiresAt: 1 } },
+      );
+      for (const kept of words) askers.add(String(kept.askedBy));
+      if (questions.length < askerBatch) break;
+      after = String(questions[questions.length - 1]._id);
+    }
+    return [...askers];
+  }
+
+  /** Those of `askers` whose account is active and who can open an FAQ with `audiences`. */
+  async function askersWhoCanOpen(
+    tx: ContentTx,
+    askers: readonly string[],
+    audiences: readonly string[],
+  ): Promise<string[]> {
+    const told: string[] = [];
+    for (let start = 0; start < askers.length; start += askerBatch) {
+      const batch = askers.slice(start, start + askerBatch);
+      const members = await tx.memberships.findMany(
+        { _id: { $in: batch }, status: "active" },
+        { limit: batch.length, projection: { role: 1, personId: 1 } },
+      );
+      const people = await tx.people.findMany(
+        { _id: { $in: members.map((member) => member.personId) }, ...currentPeople },
+        { limit: members.length, projection: { departmentId: 1 } },
+      );
+      const departments = new Map(
+        people.map((person) => [String(person._id), String(person.departmentId)]),
+      );
+      for (const member of members) {
+        const departmentId = departments.get(String(member.personId));
+        if (departmentId === undefined) continue;
+        if (canOpenFaq({ role: String(member.role), departmentId }, audiences)) {
+          told.push(String(member._id));
+        }
+      }
+    }
+    return told;
   }
 
   return {
@@ -830,7 +940,7 @@ export function createContentService({
       const requestId = parseRequestId(options?.requestId);
       return transact(async (tx) => {
         const actor = await loadActor(tx, user);
-        const faqId = await insertFaq(tx, actor, parsed, requestId);
+        const { faqId } = await insertFaq(tx, actor, parsed, requestId);
         return { faqId: String(faqId), version: 1, number: 1 };
       });
     },
@@ -843,7 +953,74 @@ export function createContentService({
       const requestId = parseRequestId(options?.requestId);
       return transact(async (tx) => {
         const actor = await loadActor(tx, user);
-        return updateFaq(tx, actor, faqId, expectedVersion, parsed, { reason, requestId });
+        const written = await updateFaq(tx, actor, faqId, expectedVersion, parsed, {
+          reason,
+          requestId,
+        });
+        return { version: written.version, number: written.number };
+      });
+    },
+
+    async answerGroup(user, groupId, answer, options) {
+      const requestId = parseRequestId(options?.requestId);
+      if (typeof answer !== "object" || answer === null) {
+        return fail("invalid_input", "An answer needs an FAQ.");
+      }
+      const parsed = parseFaqInput(answer.faq);
+      const edit =
+        "faqId" in answer
+          ? {
+              faqId: parseFaqId(answer.faqId),
+              version: checkVersion(answer.version),
+              reason: text(answer.reason, "reason", faqLimits.reason),
+            }
+          : null;
+      return transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        const at = new Date();
+        const resolved = await resolveOpenGroup(tx, groupId, actor.authUserId, at);
+        if ("refused" in resolved) {
+          if (resolved.refused === "conflict") throw new GroupAlreadyResolved();
+          return fail(resolved.refused, resolved.message);
+        }
+        const written = edit
+          ? {
+              faqId: edit.faqId,
+              ...(await updateFaq(tx, actor, edit.faqId, edit.version, parsed, {
+                reason: edit.reason,
+                requestId,
+              })),
+            }
+          : { ...(await insertFaq(tx, actor, parsed, requestId)), version: 1, number: 1 };
+        const askers = await keptAskers(tx, groupId, at);
+        const told = await askersWhoCanOpen(tx, askers, written.audiences);
+        for (let start = 0; start < told.length; start += maxAskersPerEvent) {
+          await tx.questionEvents.insertOne({
+            kind: "group_answered",
+            faqRef: written.faqId,
+            askers: told.slice(start, start + maxAskersPerEvent),
+            at,
+          });
+        }
+        await tx.auditEvents.insertOne({
+          at,
+          actor: auditActor(actor),
+          action: "questions.group_answered",
+          target: { type: "question_group", id: groupId },
+          before:
+            resolved.count >= smallCountMinimum
+              ? { state: "open", count: resolved.count }
+              : { state: "open", countBand: "under_5" },
+          after: { state: "resolved", faqId: written.faqId, version: written.version },
+          requestId,
+        });
+        return {
+          faqId: String(written.faqId),
+          version: written.version,
+          number: written.number,
+          told: told.length,
+          notTold: askers.length - told.length,
+        };
       });
     },
 

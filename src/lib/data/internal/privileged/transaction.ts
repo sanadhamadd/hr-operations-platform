@@ -155,6 +155,18 @@ export type ContentTx = {
   forms: Pick<Handle, "findOne">;
   auditEvents: Pick<Handle, "insertOne">;
   contentEvents: Pick<Handle, "insertOne">;
+  /**
+   * For answering a question group with an FAQ: the group is read and resolved, its open key read
+   * and deleted (the only removal), its questions and their askers' words read, and the askers to
+   * tell appended to the question outbox.
+   */
+  questionGroups: Pick<Handle, "findOne" | "updateOne">;
+  openKeys: Pick<Handle, "findOne"> & {
+    deleteOne(filter: Filter<StoredDocument>): Promise<{ deletedCount: number }>;
+  };
+  questions: Pick<Handle, "findMany">;
+  questionTexts: Pick<Handle, "findMany">;
+  questionEvents: Pick<Handle, "insertOne">;
 };
 
 /**
@@ -376,6 +388,7 @@ export function contentContext(
       insertOne: bound.insertOne,
     });
   };
+  const groups = handle(collections.questionGroups);
   return Object.freeze({
     memberships: readOnly(handle(collections.memberships)),
     people: readOnly(handle(collections.people)),
@@ -387,6 +400,23 @@ export function contentContext(
     forms: Object.freeze({ findOne: handle(collections.forms).findOne }),
     auditEvents: Object.freeze({ insertOne: handle(collections.auditEvents).insertOne }),
     contentEvents: Object.freeze({ insertOne: handle(collections.contentEvents).insertOne }),
+    questionGroups: Object.freeze({
+      findOne: groups.findOne,
+      updateOne: groups.updateOne,
+    }),
+    openKeys: Object.freeze({
+      findOne: handle(collections.openKeys).findOne,
+      async deleteOne(filter: Filter<StoredDocument>) {
+        assertOpen();
+        const { deletedCount } = await db
+          .collection<StoredDocument>(collections.openKeys)
+          .deleteOne(filter, { session });
+        return { deletedCount };
+      },
+    }),
+    questions: Object.freeze({ findMany: handle(collections.questions).findMany }),
+    questionTexts: Object.freeze({ findMany: handle(collections.questionTexts).findMany }),
+    questionEvents: Object.freeze({ insertOne: handle(collections.questionEvents).insertOne }),
   });
 }
 

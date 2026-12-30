@@ -21,6 +21,7 @@ import {
   noticesUser,
   readMarkId,
 } from "@/lib/data/internal/privileged/notification-service";
+import { actingUser } from "@/lib/data/internal/privileged/people-service";
 import { userNames } from "@/lib/data/internal/setup";
 
 import { addMember, addOrg, capsFor, sessionFor, useAppDatabase } from "./access/fixtures";
@@ -367,6 +368,59 @@ describe("when a read mark can't be written", () => {
     }
     expect(await marksOf(owner.authUserId)).toHaveLength(0);
     expect(await markAllNoticesRead(caps)).toEqual({ marked: 2 });
+  });
+});
+
+describe("when duplicates and a write-concern failure come together", () => {
+  it("fails mark-all rather than counting the marks done", async () => {
+    const owner = await addMember(root, org);
+    const first = await addNotice(owner.authUserId);
+    await addNotice(owner.authUserId);
+    const reads = root.collection<Document>(collections.notificationReads);
+    // The driver's own error for a duplicate, as an unordered insert throws it.
+    const mark = { _id: hash(), notificationId: first, recipientId: owner.authUserId };
+    const duplicate = await reads.insertMany([mark, mark] as never[], { ordered: false }).then(
+      () => undefined,
+      (error: unknown) => error as Document,
+    );
+    await reads.deleteOne({ _id: mark._id as never });
+    expect(duplicate?.result?.getWriteConcernError()).toBeUndefined();
+    const prototype = Object.getPrototypeOf(reads) as { insertMany: (...args: never[]) => unknown };
+    const insertMany = prototype.insertMany;
+    // The same insert, then the error the driver throws when a write-concern failure comes with
+    // its write errors: the failure only in the result, never as the error's own property.
+    const spy = vi.spyOn(prototype, "insertMany").mockImplementation(async function (
+      this: unknown,
+      ...args: never[]
+    ) {
+      const failed = await (insertMany.apply(this, args) as Promise<unknown>).then(
+        () => undefined,
+        (error: unknown) => error as Document,
+      );
+      const raw = { ...failed!.result.getRawResponse() };
+      raw.writeConcernErrors = [{ code: 64, errmsg: "waiting for replication timed out" }];
+      type Made = new (first: Document, second: unknown) => Document;
+      const result = new (failed!.result.constructor as Made)(raw, false);
+      throw new (failed!.constructor as Made)(
+        { message: failed!.message, code: failed!.code, writeErrors: failed!.writeErrors },
+        result,
+      );
+    });
+    const client = createMongoClient(process.env.MONGODB_NOTICES_URL!);
+    try {
+      const service = createNotificationService({ client, database: db.name });
+      // One mark exists, so the insert meets a duplicate as well.
+      await service.markRead(actingUser({ userId: owner.authUserId }), first);
+      const failure = await service.markAllRead(actingUser({ userId: owner.authUserId })).then(
+        () => undefined,
+        (error: unknown) => error as Document,
+      );
+      expect(failure?.writeConcernError).toBeUndefined();
+      expect(failure?.result.getWriteConcernError()).toBeTruthy();
+    } finally {
+      spy.mockRestore();
+      await client.close();
+    }
   });
 });
 

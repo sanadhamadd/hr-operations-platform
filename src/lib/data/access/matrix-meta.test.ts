@@ -70,7 +70,15 @@ const writeModules: Record<string, readonly string[]> = {
     "enable",
   ],
   "policy-changes": ["createPolicy", "savePolicyDraft", "publishPolicy", "discardPolicyDraft"],
-  "faq-changes": ["createFaq", "editFaq", "restoreFaq", "confirmFaq", "mergeFaq", "splitFaq"],
+  "faq-changes": [
+    "createFaq",
+    "editFaq",
+    "restoreFaq",
+    "confirmFaq",
+    "mergeFaq",
+    "splitFaq",
+    "answerGroup",
+  ],
   "request-changes": [
     "myDraft",
     "myDrafts",

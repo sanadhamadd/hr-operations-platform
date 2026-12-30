@@ -931,6 +931,8 @@ export const matrix: Entry[] = [
       })(),
     },
   },
+  // This row proves only the refusals without a fresh code; questions.test.ts covers HR's
+  // successful close, with a proof as requireHrAction issues one.
   {
     module: "questions",
     fn: "closeGroup",

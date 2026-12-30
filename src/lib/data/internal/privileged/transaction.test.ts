@@ -130,9 +130,20 @@ describe("the transaction context", () => {
         "people",
         "policies",
         "policyVersions",
+        "questionGroups",
+        "openKeys",
+        "questions",
+        "questionTexts",
+        "questionEvents",
       ].sort(),
     );
     expect(Object.keys(tx.policies).sort()).toEqual(methods);
+    // Answering a question group: no insert of a group or a question, and no removal but a key's.
+    expect(Object.keys(tx.questionGroups).sort()).toEqual(["findOne", "updateOne"]);
+    expect(Object.keys(tx.openKeys).sort()).toEqual(["deleteOne", "findOne"]);
+    expect(Object.keys(tx.questions)).toEqual(["findMany"]);
+    expect(Object.keys(tx.questionTexts)).toEqual(["findMany"]);
+    expect(Object.keys(tx.questionEvents)).toEqual(["insertOne"]);
     expect(Object.keys(tx.faqs).sort()).toEqual(methods);
     // Published versions and FAQ versions are snapshots: no update of any kind is reachable.
     expect(Object.keys(tx.policyVersions).sort()).toEqual(["findMany", "findOne", "insertOne"]);
@@ -243,7 +254,9 @@ describe("the transaction context", () => {
     expect(Object.keys(handles).sort()).toEqual(["notificationReads", "notifications"]);
     expect(Object.keys(handles.notifications).sort()).toEqual(["find", "findOne"]);
     expect(Object.keys(handles.notificationReads).sort()).toEqual(["insertMany", "insertOne"]);
-    expect(Object.isFrozen(handles) && Object.isFrozen(handles.notificationReads)).toBe(true);
+    expect(Object.isFrozen(handles)).toBe(true);
+    expect(Object.isFrozen(handles.notifications)).toBe(true);
+    expect(Object.isFrozen(handles.notificationReads)).toBe(true);
   });
 
   it("lets only the notification service take the notice handles", () => {
