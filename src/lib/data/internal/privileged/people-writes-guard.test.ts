@@ -39,8 +39,8 @@ const bodies = (() => {
   );
 })();
 
-/** The one method that writes without the touch: a password-expiry record, decided by its key. */
-const optedOut = ["usePasswordExpiry"];
+/** The methods that write without the touch: a use record each, decided by its key. */
+const optedOut = ["usePasswordExpiry", "spendEnrolmentGrant"];
 
 describe("people-service writes and the activePeopleManagers guard", () => {
   it("reads the service's methods and their bodies", () => {
@@ -59,7 +59,7 @@ describe("people-service writes and the activePeopleManagers guard", () => {
     expect(source.match(/\binTransaction\(/g)).toHaveLength(1);
   });
 
-  it("sends every method that writes through transact, and only the expiry record opts out", () => {
+  it("sends every method that writes through transact, and only the two use records opt out", () => {
     for (const method of methods) {
       const body = bodies[method]!;
       expect(body, method).toMatch(/\btransact\(/);

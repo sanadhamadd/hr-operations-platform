@@ -208,9 +208,10 @@ describe("privileged credential isolation", () => {
   const sources = () =>
     Object.fromEntries(allFiles.map((path) => [path, readFileSync(path, "utf8")]));
 
-  it("lets only three access modules load the people service", () => {
+  it("lets only four access modules load the people service", () => {
     expect(loadersOf(peopleServiceModule, sources())).toEqual([
       "src/lib/data/access/acting-user.ts",
+      "src/lib/data/access/enrolment.ts",
       "src/lib/data/access/password-expiry.ts",
       "src/lib/data/access/people-changes.ts",
     ]);

@@ -25,6 +25,11 @@ export type Viewer = {
   reason?: string;
   /** For HR: what the trust registry holds for the session's factors. */
   registryEntry?: "none" | "trusted" | "reset";
+  /**
+   * On a second-factor refusal: an authenticator set up with a one-time code is waiting for an
+   * operator to confirm it. Wording only; it never grants access.
+   */
+  awaitingConfirmation?: boolean;
   /** The resolved capabilities, opaque here; access is allowed only when they are present. */
   capabilities?: object;
   /** How the session was signed in, from the verified session; absent without one. */
