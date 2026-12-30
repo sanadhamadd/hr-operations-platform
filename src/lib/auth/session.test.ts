@@ -459,6 +459,7 @@ describe("secondFactorStatus", () => {
       state: "challenge",
       isHr: true,
       registryEntry: "trusted",
+      awaitingConfirmation: false,
       ...aal1Assurance,
     });
   });

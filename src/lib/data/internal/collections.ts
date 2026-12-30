@@ -56,6 +56,12 @@ export const collections = {
    */
   enrolmentGrants: "enrolmentGrants",
   /**
+   * One document per enrolment grant that has been used, keyed by the grant's _id: the account,
+   * the authenticator enrolled with it and when. Only inserted, never changed or removed: the unique
+   * _id is what lets a grant be used once. Future shard key: { authUserId: "hashed" }, like grants.
+   */
+  enrolmentGrantUses: "enrolmentGrantUses",
+  /**
    * Policies, one document each: slug, title, and the ids of the published version and the draft.
    * Its version moves on every change to the policy or its versions, so it guards concurrent edits.
    */
@@ -175,6 +181,7 @@ export const applicationCollections: readonly string[] = [
   collections.factorTrust,
   collections.passwordExpiryUses,
   collections.enrolmentGrants,
+  collections.enrolmentGrantUses,
   collections.policies,
   collections.policyVersions,
   collections.contentEvents,

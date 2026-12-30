@@ -271,7 +271,7 @@ describe("an HR member's second factor", () => {
     async (state, registryEntry, _case, session) => {
       const { authUserId } = await trustedHr();
       const pending = await resolveCapabilities(session(authUserId));
-      expect(pending).toEqual({ authUserId, state, registryEntry });
+      expect(pending).toEqual({ authUserId, state, registryEntry, awaitingConfirmation: false });
       expect(Object.isFrozen(pending)).toBe(true);
       expect(isCapabilities(pending)).toBe(false);
       expect(() => actingUserFor(pending as never)).toThrow(TypeError);
@@ -285,11 +285,17 @@ describe("an HR member's second factor", () => {
     // A later bootstrap grant does not take the first password away from an invited member.
     await addEnrolmentGrant(root, authUserId, "bootstrap");
     const pending = await resolveCapabilities(sessionFor(authUserId, { verifiedFactors: [] }));
-    expect(pending).toEqual({ authUserId, state: "enrol", registryEntry: "none" });
+    expect(pending).toEqual({
+      authUserId,
+      state: "enrol",
+      registryEntry: "none",
+      awaitingConfirmation: false,
+    });
     expect(await resolveCapabilities(sessionFor(authUserId))).toEqual({
       authUserId,
       state: "reset-needed",
       registryEntry: "none",
+      awaitingConfirmation: false,
     });
   });
 
@@ -304,6 +310,7 @@ describe("an HR member's second factor", () => {
       authUserId,
       state: "enrol",
       registryEntry: "reset",
+      awaitingConfirmation: false,
     });
   });
 
@@ -320,6 +327,7 @@ describe("an HR member's second factor", () => {
       authUserId,
       state: "enrol",
       registryEntry: "reset",
+      awaitingConfirmation: false,
     });
   });
 
@@ -330,7 +338,12 @@ describe("an HR member's second factor", () => {
     const issuedAt = (seconds: number) =>
       sessionFor(authUserId, { issuedAt: resetAt.getTime() / 1000 + seconds });
 
-    const stale = { authUserId, state: "reset-needed", registryEntry: "trusted" };
+    const stale = {
+      authUserId,
+      state: "reset-needed",
+      registryEntry: "trusted",
+      awaitingConfirmation: false,
+    };
     expect(await resolveCapabilities(issuedAt(-60))).toEqual(stale);
     expect(await resolveCapabilities(issuedAt(5))).toEqual(stale);
     expect(isCapabilities(await resolveCapabilities(issuedAt(6)))).toBe(true);
@@ -339,7 +352,7 @@ describe("an HR member's second factor", () => {
       await resolveCapabilities(
         sessionFor(authUserId, { issuedAt: resetAt.getTime() / 1000 + 6, verifiedFactors: [] }),
       ),
-    ).toEqual({ authUserId, state: "enrol", registryEntry: "reset" });
+    ).toEqual({ authUserId, state: "enrol", registryEntry: "reset", awaitingConfirmation: false });
   });
 
   it("carries a reset's password expiry only while enrolling again and until it is used", async () => {
@@ -361,6 +374,7 @@ describe("an HR member's second factor", () => {
       authUserId,
       state: "enrol",
       registryEntry: "reset",
+      awaitingConfirmation: false,
       passwordExpiry: { expiresAt },
     });
     // With a factor the session is not enrolling: no allowance, whatever the entry holds.
@@ -371,7 +385,12 @@ describe("an HR member's second factor", () => {
     await uses.insertOne({ _id: `${authUserId}:${expiresAt.getTime() - 1}`, usedAt: new Date() });
     expect(await after([])).toHaveProperty("passwordExpiry", { expiresAt });
     await uses.insertOne({ _id: `${authUserId}:${expiresAt.getTime()}`, usedAt: new Date() });
-    expect(await after([])).toEqual({ authUserId, state: "enrol", registryEntry: "reset" });
+    expect(await after([])).toEqual({
+      authUserId,
+      state: "enrol",
+      registryEntry: "reset",
+      awaitingConfirmation: false,
+    });
 
     // No expiry recorded: nothing is allowed.
     await root
@@ -389,6 +408,7 @@ describe("an HR member's second factor", () => {
       authUserId,
       state: "reset-needed",
       registryEntry: "reset",
+      awaitingConfirmation: false,
     });
   });
 

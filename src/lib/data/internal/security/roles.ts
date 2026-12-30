@@ -47,6 +47,7 @@ export const appRole: RoleSpec = {
       collections.factorTrust,
       collections.passwordExpiryUses,
       collections.enrolmentGrants,
+      collections.enrolmentGrantUses,
       // Published policies for everyone, and drafts for HR: the access module decides who sees
       // which, as for people. The content outbox is not readable by the application.
       collections.policies,
@@ -210,6 +211,9 @@ export const peopleAdminRole: RoleSpec = {
     // included. A password expiry is used up by inserting its use record, never by changing the
     // registry; insert only, so a use can be neither read back, changed nor removed.
     { collection: collections.passwordExpiryUses, actions: ["insert"] },
+    // An enrolment grant is spent by inserting its use record, insert only, as for expiries. The
+    // grants themselves stay out of reach: the code check reads them through the application login.
+    { collection: collections.enrolmentGrantUses, actions: ["insert"] },
   ],
 };
 
@@ -233,6 +237,8 @@ export const provisionerRole: RoleSpec = {
     { collection: collections.factorTrust, actions: ["find", "insert", "update"] },
     // Enrolment grants are only ever inserted: a grant is superseded by a newer one, never changed.
     { collection: collections.enrolmentGrants, actions: ["find", "insert"] },
+    // Read by confirm-enrolment, as context for the operator; never written.
+    { collection: collections.enrolmentGrantUses, actions: ["find"] },
     { collection: null, actions: ["listCollections"] },
   ],
 };
