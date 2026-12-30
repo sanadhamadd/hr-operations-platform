@@ -183,10 +183,37 @@ export const collections = {
   /** The newest event time the retention command removed, per outbox. Shard key: none. */
   retentionState: "retentionState",
   /**
-   * The question outbox: one record per answered group, naming the askers to tell. Insert-only,
-   * removed by the retention command. Shard key: none.
+   * The question outbox: one record per answered group, naming the askers to tell. Insert-only;
+   * a TTL removes each 90 days after it was written, and the retention command earlier, once the
+   * notifier has passed it. Shard key: none.
    */
   questionEvents: "questionEvents",
+  /**
+   * One per FAQ suggestion: who suggested a change to which FAQ, at which version, and HR's
+   * decision, with no words. Kept; past its expiresAt a waiting one reads as expired. Future shard
+   * key: { authUserId: "hashed" }, so a suggester's list is on one shard.
+   */
+  faqSuggestions: "faqSuggestions",
+  /**
+   * A suggestion's words: the reason, the offered wording and HR's note. Removed by a TTL with the
+   * outline's expiry. Future shard key: { _id: "hashed" }.
+   */
+  faqSuggestionTexts: "faqSuggestionTexts",
+  /** One per withdrawn suggestion, by its suggester. Insert-only. Future shard key: { _id: "hashed" }. */
+  faqSuggestionWithdrawals: "faqSuggestionWithdrawals",
+  /** The suggestion limit's daily counter, one per account and day. Shard key: none. */
+  suggestionCounts: "suggestionCounts",
+  /**
+   * The suggestion outbox: one record per decided suggestion, naming the suggester to tell.
+   * Insert-only, removed by the retention command. Shard key: none.
+   */
+  suggestionEvents: "suggestionEvents",
+  /**
+   * The access log: one per opening of a person's record or someone's private words, with no
+   * content. Insert-only, random ids, kept until a period is set. Future shard key:
+   * { subjectPersonId: "hashed" }, so a person's "Viewed by" list is on one shard.
+   */
+  accessEvents: "accessEvents",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -233,6 +260,12 @@ export const applicationCollections: readonly string[] = [
   collections.notifierState,
   collections.retentionState,
   collections.questionEvents,
+  collections.faqSuggestions,
+  collections.faqSuggestionTexts,
+  collections.faqSuggestionWithdrawals,
+  collections.suggestionCounts,
+  collections.suggestionEvents,
+  collections.accessEvents,
 ];
 
 /**
