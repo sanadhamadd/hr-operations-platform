@@ -87,7 +87,8 @@ notice's id is fixed by what caused it and who receives it:
 
 **While it is down,** nothing else stops: requests, decisions, questions and suggestions all work, and notices arrive
 late. HR sees "Notices are delayed" once the worker hasn't checked in for 5 minutes, "Some notices may be missing" if
-change records were removed before the worker reached them, and a count of set-aside records. Each banner clears on
+change records were removed before the worker reached them or the worker's own last check-in is more than 90 days
+old, and a count of set-aside records. Each banner clears on
 its own, so the web application never writes to the worker's state.
 
 ### FAQ suggestions
@@ -134,19 +135,21 @@ well as HR's. Lists aren't recorded, and neither is the requester opening their 
 
 ### Retention
 
-| Data                                               | Kept                                                                                |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Notices and their read marks                       | 90 days from the change that caused them                                            |
-| Change records for requests and suggestions        | at least 90 days and until the worker has passed them; at most one year             |
-| Which askers to tell about an answered group       | at least 14 days after the worker passes them; at most 90 days                      |
-| Set-aside records                                  | 90 days                                                                             |
-| A suggestion's outline (ids, dates, outcome)       | indefinitely, like a request's outline                                              |
-| A suggestion's words (reason, wording, HR's reply) | 90 days from sending, even if HR replied late; an unanswered suggestion lapses then |
-| The access log                                     | until the owner sets a period                                                       |
+| Data                                               | Kept                                                                                                     |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Notices and their read marks                       | 90 days from the change that caused them                                                                 |
+| Change records for requests and suggestions        | at least 90 days and until the worker has passed them; at most one year, when the retention command runs |
+| Which askers to tell about an answered group       | until 14 days after the worker passes them, when the retention command runs; never more than 90 days     |
+| Set-aside records                                  | 90 days                                                                                                  |
+| A suggestion's outline (ids, dates, outcome)       | indefinitely, like a request's outline                                                                   |
+| A suggestion's words (reason, wording, HR's reply) | 90 days from sending, even if HR replied late; an unanswered suggestion lapses then                      |
+| The access log                                     | until the owner sets a period                                                                            |
 
-Notices, read marks and suggestion words expire on their own. Change records are removed by the separate retention
-command, which never removes one the worker hasn't passed before its upper limit, and records what it removed so
-the worker can warn about a gap.
+Notices, read marks, set-aside records, suggestion words and the record of which askers to tell expire on their
+own. The separate retention command removes the askers' record earlier, 14 days after the worker passes it, and
+removes request and suggestion change records once they are 90 days old and the worker has passed them, or at the one-year limit whatever
+the worker's state. It records what it removed, so the worker can warn about a gap. Nothing runs that command on a
+schedule yet, so until it is run, request and suggestion change records stay past one year.
 
 ## Known limits
 
@@ -161,6 +164,10 @@ the worker can warn about a gap.
 - The web application holds credentials for notices, suggestions and the access log. A stolen one could read anyone's
   notices and mark them read, add false suggestions or withdrawals, or add false access entries. It couldn't forge
   or alter a notice, record a suggestion decision, or remove an access entry.
+- A rejected suggestion's notice can outlive HR's reason, which goes 90 days after the suggestion was sent; the
+  suggester's list then says the reason is no longer kept.
+- A manager's notice for a request that no longer waits on them opens a page saying the request isn't waiting on
+  them any more, or doesn't exist, rather than saying what happened.
 - A suggestion's outline keeps the suggester's ids indefinitely; anonymising a leaver doesn't clear them yet, as it
   doesn't for requests.
 
