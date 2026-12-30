@@ -124,6 +124,7 @@ describe("the access matrix", () => {
       "audit",
       "faqs",
       "forms",
+      "inbox",
       "matching",
       "notifications",
       "org",
