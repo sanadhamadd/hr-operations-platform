@@ -1,3 +1,7 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { collections } from "@/lib/data/internal/collections";
@@ -7,6 +11,9 @@ import {
   missingStateMessage,
   noRulesMessage,
   noticeId,
+  notifierEnvironment,
+  onlyRepeats,
+  startModeOf,
   type NotifierHooks,
   type Rule,
   type StartMode,
@@ -411,6 +418,127 @@ describe("writers' clocks", () => {
     await w.writeRequests(1, behind);
     await until(async () => expect(await w.noticeCount()).toBe(3));
     await running.stop();
+  });
+});
+
+describe("an insert's failure with a write-concern error", () => {
+  /**
+   * The driver's own errors: a real duplicate-key failure, and copies whose result reports a
+   * write-concern error as the driver does, alone (no write errors) or with the duplicates.
+   */
+  async function bulkErrors(w: World) {
+    const scratch = w.root.collection<Document>("bulkErrorSource");
+    const id = w.newId();
+    const real = await scratch
+      .insertMany([{ _id: id }, { _id: id }] as never[], { ordered: false })
+      .then(
+        () => null,
+        (error: unknown) => error as Error & { result: object; writeErrors: unknown },
+      );
+    if (!real) throw new Error("expected a duplicate-key failure");
+    const BulkError = real.constructor as new (error: object, result: object) => Error;
+    const concern = { code: 64, errmsg: "waiting for replication timed out" };
+    const result = real.result as { result: Document };
+    const withConcern = Object.create(result, {
+      result: { value: { ...result.result, writeConcernErrors: [concern] } },
+    }) as object;
+    return {
+      real,
+      // As the driver throws it: no write errors, the failure only in the result.
+      concernOnly: new BulkError({ message: concern.errmsg, code: concern.code }, withConcern),
+      repeatsAndConcern: new BulkError(
+        { message: real.message, code: 11000, writeErrors: real.writeErrors },
+        withConcern,
+      ),
+    };
+  }
+
+  it("passes only duplicates with no write-concern error as repeats", async () => {
+    const w = await world("bulk_shapes");
+    const { real, concernOnly, repeatsAndConcern } = await bulkErrors(w);
+    for (const made of [concernOnly, repeatsAndConcern]) {
+      expect((made as { writeConcernError?: unknown }).writeConcernError).toBeUndefined();
+      expect(
+        (
+          made as unknown as { result: { getWriteConcernError: () => unknown } }
+        ).result.getWriteConcernError(),
+      ).toBeTruthy();
+    }
+    expect(onlyRepeats(real)).toBe(true);
+    expect(onlyRepeats(concernOnly)).toBe(false);
+    expect(onlyRepeats(repeatsAndConcern)).toBe(false);
+    expect(onlyRepeats(new Error("other"))).toBe(false);
+  });
+
+  it.each(["concernOnly", "repeatsAndConcern"] as const)(
+    "stops on %s without moving the place, and a restart makes the notice",
+    async (kind) => {
+      const w = await world(`bulk_${kind}`);
+      await firstRun(w);
+      const error = (await bulkErrors(w))[kind];
+      const before = await w.state();
+      const proto = Object.getPrototypeOf(w.notices()) as {
+        insertMany: (...args: unknown[]) => Promise<unknown>;
+      };
+      const original = proto.insertMany;
+      let thrown = false;
+      const spy = vi.spyOn(proto, "insertMany").mockImplementation(function (
+        this: { collectionName: string },
+        ...args: unknown[]
+      ) {
+        if (this.collectionName === collections.notifications && !thrown) {
+          thrown = true;
+          return Promise.reject(error);
+        }
+        return original.apply(this, args);
+      });
+      try {
+        const running = await w.start();
+        await w.writeRequests(1);
+        await expect(running.failed).resolves.toBe(error);
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await w.state())?.resumeToken).toEqual(before?.resumeToken);
+      const again = await w.start();
+      await until(async () => expect(await w.noticeCount()).toBe(1));
+      expect(await again.stop()).toBeNull();
+    },
+  );
+});
+
+describe("the command's settings", () => {
+  it("reads only its two settings, the environment over the files, quotes stripped", () => {
+    const directory = mkdtempSync(join(tmpdir(), "notifier-env-"));
+    writeFileSync(join(directory, ".env.local"), "MONGODB_DATABASE=from_file\nMONGODB_URL=other\n");
+    writeFileSync(
+      join(directory, ".env.data"),
+      'MONGODB_NOTIFIER_URL="mongodb://notifier@host/db"\nMONGODB_ROOT_PASSWORD=secret\n',
+    );
+    const settings = notifierEnvironment(directory, { MONGODB_DATABASE: "from_env" });
+    expect(settings).toEqual({
+      MONGODB_DATABASE: "from_env",
+      MONGODB_NOTIFIER_URL: "mongodb://notifier@host/db",
+    });
+    writeFileSync(join(directory, ".env.data"), "MONGODB_NOTIFIER_URL=a\nMONGODB_NOTIFIER_URL=b\n");
+    expect(() => notifierEnvironment(directory, {})).toThrow(/more than once/);
+  });
+
+  it("refuses both start flags, and reads either alone", () => {
+    expect(() => startModeOf(["--replay", "--from-now"])).toThrow(/not both/);
+    expect(startModeOf(["--replay"])).toBe("replay");
+    expect(startModeOf(["--from-now"])).toBe("from-now");
+    expect(startModeOf([])).toBe("default");
+  });
+
+  it("refuses a client that is not the notifier user of the database", async () => {
+    const w = await world("client_check");
+    expect(() => createNotifier({ client: w.root.client, database: w.name, rules })).toThrow(
+      /must connect as the notifier user/,
+    );
+    expect(() =>
+      createNotifier({ client: w.notifierClient, database: `${w.name}_other`, rules }),
+    ).toThrow(/must connect as the notifier user/);
   });
 });
 

@@ -120,6 +120,24 @@ type State = {
 const replayUnfinished = (state: State) =>
   !state.resumeToken && (!state.passedAt || (state.startAt && state.passedAt < state.startAt));
 
+/**
+ * Whether an insert's failure is only notices that already exist: at least one write error, every
+ * one a duplicate key, and no write-concern error. The driver reports a write-concern failure in
+ * the result, not on the error, and with no write errors when it is alone; a notice it covers may
+ * be rolled back, so the event must not be passed.
+ */
+export function onlyRepeats(error: unknown): boolean {
+  if (!(error instanceof MongoBulkWriteError)) return false;
+  const refused = error.writeErrors;
+  const errors = Array.isArray(refused) ? refused : refused ? [refused] : [];
+  const concern = (
+    error.result as { getWriteConcernError?: () => unknown } | undefined
+  )?.getWriteConcernError?.();
+  return (
+    errors.length > 0 && errors.every((one) => one.code === errorCodes.duplicateKey) && !concern
+  );
+}
+
 export function createNotifier({
   client,
   database,
@@ -177,9 +195,7 @@ export function createNotifier({
     try {
       await notices.insertMany(documents as never[], { ordered: false });
     } catch (error) {
-      const refused = error instanceof MongoBulkWriteError ? error.writeErrors : null;
-      const errors = Array.isArray(refused) ? refused : refused ? [refused] : null;
-      if (!errors || errors.some((one) => one.code !== errorCodes.duplicateKey)) throw error;
+      if (!onlyRepeats(error)) throw error;
     }
   }
 
