@@ -26,6 +26,7 @@ import { requestQueueIndexMigration } from "./0025-request-queue-index";
 import { enrolmentGrantUsesMigration } from "./0026-enrolment-grant-uses";
 import { notificationsMigration } from "./0027-notifications";
 import { stepDecidedOutcomeMigration } from "./0028-step-decided-outcome";
+import { suggestionsAndAccessEventsMigration } from "./0029-suggestions-and-access-events";
 import type { Migration } from "./types";
 
 export {
@@ -68,6 +69,7 @@ export const migrations: readonly Migration[] = [
   enrolmentGrantUsesMigration,
   notificationsMigration,
   stepDecidedOutcomeMigration,
+  suggestionsAndAccessEventsMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
