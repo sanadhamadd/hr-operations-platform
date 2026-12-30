@@ -156,6 +156,16 @@ async function written(requestId: string) {
   };
 }
 
+/** The request's outbox events, in order, as [kind, stepKind, outcome]. */
+async function eventsOf(requestId: string) {
+  const events = await root
+    .collection<Document>(collections.requestEvents)
+    .find({ requestRef: requestId })
+    .sort({ _id: 1 })
+    .toArray();
+  return events.map((event) => [event.kind, event.stepKind ?? null, event.outcome ?? null]);
+}
+
 /** The member's decision count for the clock's day, as the service keys it; 0 when none. */
 async function decisionCount(member: { authUserId: string }) {
   const day = clock.at.toISOString().slice(0, 10);
@@ -314,12 +324,12 @@ describe("a request through its steps", () => {
     ]);
     const kinds = (
       await root.collection<Document>(collections.requestEvents).find({ requestRef: id }).toArray()
-    ).map((event) => [event.kind, event.stepKind ?? null]);
+    ).map((event) => [event.kind, event.stepKind ?? null, event.outcome ?? null]);
     expect(kinds).toEqual([
-      ["submitted", null],
-      ["step_decided", "manager"],
-      ["step_decided", "hr"],
-      ["approved", null],
+      ["submitted", null, null],
+      ["step_decided", "manager", "approved"],
+      ["step_decided", "hr", "approved"],
+      ["approved", null, null],
     ]);
     const audit = await root.collection<Document>(collections.auditEvents).findOne({
       action: "requests.step_decided",
@@ -364,6 +374,11 @@ describe("a request through its steps", () => {
       .findOne({ action: "requests.step_decided", "target.id": id });
     expect(JSON.stringify(audit)).not.toContain("short");
     expect(await written(id)).toEqual({ decisions: 1, notes: 1, audits: 1, events: 2 });
+    expect(await eventsOf(id)).toEqual([
+      ["submitted", null, null],
+      ["step_decided", "manager", "rejected"],
+      ["rejected", null, null],
+    ]);
   });
 
   it("keeps an approval's note and a reject's reason out of the audit and the outbox (F12)", async () => {
@@ -390,6 +405,12 @@ describe("a request through its steps", () => {
     for (const record of [...audits, ...events]) {
       expect(JSON.stringify(record)).not.toMatch(/Lisbon|budget freeze/);
     }
+    expect(await eventsOf(id)).toEqual([
+      ["submitted", null, null],
+      ["step_decided", "manager", "approved"],
+      ["step_decided", "hr", "rejected"],
+      ["rejected", null, null],
+    ]);
   });
 
   it("stores an approval's optional note, and refuses a reject with no reason or a bad note, writing nothing", async () => {

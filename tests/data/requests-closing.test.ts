@@ -531,6 +531,18 @@ describe("a manager step with no active manager (F21)", () => {
     expect(logged.some((record) => record.action === "requests.step_decided")).toBe(true);
     for (const record of logged)
       expect(JSON.stringify(record)).not.toContain("no manager to approve");
+    // Skipped by HR, unlike a skip at submit: the requester is told it moved to HR.
+    const events = await root
+      .collection<Document>(collections.requestEvents)
+      .find({ requestRef: id })
+      .sort({ _id: 1 })
+      .toArray();
+    expect(
+      events.map((event) => [event.kind, event.stepKind ?? null, event.outcome ?? null]),
+    ).toEqual([
+      ["submitted", null, null],
+      ["step_decided", "manager", "skipped"],
+    ]);
     // Whoever skipped can't decide the HR step; another HR member can.
     const hrStep = {
       requestId: id,

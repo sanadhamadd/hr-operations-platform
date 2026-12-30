@@ -315,6 +315,14 @@ export type ReasonOptions = { reason: string; requestId: string };
 /** What a call does to a request: a decision of either step, or one of the three endings. */
 type Action = "manager" | "hr" | "withdraw" | "skip" | "close";
 type Outcome = "approved" | "rejected" | "skipped" | "withdrawn" | "closed";
+
+/** A decided step's outcome, as its step_decided event records it; a withdraw or close is none. */
+function stepOutcome(outcome: Outcome): "approved" | "rejected" | "skipped" {
+  if (outcome === "withdrawn" || outcome === "closed") {
+    throw new Error("A withdraw or close decides no step.");
+  }
+  return outcome;
+}
 /** A binding of any action, checked: stepIndex and stepKind are null for a withdraw. */
 type Bound = {
   requestId: string;
@@ -897,13 +905,15 @@ export function createRequestService({
             after: { state, step: set.step, stepKind, outcome: binding.outcome },
             requestId: options.requestId,
           });
-          // The outbox is written only beside the unique decision (one outcome per step).
+          // The outbox is written only beside the unique decision (one outcome per step), and
+          // says how the step was decided, so a notice can follow without reading the decision.
           if (action !== "withdraw" && action !== "close") {
             await tx.requestEvents.insertOne({
               _id: new ObjectId(),
               requestRef: binding.requestId,
               kind: "step_decided",
               stepKind,
+              outcome: stepOutcome(binding.outcome),
               at,
             });
           }
@@ -1227,11 +1237,13 @@ export function createRequestService({
               at,
             });
             if (skipped) {
+              // Skipped by the system at submit, not by HR: no one is told it moved to HR.
               await tx.requestEvents.insertOne({
                 _id: new ObjectId(),
                 requestRef: requestId,
                 kind: "step_decided",
                 stepKind: "manager",
+                outcome: "auto_skipped",
                 at,
               });
             }
