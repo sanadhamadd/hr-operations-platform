@@ -181,6 +181,8 @@ describe("the QR code as an image", () => {
     `data:image/svg+xml;utf-8,<?xml-stylesheet href="x.css"?>${bareSvg}`,
     `data:image/svg+xml;utf-8,<?xml version="1.0"?><?xml version="1.0"?>${bareSvg}`,
     `data:image/svg+xml;utf-8,<!-- unclosed ${bareSvg}`,
+    `data:image/svg+xml;utf-8,<!-- a --><script>x</script><!-- b -->${bareSvg}`,
+    `data:image/svg+xml;utf-8,<!-- a -- b -->${bareSvg}`,
     "data:image/svg+xml;utf-8,<svgx>",
     `data:image/svg+xml;utf-8,text${bareSvg}`,
     svg,

@@ -70,6 +70,46 @@ const { encodeReply } = createRequire(import.meta.url)(
 
 type Answer = { kind?: string; qrImage?: string; secret?: string };
 
+/**
+ * The text rows of an action's answer. React sends a string of 1,024 characters or more, such as
+ * the QR, as its own row, `<id>:T<byte length in hex>,<text>`, and puts "$<id>" in its place.
+ * Other rows run to the end of the line.
+ */
+function textRows(body: string): Map<string, string> {
+  const bytes = Buffer.from(body, "utf8");
+  const rows = new Map<string, string>();
+  let at = 0;
+  while (at < bytes.length) {
+    const colon = bytes.indexOf(":", at);
+    if (colon < 0) break;
+    if (bytes[colon + 1] === "T".charCodeAt(0)) {
+      const comma = bytes.indexOf(",", colon);
+      const length = Number.parseInt(bytes.subarray(colon + 2, comma).toString("latin1"), 16);
+      const id = bytes.subarray(at, colon).toString("latin1");
+      rows.set(id, bytes.subarray(comma + 1, comma + 1 + length).toString("utf8"));
+      at = comma + 1 + length;
+    } else {
+      const end = bytes.indexOf("\n", colon);
+      at = end < 0 ? bytes.length : end + 1;
+    }
+  }
+  return rows;
+}
+
+/** An answer's fields as the page's React would see them: references followed, "$$" unescaped. */
+function readAnswer(body: string): Answer {
+  const match = body.match(/\{"kind":"[a-z_-]+"[^{}]*\}/);
+  if (!match) return {};
+  const rows = textRows(body);
+  const fields = JSON.parse(match[0]) as Record<string, string>;
+  return Object.fromEntries(
+    Object.entries(fields).map(([name, value]) => {
+      if (/^\$[0-9a-f]+$/.test(value)) return [name, rows.get(value.slice(1)) ?? value];
+      return [name, value.startsWith("$$") ? value.slice(1) : value];
+    }),
+  ) as Answer;
+}
+
 /** Posts one of the page's forms as useActionState does, with no previous state. */
 async function post(browser: Browser, action: string, code: string, keepBody = true) {
   const id = actionIds.get(action);
@@ -89,12 +129,11 @@ async function post(browser: Browser, action: string, code: string, keepBody = t
   });
   if (keepBody) keep(result);
   else if (result.location) locations.push(result.location);
-  const match = result.body.match(/\{"kind":"[a-z_-]+"[^{}]*\}/);
   // A redirect from an action comes back as a header naming the target, then ";push" or ";replace".
   const redirect = (result.headers.get("x-action-redirect") ?? result.location)?.split(";")[0];
   return {
     status: result.status,
-    answer: (match ? JSON.parse(match[0]) : {}) as Answer,
+    answer: readAnswer(result.body),
     redirect: redirect ?? null,
   };
 }
