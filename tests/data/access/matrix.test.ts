@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 
 // The data modules are server-only; outside Next.js the marker package would throw. vi.mock is
 // hoisted above the imports.
@@ -20,6 +20,7 @@ import * as approvalsModule from "@/lib/data/access/approvals";
 import * as analyticsModule from "@/lib/data/access/analytics";
 import * as askModule from "@/lib/data/access/ask";
 import * as matchingModule from "@/lib/data/access/matching";
+import * as notificationsModule from "@/lib/data/access/notifications";
 import * as retrievalModule from "@/lib/data/access/retrieval";
 import { createIndexer } from "@/lib/data/internal/indexer/indexer";
 import { chunkSearchIndexName } from "@/lib/data/internal/migrations/0015-chunk-search-index";
@@ -30,6 +31,7 @@ import { getDatabase } from "@/lib/data/internal/client";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import { AccessDenied, isCapabilities, resolveCapabilities } from "@/lib/data/internal/policy";
+import { userNames } from "@/lib/data/internal/setup";
 
 import { trustFactorsFor, type TestDatabase } from "../support";
 import {
@@ -68,6 +70,7 @@ const modules: Record<string, Record<string, unknown>> = {
   forms: formsModule,
   requests: requestsModule,
   approvals: approvalsModule,
+  notifications: notificationsModule,
 };
 
 type Member = Awaited<ReturnType<typeof addMember>>;
@@ -448,7 +451,30 @@ beforeAll(async () => {
     { timeout: 60_000, interval: 250 },
   );
 
+  // A notice for the employee and one for a colleague, marked through the notification service's
+  // own login; every other viewer must see neither.
+  const noticesPassword = randomBytes(18).toString("base64url");
+  await root.command({ updateUser: userNames.notices, pwd: noticesPassword });
+  const server = new URL(inject("mongoRootUrl"));
+  process.env.MONGODB_NOTICES_URL = `mongodb://${userNames.notices}:${noticesPassword}@${server.host}/?directConnection=true&authSource=${db.name}`;
+  const notice = (recipientId: string, id: string): Document => ({
+    _id: id as never,
+    recipientId,
+    kind: "request.approved",
+    ref: { type: "request", id: worldForms.employeeRequestId },
+    createdAt: new Date(),
+    expiresAt: new Date(Date.now() + 86_400_000),
+  });
+  const employeeNoticeId = "e".repeat(64);
+  await root
+    .collection<Document>(collections.notifications)
+    .insertMany([
+      notice(employee.authUserId, employeeNoticeId),
+      notice(colleague.authUserId, "c".repeat(64)),
+    ]);
+
   world = {
+    employeeNoticeId,
     employeeId: String(employee.person._id),
     teamManagerId: String(teamManager.person._id),
     lonelyManagerId: String(lonelyManager.person._id),
