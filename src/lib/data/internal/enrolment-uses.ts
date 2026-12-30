@@ -55,7 +55,10 @@ export async function countingGrant(
   return used ? null : grant;
 }
 
-/** The account's newest use record at `now`, of any age, or null. */
+/**
+ * The account's newest use record at `now`, of any age, or null. A use at or before the account's
+ * last reset is set aside: the reset ended the enrolment it started.
+ */
 export async function newestUse(
   db: Db,
   authUserId: string,
@@ -63,10 +66,20 @@ export async function newestUse(
   maxTimeMS: number,
 ): Promise<StoredUse | null> {
   const ahead = new Date(now.getTime() + grantClockToleranceMs);
-  const use = await db
-    .collection<StoredUse>(collections.enrolmentGrantUses)
-    .findOne({ authUserId, usedAt: { $lte: ahead } }, { sort: { usedAt: -1, _id: -1 }, maxTimeMS });
-  return use && use.usedAt instanceof Date && typeof use.factorId === "string" ? use : null;
+  const [use, trust] = await Promise.all([
+    db
+      .collection<StoredUse>(collections.enrolmentGrantUses)
+      .findOne(
+        { authUserId, usedAt: { $lte: ahead } },
+        { sort: { usedAt: -1, _id: -1 }, maxTimeMS },
+      ),
+    db
+      .collection<{ _id: string; resetAt?: unknown }>(collections.factorTrust)
+      .findOne({ _id: authUserId }, { projection: { resetAt: 1 }, maxTimeMS }),
+  ]);
+  if (!use || !(use.usedAt instanceof Date) || typeof use.factorId !== "string") return null;
+  const resetAt = trust?.resetAt;
+  return resetAt instanceof Date && !(use.usedAt > resetAt) ? null : use;
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

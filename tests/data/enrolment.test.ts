@@ -228,6 +228,18 @@ describe("the current use and the enrolled event", () => {
     );
     expect(await currentEnrolmentUse(session)).toBeNull();
   });
+
+  it("sets aside a use at or before the account's last reset", async () => {
+    const { authUserId, session } = await enrolling();
+    const { grantId } = await grant(authUserId);
+    const factorId = factor();
+    await recordEnrolmentUse(session, { grantId, factorId });
+    const use = await uses().findOne({ _id: new ObjectId(grantId) });
+    // Exactly on the limit: a reset at the very time of the use still ends it.
+    await trustFactorsFor(root, authUserId, [], { resetAt: use?.usedAt as Date });
+    expect(await currentEnrolmentUse(session)).toBeNull();
+    await expect(recordFactorEnrolled(session, { grantId, factorId })).rejects.toThrow();
+  });
 });
 
 describe("waiting for an operator", () => {
