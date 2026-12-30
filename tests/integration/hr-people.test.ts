@@ -196,8 +196,8 @@ describe("HR members whose second factor is pending", () => {
       async () => {
         const member = await createTestUser("hr", "people-pages-enrol", { secondFactor: false });
         const browser = new Browser();
-        expect((await signIn(browser, member)).location).toBe("/access-denied");
-        return browser;
+        expect((await signIn(browser, member)).location).toBe("/auth/enrol");
+        return { browser, to: "/auth/enrol" };
       },
     ],
     [
@@ -206,15 +206,15 @@ describe("HR members whose second factor is pending", () => {
         const member = await createTestUser("hr", "people-pages-reset");
         const browser = await signedInBrowser(member);
         await trustFactors(member, []);
-        return browser;
+        return { browser, to: "/access-denied" };
       },
     ],
-  ])("%s, are sent to access-denied from every page", async (_case, browserFor) => {
-    const browser = await browserFor();
+  ])("%s, are sent away from every page", async (_case, browserFor) => {
+    const { browser, to } = await browserFor();
     for (const path of pages()) {
       const response = await browser.get(path);
       expect(response.status, path).toBe(307);
-      expect(response.location, path).toBe("/access-denied");
+      expect(response.location, path).toBe(to);
       expect(response.body, path).not.toContain("Everyone in the organisation");
       await expectNoPage(browser, path);
     }
