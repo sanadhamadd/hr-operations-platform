@@ -553,6 +553,105 @@ export function createContentService({
     return { versionId, version: faq.version + 1, number };
   }
 
+  /** Writes a new active FAQ with its first version, audited, in the caller's transaction. */
+  async function insertFaq(
+    tx: ContentTx,
+    actor: Actor,
+    parsed: ParsedFaq,
+    requestId: string,
+  ): Promise<ObjectId> {
+    await checkReferences(tx, parsed);
+    await checkLinkedForm(tx, parsed.linkedForm ?? null, null);
+    const now = new Date();
+    const snapshot = withPhrasings(parsed, [], actor, now);
+    const faqId = new ObjectId();
+    const versionId = new ObjectId();
+    await tx.faqVersions.insertOne({
+      _id: versionId,
+      faqId,
+      number: 1,
+      snapshot,
+      changedBy: actor.authUserId,
+      reason: "Created",
+      kind: "create",
+      at: now,
+    });
+    await tx.faqs.insertOne({
+      _id: faqId,
+      ...snapshot,
+      status: "active",
+      current: { versionId, number: 1 },
+      createdBy: actor.authUserId,
+      createdAt: now,
+      updatedAt: now,
+      version: 1,
+    });
+    await record(tx, actor, {
+      action: "faq.create",
+      faqId,
+      before: null,
+      after: { version: 1, number: 1 },
+      kind: "faq.created",
+      versionId,
+      at: now,
+      requestId,
+    });
+    return faqId;
+  }
+
+  /**
+   * Writes the FAQ's next version at the expected version, audited, in the caller's transaction.
+   * Phrasings kept from the current FAQ keep who added them and when.
+   */
+  async function updateFaq(
+    tx: ContentTx,
+    actor: Actor,
+    faqId: ObjectId,
+    expectedVersion: number,
+    parsed: ParsedFaq,
+    { reason, requestId }: { reason: string; requestId: string },
+  ): Promise<{ version: number; number: number }> {
+    const faq = await faqAt(tx, faqId, expectedVersion);
+    await checkReferences(tx, parsed);
+    const current = contentOf(faq);
+    const now = new Date();
+    const snapshot = withPhrasings(
+      parsed,
+      faq.phrasings as Phrasing[],
+      actor,
+      now,
+      current.linkedForm,
+    );
+    await checkLinkedForm(tx, snapshot.linkedForm, current.linkedForm);
+    const changed = contentKeys.filter(
+      (key) => JSON.stringify(snapshot[key]) !== JSON.stringify(current[key]),
+    );
+    const reviewed = faq.status === "needs_review";
+    const written = await writeVersion(tx, faq as never, snapshot, {
+      actor,
+      reason,
+      kind: "edit",
+      at: now,
+      reviewed,
+    });
+    await record(tx, actor, {
+      action: "faq.edit",
+      faqId,
+      before: { version: expectedVersion, number: faq.current.number, status: faq.status },
+      after: {
+        version: written.version,
+        number: written.number,
+        changed,
+        status: "active",
+      },
+      kind: "faq.edited",
+      versionId: written.versionId,
+      at: now,
+      requestId,
+    });
+    return { version: written.version, number: written.number };
+  }
+
   return {
     async createPolicy(user, input, options) {
       const requestId = optionalRequestId(options?.requestId);
@@ -731,42 +830,7 @@ export function createContentService({
       const requestId = parseRequestId(options?.requestId);
       return transact(async (tx) => {
         const actor = await loadActor(tx, user);
-        await checkReferences(tx, parsed);
-        await checkLinkedForm(tx, parsed.linkedForm ?? null, null);
-        const now = new Date();
-        const snapshot = withPhrasings(parsed, [], actor, now);
-        const faqId = new ObjectId();
-        const versionId = new ObjectId();
-        await tx.faqVersions.insertOne({
-          _id: versionId,
-          faqId,
-          number: 1,
-          snapshot,
-          changedBy: actor.authUserId,
-          reason: "Created",
-          kind: "create",
-          at: now,
-        });
-        await tx.faqs.insertOne({
-          _id: faqId,
-          ...snapshot,
-          status: "active",
-          current: { versionId, number: 1 },
-          createdBy: actor.authUserId,
-          createdAt: now,
-          updatedAt: now,
-          version: 1,
-        });
-        await record(tx, actor, {
-          action: "faq.create",
-          faqId,
-          before: null,
-          after: { version: 1, number: 1 },
-          kind: "faq.created",
-          versionId,
-          at: now,
-          requestId,
-        });
+        const faqId = await insertFaq(tx, actor, parsed, requestId);
         return { faqId: String(faqId), version: 1, number: 1 };
       });
     },
@@ -779,45 +843,7 @@ export function createContentService({
       const requestId = parseRequestId(options?.requestId);
       return transact(async (tx) => {
         const actor = await loadActor(tx, user);
-        const faq = await faqAt(tx, faqId, expectedVersion);
-        await checkReferences(tx, parsed);
-        const current = contentOf(faq);
-        const now = new Date();
-        const snapshot = withPhrasings(
-          parsed,
-          faq.phrasings as Phrasing[],
-          actor,
-          now,
-          current.linkedForm,
-        );
-        await checkLinkedForm(tx, snapshot.linkedForm, current.linkedForm);
-        const changed = contentKeys.filter(
-          (key) => JSON.stringify(snapshot[key]) !== JSON.stringify(current[key]),
-        );
-        const reviewed = faq.status === "needs_review";
-        const written = await writeVersion(tx, faq as never, snapshot, {
-          actor,
-          reason,
-          kind: "edit",
-          at: now,
-          reviewed,
-        });
-        await record(tx, actor, {
-          action: "faq.edit",
-          faqId,
-          before: { version: expectedVersion, number: faq.current.number, status: faq.status },
-          after: {
-            version: written.version,
-            number: written.number,
-            changed,
-            status: "active",
-          },
-          kind: "faq.edited",
-          versionId: written.versionId,
-          at: now,
-          requestId,
-        });
-        return { version: written.version, number: written.number };
+        return updateFaq(tx, actor, faqId, expectedVersion, parsed, { reason, requestId });
       });
     },
 
