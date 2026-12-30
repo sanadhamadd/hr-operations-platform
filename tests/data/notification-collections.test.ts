@@ -148,9 +148,17 @@ describe("notifierState", () => {
       resumeToken: null,
       checkedAt: at,
     });
+    // Noted before a replay that has not ended: no token, and no passedAt yet.
+    await insert(collections.notifierState, {
+      _id: "suggestionEvents",
+      resumeToken: null,
+      startAt: at,
+      checkedAt: at,
+    });
     await insert(collections.notifierState, {
       _id: "requestEvents",
       resumeToken: { _data: "8263A1" },
+      startAt: at,
       passedAt: at,
       maxEventAt: at,
       checkedAt: at,
@@ -174,6 +182,8 @@ describe("notifierState", () => {
   it("refuses an extra field and a mix of the three shapes", async () => {
     await refused(collections.notifierState, { _id: "heartbeat", checkedAt: at, note: "x" });
     await refused(collections.notifierState, { _id: "heartbeat", checkedAt: at, passedAt: at });
+    await refused(collections.notifierState, { _id: "heartbeat", checkedAt: at, startAt: at });
+    await refused(collections.notifierState, deadLetter({ startAt: at }));
     await refused(collections.notifierState, {
       _id: "suggestionEvents",
       resumeToken: null,
@@ -196,6 +206,12 @@ describe("notifierState", () => {
       checkedAt: at,
     });
     await refused(collections.notifierState, { _id: "requestEvents", checkedAt: at });
+    await refused(collections.notifierState, {
+      _id: "requestEvents",
+      resumeToken: null,
+      startAt: at.toISOString(),
+      checkedAt: at,
+    });
     await refused(collections.notifierState, deadLetter({ error: "timeout" }));
     await refused(
       collections.notifierState,

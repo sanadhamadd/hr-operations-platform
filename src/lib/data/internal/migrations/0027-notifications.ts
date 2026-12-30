@@ -98,7 +98,14 @@ export const notificationReadSchema: Document = {
   },
 };
 
-const outboxStateFields = ["resumeToken", "passedAt", "maxEventAt", "checkedAt", "gapSeenAt"];
+const outboxStateFields = [
+  "resumeToken",
+  "startAt",
+  "passedAt",
+  "maxEventAt",
+  "checkedAt",
+  "gapSeenAt",
+];
 const deadLetterFields = ["outbox", "kind", "error", "at", "redrivenAt", "expiresAt"];
 /** None of `fields` is present. */
 const without = (fields: string[]): Document => ({
@@ -119,13 +126,22 @@ export const notifierStateSchema: Document = {
     _id: { bsonType: "string" },
     /** Null until the stream has delivered an event, and after the history it named is lost. */
     resumeToken: { bsonType: ["object", "null"] },
+    /**
+     * The cluster time noted before following or replaying; with no token, following starts here.
+     * A replay moves passedAt to it only once it ends, so no token and a passedAt missing or
+     * before it means a replay that did not finish.
+     */
+    startAt: date,
     /** The cluster time of the last event processed, never a clock's. */
     passedAt: date,
     maxEventAt: date,
     checkedAt: date,
     gapSeenAt: date,
     outbox: { enum: [...notifierOutboxes] },
-    /** The event's kind as a short word; left out when the event could not be read. */
+    /**
+     * The event's kind as a short word; left out when the event could not be read, or when its
+     * kind does not fit this pattern, so such a dead letter can still be written.
+     */
     kind: { bsonType: "string", pattern: "^[a-z_]{1,40}\\z" },
     error: { enum: [...deadLetterErrors] },
     at: date,
