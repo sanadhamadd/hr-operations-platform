@@ -167,10 +167,12 @@ describe("the outbox (decision 10)", () => {
     const named = sources(join(root, "src")).filter((path) =>
       readFileSync(path, "utf8").includes("requestEvents"),
     );
-    // Its name, its migration and grants, the transaction's handle, and the service that inserts.
+    // Its name, its migrations and grants, the transaction's handle, and the service that inserts.
     expect(named.map((path) => relative(root, path)).sort()).toEqual([
       "src/lib/data/internal/collections.ts",
       "src/lib/data/internal/migrations/0023-forms-and-requests.ts",
+      "src/lib/data/internal/migrations/0027-notifications.ts",
+      "src/lib/data/internal/migrations/0028-step-decided-outcome.ts",
       "src/lib/data/internal/privileged/request-service.ts",
       "src/lib/data/internal/privileged/transaction.ts",
       "src/lib/data/internal/security/roles.ts",

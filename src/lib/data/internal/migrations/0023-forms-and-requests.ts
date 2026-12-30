@@ -409,6 +409,10 @@ export const dailyCountSchema: Document = {
   properties: { _id: sha256, count: positiveInt, expiresAt: date },
 };
 
+/**
+ * The request outbox's validator as this migration set it. A later change builds on the newest
+ * version, requestEventSchemaWithOutcome in migration 28, never on this one, or it drops the outcome.
+ */
 export const requestEventSchema: Document = {
   bsonType: "object",
   additionalProperties: false,
