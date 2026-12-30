@@ -313,6 +313,10 @@ describe("data access boundary", () => {
     "src/lib/data/internal/migrations/0023-forms-and-requests.ts",
     // Replaces the requests' queue index; it reads no request.
     "src/lib/data/internal/migrations/0025-request-queue-index.ts",
+    // Names the request outbox only as one the notifier's state may point into; it reads none.
+    "src/lib/data/internal/migrations/0027-notifications.ts",
+    // Widens the request outbox's validator and indexes its time; it reads no event.
+    "src/lib/data/internal/migrations/0028-step-decided-outcome.ts",
     "src/lib/data/internal/security/roles.ts",
     // The form publisher, the only writer of forms.
     "src/lib/data/internal/privileged/form-publisher.ts",
