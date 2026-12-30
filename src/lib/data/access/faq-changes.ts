@@ -6,7 +6,9 @@ import { assertCapabilities, DataUnavailable, type Capabilities } from "../inter
 import {
   contentService,
   ContentServiceError,
+  GroupAlreadyResolved,
   type FaqInput,
+  type GroupAnswer,
 } from "../internal/privileged/content-service";
 import { actingUserFor } from "./acting-user";
 
@@ -28,7 +30,10 @@ export const freshFaqChanges = Object.freeze({
   splitFaq: sensitiveChangeFreshSeconds,
 });
 
-export type FaqChangeRefusalCode = ContentServiceError["code"] | "unavailable";
+/** How recent the code behind answering a question group with an FAQ must be, in seconds. */
+export const freshGroupAnswer = sensitiveChangeFreshSeconds;
+
+export type FaqChangeRefusalCode = ContentServiceError["code"] | "group_resolved" | "unavailable";
 
 /** A change the service or the data layer refused; the action maps the code to its message. */
 export class FaqChangeRefused extends Error {
@@ -45,6 +50,9 @@ async function change<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
+    if (error instanceof GroupAlreadyResolved) {
+      throw new FaqChangeRefused("group_resolved", error.message);
+    }
     if (error instanceof ContentServiceError) {
       throw new FaqChangeRefused(error.code, error.message);
     }
@@ -157,6 +165,52 @@ export function mergeFaq(
       requestId: options.requestId,
     }),
   );
+}
+
+/**
+ * Answers an open question group with a new FAQ, or a new version of an existing one at the
+ * version the editor opened, in one step: the group is resolved and the askers who can open the
+ * FAQ are told. Refused with "group_resolved" when another HR member resolved it first, and
+ * "conflict" when the FAQ changed since it was opened; nothing is written either way.
+ */
+export function answerGroup(
+  proof: FreshProof,
+  caps: Capabilities,
+  groupId: string,
+  answer: GroupAnswer,
+  options: { requestId: string },
+): Promise<GroupAnswered> {
+  const user = actorFor(proof, caps, freshGroupAnswer);
+  const faq = contentOf(answer.faq);
+  return change(() =>
+    contentService().answerGroup(
+      user,
+      groupId,
+      "faqId" in answer
+        ? { faqId: answer.faqId, version: answer.version, faq, reason: answer.reason }
+        : { faq },
+      { requestId: options.requestId },
+    ),
+  ).then((done) => ({
+    faqId: done.faqId,
+    version: done.version,
+    number: done.number,
+    reach: reachOf(done.told, done.notTold),
+  }));
+}
+
+/**
+ * Who was told, as HR may see it. The group's size is shown elsewhere, so a count of one to four
+ * on either side would give the other away: then only whether anyone wasn't told is said.
+ */
+export type GroupReach = { told: number; notTold: number } | { someNotTold: boolean };
+
+export type GroupAnswered = { faqId: string; version: number; number: number; reach: GroupReach };
+
+const smallCount = (count: number) => count >= 1 && count <= 4;
+
+function reachOf(told: number, notTold: number): GroupReach {
+  return smallCount(told) || smallCount(notTold) ? { someNotTold: notTold > 0 } : { told, notTold };
 }
 
 /** Moves some of an FAQ's phrasings to a new FAQ with its own question and answer. */

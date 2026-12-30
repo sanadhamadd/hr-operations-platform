@@ -230,16 +230,26 @@ async function answerStates(
   return states;
 }
 
-/** HR's list of question groups, most recently joined first, optionally of one state. */
+const groupIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * HR's list of question groups, most recently joined first, optionally of one state or the one
+ * group with `id`, in any state and however far down the list it is. An id that isn't a group's
+ * reads nothing.
+ */
 export async function questionGroups(
   caps: Capabilities,
-  filter: { state?: string } = {},
+  filter: { state?: string; id?: string } = {},
 ): Promise<QuestionGroupListing[]> {
   assertCapabilities(caps);
   if (!caps.isHr) throw new ReadRefused("Only HR may read question groups.");
   const query: Document = {};
   if (typeof filter.state === "string" && states.includes(filter.state)) {
     query.state = filter.state;
+  }
+  if (filter.id !== undefined) {
+    if (typeof filter.id !== "string" || !groupIdPattern.test(filter.id)) return [];
+    query._id = filter.id;
   }
   return readAccessData(async () => {
     const groups = await collection(collections.questionGroups)

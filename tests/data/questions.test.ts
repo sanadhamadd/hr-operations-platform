@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { buildAnswer } from "@/lib/data/access/answers";
 import { staleAnswerCounts } from "@/lib/data/access/faqs";
@@ -310,11 +310,23 @@ describe("closing a group without an FAQ", () => {
     expect(await groupOf(groupId)).toMatchObject({ state: "resolved" });
   });
 
-  it("removes the group's open key, so the same words open a new group", async () => {
+  it("removes the group's open key and tells nobody", async () => {
     const groupId = await openGroup();
+    const events = root.collection(collections.questionEvents);
+    const before = await events.countDocuments();
     expect(await root.collection(collections.openKeys).countDocuments({ groupId })).toBe(1);
-    await closeWith(groupId, "Not something HR answers");
+    const reason = `Not something HR answers ${randomUUID()}`;
+    await closeWith(groupId, reason);
     expect(await root.collection(collections.openKeys).countDocuments({ groupId })).toBe(0);
+    expect(await events.countDocuments()).toBe(before);
+    // The reason is in the audit envelope's own field and nowhere else.
+    const audits = await root
+      .collection(collections.auditEvents)
+      .find({ "target.id": groupId })
+      .toArray();
+    expect(audits.map((audit) => audit.reason)).toEqual([reason]);
+    const elsewhere = audits.map((audit) => JSON.stringify({ ...audit, reason: null }));
+    expect(elsewhere.join("")).not.toContain(reason);
   });
 
   /** A proof as requireHrAction issues one, `age` seconds old, in the registry it checks. */
@@ -1456,6 +1468,89 @@ describe("small groups", () => {
         count >= 5 ? { count, countBand: "5_or_more" } : { count: null, countBand: "under_5" },
       );
     }
+  });
+});
+
+describe("one question group by its id", () => {
+  it("finds a group past the list's limit, in any state, with the same banding", async () => {
+    const caps = await capsFor(sessionFor(hr.authUserId));
+    const at = new Date(Date.now() - 365 * 86_400_000);
+    const far = randomUUID();
+    const small = randomUUID();
+    // Newer groups fill the list, so both of these fall past its limit; they go afterwards, so
+    // no later test's group is pushed off the list.
+    const fillers = Array.from({ length: 201 }, () => randomUUID());
+    onTestFinished(async () => {
+      await root
+        .collection<Document>(collections.questionGroups)
+        .deleteMany({ _id: { $in: [...fillers, far, small] as never[] } });
+    });
+    await root.collection<Document>(collections.questionGroups).insertMany([
+      ...fillers.map((fillerId) => ({
+        _id: fillerId as never,
+        state: "open",
+        count: 5,
+        representativeId: randomUUID(),
+        createdOn: new Date(),
+        updatedOn: new Date(Date.now() + 120_000),
+      })),
+      {
+        _id: far as never,
+        state: "resolved",
+        count: 7,
+        representativeId: randomUUID(),
+        createdOn: at,
+        updatedOn: at,
+        resolvedAt: at,
+        resolvedBy: randomUUID(),
+      },
+      {
+        _id: small as never,
+        state: "open",
+        count: 3,
+        representativeId: randomUUID(),
+        createdOn: at,
+        updatedOn: at,
+      },
+    ]);
+    const listed = (await questionGroups(caps)).map((group) => group.id);
+    expect(listed).not.toContain(far);
+    expect(listed).not.toContain(small);
+
+    expect(await questionGroups(caps, { id: far })).toEqual([
+      expect.objectContaining({ id: far, state: "resolved", count: 7, countBand: "5_or_more" }),
+    ]);
+    expect(await questionGroups(caps, { id: small })).toEqual([
+      expect.objectContaining({ id: small, state: "open", count: null, countBand: "under_5" }),
+    ]);
+    expect(await questionGroups(caps, { id: far, state: "open" })).toEqual([]);
+  });
+
+  it("reads nothing for an id that isn't a group's, and refuses a member", async () => {
+    const caps = await capsFor(sessionFor(hr.authUserId));
+    // A group exists, so a filter that matched everything would return it.
+    const present = randomUUID();
+    const at = new Date();
+    await root.collection<Document>(collections.questionGroups).insertOne({
+      _id: present as never,
+      state: "open",
+      count: 5,
+      representativeId: randomUUID(),
+      createdOn: at,
+      updatedOn: at,
+    });
+    onTestFinished(async () => {
+      await root
+        .collection<Document>(collections.questionGroups)
+        .deleteOne({ _id: present as never });
+    });
+    expect(await questionGroups(caps, { id: present })).toHaveLength(1);
+    for (const id of ["", "not-a-group", { $ne: "" } as never, randomUUID()]) {
+      expect(await questionGroups(caps, { id })).toEqual([]);
+    }
+    await expect(
+      questionGroups(await capsFor(sessionFor(employee.authUserId)), { id: randomUUID() }),
+    ).rejects.toMatchObject({ name: "ReadRefused" });
   });
 });
 

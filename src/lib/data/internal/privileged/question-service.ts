@@ -9,16 +9,15 @@ import {
   normalisedQuestion,
   type Grouping,
 } from "@/lib/matching/grouping";
+import { textProblem } from "@/lib/forms/fields";
 
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
-import { textProblem } from "@/lib/forms/fields";
-
 import { isVectorOf, type Embedder } from "../embeddings";
 import { questionLimits, questionTextRetentionDays } from "../migrations/0017-questions";
 import { answerRecordLimits } from "../migrations/0020-answer-records";
 import type { ActingUser } from "./people-service";
-import { resolveOpenGroup } from "./resolve-group";
+import { groupIdPattern, resolveOpenGroup } from "./resolve-group";
 import { auditActor, currentPeople, toObjectId, userIdPattern, type Actor } from "./rules";
 import {
   inQuestionTransaction,
@@ -735,7 +734,7 @@ export function createQuestionService({
     },
 
     async resolveGroup(user, groupId, options) {
-      if (typeof groupId !== "string" || !uuidPattern.test(groupId)) {
+      if (typeof groupId !== "string" || !groupIdPattern.test(groupId)) {
         return fail("invalid_input", "The group id is not a valid id.");
       }
       const requestId = options?.requestId;
