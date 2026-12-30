@@ -213,6 +213,7 @@ describe("the provisioner under plain Node", () => {
         "createProvisioner",
         "createProvisionerWithTestHooks",
         "openProvisioner",
+        "setupRefusal",
         "provisionerUser",
       ]
         .sort()
