@@ -182,6 +182,52 @@ describe("privileged credential isolation", () => {
     }
   });
 
+  it("keeps the notifier's connection string to setup, the client's refusal and the notifier", () => {
+    // run-setup.ts writes it into .env.data; the application's client names it only to refuse it;
+    // only files under the notifier's own folder may read it. The notifier's task pins its one
+    // reader itself.
+    const notifierFolder = join("src", "lib", "data", "internal", "notifier") + sep;
+    const readers = allFiles.filter((path) =>
+      readFileSync(path, "utf8").includes("MONGODB_NOTIFIER_URL"),
+    );
+    expect(
+      readers.filter(
+        (path) =>
+          !path.startsWith(notifierFolder) &&
+          path !== join("src", "lib", "data", "internal", "client.ts") &&
+          path !== join("src", "lib", "data", "internal", "run-setup.ts"),
+      ),
+    ).toEqual([]);
+    expect(readers).toContain(join("src", "lib", "data", "internal", "run-setup.ts"));
+    expect(readers).toContain(join("src", "lib", "data", "internal", "client.ts"));
+  });
+
+  it("keeps the three web services' connection strings to setup until each service reads its own", () => {
+    // run-setup.ts writes them into .env.local; each later gains exactly its one service file.
+    for (const name of [
+      "MONGODB_NOTICES_URL",
+      "MONGODB_SUGGESTIONS_URL",
+      "MONGODB_ACCESS_LOG_URL",
+    ]) {
+      const readers = allFiles.filter((path) => readFileSync(path, "utf8").includes(name));
+      expect(readers.sort(), name).toEqual([
+        join("src", "lib", "data", "internal", "run-setup.ts"),
+      ]);
+    }
+  });
+
+  it("keeps the four new users' passwords to setup", () => {
+    for (const name of [
+      "MONGODB_NOTIFIER_PASSWORD",
+      "MONGODB_NOTICES_PASSWORD",
+      "MONGODB_SUGGESTIONS_PASSWORD",
+      "MONGODB_ACCESS_LOG_PASSWORD",
+    ]) {
+      const readers = allFiles.filter((path) => readFileSync(path, "utf8").includes(name));
+      expect(readers, name).toEqual([join("src", "lib", "data", "internal", "run-setup.ts")]);
+    }
+  });
+
   it("keeps the migration user's password to setup and the reconciliation check", () => {
     // run-setup.ts creates the migration user; the reconciliation check signs in as it to read audit
     // events, held to reading by its source pin and recording.

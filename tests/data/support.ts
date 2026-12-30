@@ -47,7 +47,11 @@ export type TestUser =
   | "questions"
   | "requests"
   | "forms"
-  | "retention";
+  | "retention"
+  | "notifier"
+  | "notices"
+  | "suggestions"
+  | "accessLog";
 
 export type TestDatabase = {
   name: string;
@@ -119,6 +123,10 @@ export async function createTestDatabase(
   const requestsPassword = randomBytes(18).toString("base64url");
   const formsPassword = randomBytes(18).toString("base64url");
   const retentionPassword = randomBytes(18).toString("base64url");
+  const notifierPassword = randomBytes(18).toString("base64url");
+  const noticesPassword = randomBytes(18).toString("base64url");
+  const suggestionsPassword = randomBytes(18).toString("base64url");
+  const accessLogPassword = randomBytes(18).toString("base64url");
 
   try {
     await setUpDatabase({
@@ -134,6 +142,10 @@ export async function createTestDatabase(
       requestsPassword,
       formsPassword,
       retentionPassword,
+      notifierPassword,
+      noticesPassword,
+      suggestionsPassword,
+      accessLogPassword,
       migrations: options.migrations,
     });
   } catch (error) {
@@ -184,6 +196,22 @@ export async function createTestDatabase(
     username: userNames.retention,
     password: retentionPassword,
   });
+  const notifierClient = createUserClient(rootUrl, name, {
+    username: userNames.notifier,
+    password: notifierPassword,
+  });
+  const noticesClient = createUserClient(rootUrl, name, {
+    username: userNames.notices,
+    password: noticesPassword,
+  });
+  const suggestionsClient = createUserClient(rootUrl, name, {
+    username: userNames.suggestions,
+    password: suggestionsPassword,
+  });
+  const accessLogClient = createUserClient(rootUrl, name, {
+    username: userNames.accessLog,
+    password: accessLogPassword,
+  });
 
   provisionerClients.set(name, provisionerClient);
   const extraClients: MongoClient[] = [];
@@ -199,6 +227,10 @@ export async function createTestDatabase(
     requests: requestsClient,
     forms: formsClient,
     retention: retentionClient,
+    notifier: notifierClient,
+    notices: noticesClient,
+    suggestions: suggestionsClient,
+    accessLog: accessLogClient,
   };
   const expected: Record<TestUser, AuthenticatedUser> = {
     root: rootUser(rootUrl),
@@ -212,6 +244,10 @@ export async function createTestDatabase(
     requests: { user: userNames.requests, db: name },
     forms: { user: userNames.forms, db: name },
     retention: { user: userNames.retention, db: name },
+    notifier: { user: userNames.notifier, db: name },
+    notices: { user: userNames.notices, db: name },
+    suggestions: { user: userNames.suggestions, db: name },
+    accessLog: { user: userNames.accessLog, db: name },
   };
 
   return {
@@ -230,6 +266,10 @@ export async function createTestDatabase(
         requests: requestsPassword,
         forms: formsPassword,
         retention: retentionPassword,
+        notifier: notifierPassword,
+        notices: noticesPassword,
+        suggestions: suggestionsPassword,
+        accessLog: accessLogPassword,
       };
       const client = createUserClient(rootUrl, name, {
         username: expected[user].user,
@@ -260,6 +300,10 @@ export async function createTestDatabase(
           requestsClient,
           formsClient,
           retentionClient,
+          notifierClient,
+          noticesClient,
+          suggestionsClient,
+          accessLogClient,
           ...extraClients,
         ].map((client) => client.close()),
       );

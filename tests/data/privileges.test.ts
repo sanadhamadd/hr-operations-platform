@@ -14,6 +14,10 @@ import {
   requestsRole,
   formPublisherRole,
   retentionRole,
+  notifierRole,
+  noticesRole,
+  suggestionsRole,
+  accessLogRole,
   roleSpecs,
 } from "@/lib/data/internal/security/roles";
 import { userNames } from "@/lib/data/internal/setup";
@@ -85,6 +89,18 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("requestAnswers", ["find"]),
       on("requestDecisions", ["find"]),
       on("requestNotes", ["find"]),
+      // Read through the notice access module: each member's own notices and read marks. The
+      // notifier's and retention's state, for HR's banners. The outboxes stay unreadable.
+      on("notifications", ["find"]),
+      on("notificationReads", ["find"]),
+      on("notifierState", ["find"]),
+      on("retentionState", ["find"]),
+      // The access log and FAQ suggestions, through their access modules. The suggestion
+      // counters are not readable.
+      on("accessEvents", ["find"]),
+      on("faqSuggestions", ["find"]),
+      on("faqSuggestionTexts", ["find"]),
+      on("faqSuggestionWithdrawals", ["find"]),
     ],
     hrPeopleAdmin: [
       on("auditEvents", ["insert"]),
@@ -198,6 +214,18 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("policies", ["find", "insert", "update"]),
       // Insert and read only: a published version can never be changed or removed.
       on("policyVersions", ["find", "insert"]),
+      // Answering a question group: read and resolve the group once, remove its open key (the
+      // role's only removal), read its askers, and write the question event.
+      on("questionGroups", ["find", "update"]),
+      on("openKeys", ["find", "remove"]),
+      on("questions", ["find"]),
+      on("questionTexts", ["find"]),
+      on("questionEvents", ["insert"]),
+      // Deciding an FAQ suggestion: record the decision and HR's note; a withdrawal refuses it.
+      on("faqSuggestions", ["find", "update"]),
+      on("faqSuggestionTexts", ["find", "update"]),
+      on("faqSuggestionWithdrawals", ["find"]),
+      on("suggestionEvents", ["insert"]),
     ],
     // Reads content and follows the outbox; writes only the chunks and its own state.
     hrIndexer: [
@@ -257,6 +285,34 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("requestRecords", ["find"]),
       on("requests", ["find"]),
     ],
+    // Follows the three outboxes and inserts notices; reads recipients and the retention record;
+    // writes only notices and its own state. No answers, notes, words, suggestions or read marks.
+    hrNotifier: [
+      on("memberships", ["find"]),
+      on("notifications", ["insert"]),
+      on("notifierState", ["find", "insert", "update"]),
+      on("people", ["find"]),
+      on("questionEvents", ["changeStream", "find"]),
+      on("requestEvents", ["changeStream", "find"]),
+      on("requests", ["find"]),
+      on("retentionState", ["find"]),
+      on("suggestionEvents", ["changeStream", "find"]),
+    ],
+    // Reads notices to check the recipient; marks are inserted, never read back or changed.
+    hrNotices: [on("notificationReads", ["insert"]), on("notifications", ["find"])],
+    // Adds suggestions, words and withdrawals; never updates an outline or reads words back.
+    hrSuggestions: [
+      on("auditEvents", ["insert"]),
+      on("faqSuggestionTexts", ["insert"]),
+      on("faqSuggestionWithdrawals", ["find", "insert"]),
+      on("faqSuggestions", ["find", "insert"]),
+      on("faqs", ["find"]),
+      on("memberships", ["find"]),
+      on("people", ["find"]),
+      on("suggestionCounts", ["find", "insert", "update"]),
+    ],
+    // Insert only: entries can't be read, changed or removed through it.
+    hrAccessLog: [on("accessEvents", ["insert"])],
   };
 }
 
@@ -336,6 +392,10 @@ describe("custom roles", () => {
         userNames.requests,
         userNames.forms,
         userNames.retention,
+        userNames.notifier,
+        userNames.notices,
+        userNames.suggestions,
+        userNames.accessLog,
       ],
     });
     const roles = Object.fromEntries(
@@ -353,6 +413,10 @@ describe("custom roles", () => {
       [userNames.requests]: [{ role: requestsRole.name, db: db.name }],
       [userNames.forms]: [{ role: formPublisherRole.name, db: db.name }],
       [userNames.retention]: [{ role: retentionRole.name, db: db.name }],
+      [userNames.notifier]: [{ role: notifierRole.name, db: db.name }],
+      [userNames.notices]: [{ role: noticesRole.name, db: db.name }],
+      [userNames.suggestions]: [{ role: suggestionsRole.name, db: db.name }],
+      [userNames.accessLog]: [{ role: accessLogRole.name, db: db.name }],
     });
   });
 
@@ -371,6 +435,201 @@ describe("custom roles", () => {
       ["hrIndexer", collections.knowledgeChunks],
       ["hrIndexer", collections.indexerState],
     ]);
+  });
+});
+
+/** Which roles hold a grant with any of `actions` on any of `names` (or the whole database). */
+function grantHolders(names: readonly string[], actions: readonly string[]): [string, string][] {
+  const found: [string, string][] = [];
+  for (const spec of roleSpecs) {
+    for (const grant of spec.grants) {
+      const on = grant.collection === null || names.includes(grant.collection);
+      if (on && grant.actions.some((action) => actions.includes(action))) {
+        found.push([spec.name, grant.collection ?? ""]);
+      }
+    }
+  }
+  return found.sort();
+}
+
+const writes = ["insert", "update", "remove"];
+
+describe("the notice, suggestion and access-log roles", () => {
+  it("let only the notifier watch the request, question and suggestion outboxes", () => {
+    expect(
+      grantHolders(
+        [collections.requestEvents, collections.questionEvents, collections.suggestionEvents],
+        ["changeStream"],
+      ),
+    ).toEqual([
+      ["hrNotifier", collections.questionEvents],
+      ["hrNotifier", collections.requestEvents],
+      ["hrNotifier", collections.suggestionEvents],
+    ]);
+  });
+
+  it("let only the notifier insert notices, and no role change or remove one", () => {
+    expect(grantHolders([collections.notifications], writes)).toEqual([
+      ["hrNotifier", collections.notifications],
+    ]);
+    expect(
+      grantHolders(
+        [collections.notifications, collections.notificationReads],
+        ["update", "remove"],
+      ),
+    ).toEqual([]);
+    expect(grantHolders([collections.notificationReads], writes)).toEqual([
+      ["hrNotices", collections.notificationReads],
+    ]);
+  });
+
+  it("keep the notifier off answers, notes, question words, suggestions and read marks", () => {
+    const kept = [
+      collections.requestAnswers,
+      collections.requestNotes,
+      collections.requestDecisions,
+      collections.questionTexts,
+      collections.questions,
+      collections.faqSuggestions,
+      collections.faqSuggestionTexts,
+      collections.notificationReads,
+      collections.auditEvents,
+    ];
+    expect(
+      notifierRole.grants.filter(
+        (g) => g.collection === null || (kept as string[]).includes(g.collection),
+      ),
+    ).toEqual([]);
+  });
+
+  it("let only the access-log role write the access log, and no role change or remove an entry", () => {
+    expect(grantHolders([collections.accessEvents], writes)).toEqual([
+      ["hrAccessLog", collections.accessEvents],
+    ]);
+  });
+
+  it("let only the suggestion and content roles write suggestions, and the suggestion role update no outline", () => {
+    const suggestionData = [
+      collections.faqSuggestions,
+      collections.faqSuggestionTexts,
+      collections.faqSuggestionWithdrawals,
+      collections.suggestionCounts,
+    ];
+    expect([...new Set(grantHolders(suggestionData, writes).map(([name]) => name))].sort()).toEqual(
+      ["hrContentAdmin", "hrSuggestions"],
+    );
+    const updates = suggestionsRole.grants.filter((g) => g.actions.includes("update"));
+    expect(updates.map((g) => g.collection)).toEqual([collections.suggestionCounts]);
+    expect(suggestionsRole.grants.some((g) => g.collection === collections.dailyCounts)).toBe(
+      false,
+    );
+  });
+
+  it("give no new or widened role any grant on enrolment grants, their uses, factor trust or expiry uses", () => {
+    const guarded: string[] = [
+      collections.enrolmentGrants,
+      collections.enrolmentGrantUses,
+      collections.factorTrust,
+      collections.passwordExpiryUses,
+    ];
+    const on = (spec: {
+      grants: readonly { collection: string | null; actions: readonly string[] }[];
+    }) =>
+      spec.grants
+        .filter((g) => g.collection === null || guarded.includes(g.collection))
+        .map((g) => [g.collection, [...g.actions].sort()]);
+    for (const spec of [
+      notifierRole,
+      noticesRole,
+      suggestionsRole,
+      accessLogRole,
+      contentAdminRole,
+    ]) {
+      expect(on(spec), spec.name).toEqual([]);
+    }
+    // The application role read these before; its new grants add nothing to them.
+    expect(on(appRole).sort()).toEqual(guarded.map((name) => [name, ["find"]]).sort());
+  });
+});
+
+describe("the notifier user", () => {
+  let notifier: Db;
+  beforeAll(async () => {
+    notifier = await db.as("notifier");
+  });
+
+  it.each([
+    collections.requestAnswers,
+    collections.requestNotes,
+    collections.questionTexts,
+    collections.faqSuggestions,
+    collections.faqSuggestionTexts,
+    collections.notificationReads,
+    collections.accessEvents,
+  ])("cannot read %s", async (name) => {
+    await expect(notifier.collection(name).findOne({})).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot change or remove a notice", async () => {
+    const notices = notifier.collection(collections.notifications);
+    await expect(notices.updateOne({}, { $set: { kind: "x" } })).rejects.toMatchObject(
+      unauthorized,
+    );
+    await expect(notices.deleteOne({})).rejects.toMatchObject(unauthorized);
+    await expect(notices.findOne({})).rejects.toMatchObject(unauthorized);
+  });
+
+  it("cannot write an outbox", async () => {
+    for (const name of [
+      collections.requestEvents,
+      collections.questionEvents,
+      collections.suggestionEvents,
+    ]) {
+      await expect(notifier.collection(name).insertOne({})).rejects.toMatchObject(unauthorized);
+      await expect(notifier.collection(name).deleteOne({})).rejects.toMatchObject(unauthorized);
+    }
+  });
+});
+
+describe("the notices, suggestions and access-log users", () => {
+  it("the notices user cannot read read marks or change a notice", async () => {
+    const notices = await db.as("notices");
+    await expect(
+      notices.collection(collections.notificationReads).findOne({}),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(
+      notices.collection(collections.notifications).updateOne({}, { $set: { kind: "x" } }),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(notices.collection(collections.notifications).insertOne({})).rejects.toMatchObject(
+      unauthorized,
+    );
+  });
+
+  it("the suggestions user cannot decide a suggestion, read its words or touch the shared limits", async () => {
+    const suggestions = await db.as("suggestions");
+    await expect(
+      suggestions
+        .collection(collections.faqSuggestions)
+        .updateOne({}, { $set: { state: "approved" } }),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(
+      suggestions.collection(collections.faqSuggestionTexts).findOne({}),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(suggestions.collection(collections.dailyCounts).findOne({})).rejects.toMatchObject(
+      unauthorized,
+    );
+    await expect(
+      suggestions.collection(collections.faqs).updateOne({}, { $set: { status: "x" } }),
+    ).rejects.toMatchObject(unauthorized);
+  });
+
+  it("the access-log user cannot read, change or remove an entry", async () => {
+    const log = (await db.as("accessLog")).collection(collections.accessEvents);
+    await expect(log.findOne({})).rejects.toMatchObject(unauthorized);
+    await expect(log.updateOne({}, { $set: { at: new Date() } })).rejects.toMatchObject(
+      unauthorized,
+    );
+    await expect(log.deleteOne({})).rejects.toMatchObject(unauthorized);
   });
 });
 
@@ -497,6 +756,8 @@ describe("the question collections", () => {
       await expect(
         as.collection(name).updateOne({}, { $set: { x: 1 } }, { upsert: true }),
       ).rejects.toMatchObject(unauthorized);
+      // Answering a group removes its open key: the content admin's only removal.
+      if (user === "contentAdmin" && name === collections.openKeys) continue;
       await expect(as.collection(name).deleteOne({})).rejects.toMatchObject(unauthorized);
     }
   });

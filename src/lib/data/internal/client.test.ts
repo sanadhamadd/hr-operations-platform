@@ -38,7 +38,12 @@ describe("getDatabase", () => {
   });
 
   it("refuses to start with any command-line connection string", () => {
-    for (const name of ["MONGODB_INDEXER_URL", "MONGODB_FORMS_URL", "MONGODB_RETENTION_URL"]) {
+    for (const name of [
+      "MONGODB_INDEXER_URL",
+      "MONGODB_FORMS_URL",
+      "MONGODB_RETENTION_URL",
+      "MONGODB_NOTIFIER_URL",
+    ]) {
       const env = {
         ...settings(27106, "cache_f"),
         [name]: "mongodb://user:secret@127.0.0.1:27106/",

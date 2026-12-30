@@ -30,9 +30,10 @@ export type Privilege = { resource: { db: string; collection: string }; actions:
 
 /**
  * The application role only reads: people, organisation, memberships, permissions and audit
- * history. It writes nothing, audit events included, since change history comes only from the
- * people admin and the provisioner. It cannot touch the organisation guards, change schema or
- * indexes, or reach the migration records, example data or other databases.
+ * history, and each member's notices and suggestions. It writes nothing, audit events included,
+ * since change history comes only from the people admin and the provisioner. It cannot touch the
+ * organisation guards, change schema or indexes, or reach the migration records, example data or
+ * other databases.
  */
 export const appRole: RoleSpec = {
   name: "hrApp",
@@ -74,6 +75,19 @@ export const appRole: RoleSpec = {
       collections.requestAnswers,
       collections.requestDecisions,
       collections.requestNotes,
+      // A member's own notices and read marks, for the bell and the notifications page; the
+      // notifier's and the retention command's state, for HR's banners. The outboxes stay
+      // unreadable.
+      collections.notifications,
+      collections.notificationReads,
+      collections.notifierState,
+      collections.retentionState,
+      // The access log, for HR's "Viewed by"; FAQ suggestions, their words and withdrawals, for
+      // the suggester's list and HR's queue. The suggestion counters are not readable.
+      collections.accessEvents,
+      collections.faqSuggestions,
+      collections.faqSuggestionTexts,
+      collections.faqSuggestionWithdrawals,
     ].map((collection): Grant => ({ collection, actions: ["find"] })),
   ],
 };
@@ -83,7 +97,9 @@ export const appRole: RoleSpec = {
  * acting user's membership and person to check them inside each transaction. Published policy
  * versions and FAQ versions are snapshots it may insert but never update or remove, so history
  * cannot change; it updates only the policy and FAQ documents. It appends audit events and outbox
- * records and removes nothing.
+ * records. Answering a question group with an FAQ resolves the group, reads its askers and writes a
+ * question event; deciding an FAQ suggestion records the decision and writes a suggestion event.
+ * Its only removal is a resolved group's open key.
  */
 export const contentAdminRole: RoleSpec = {
   name: "hrContentAdmin",
@@ -101,6 +117,18 @@ export const contentAdminRole: RoleSpec = {
     { collection: collections.people, actions: ["find"] },
     // To check that a form an FAQ links to exists and takes requests; it never writes a form.
     { collection: collections.forms, actions: ["find"] },
+    // Answering a question group: the group is read and resolved once, its open key removed, and
+    // its askers read (who asked, and whether their words are still kept) to name in the event.
+    { collection: collections.questionGroups, actions: ["find", "update"] },
+    { collection: collections.openKeys, actions: ["find", "remove"] },
+    { collection: collections.questions, actions: ["find"] },
+    { collection: collections.questionTexts, actions: ["find"] },
+    { collection: collections.questionEvents, actions: ["insert"] },
+    // Deciding an FAQ suggestion: the outline and HR's note are updated; a withdrawal refuses it.
+    { collection: collections.faqSuggestions, actions: ["find", "update"] },
+    { collection: collections.faqSuggestionTexts, actions: ["find", "update"] },
+    { collection: collections.faqSuggestionWithdrawals, actions: ["find"] },
+    { collection: collections.suggestionEvents, actions: ["insert"] },
   ],
 };
 
@@ -303,6 +331,72 @@ export const indexerRole: RoleSpec = {
   ],
 };
 
+/**
+ * The notifier, a command-line process beside the application: it follows the request, question and
+ * suggestion outboxes and writes notices. It reads requests, people and memberships to find
+ * recipients (its people reads are held to the fields it decides on by the notifier's own test,
+ * since a role can't limit fields), and the retention command's record of what it removed, for the
+ * gap check. It inserts notices and never changes or removes one; its only other writes are its own
+ * place, heartbeat and dead letters. It reads no answers, notes, question words, suggestions or
+ * read marks.
+ */
+export const notifierRole: RoleSpec = {
+  name: "hrNotifier",
+  grants: [
+    { collection: collections.requestEvents, actions: ["find", "changeStream"] },
+    { collection: collections.questionEvents, actions: ["find", "changeStream"] },
+    { collection: collections.suggestionEvents, actions: ["find", "changeStream"] },
+    { collection: collections.requests, actions: ["find"] },
+    { collection: collections.people, actions: ["find"] },
+    { collection: collections.memberships, actions: ["find"] },
+    { collection: collections.notifications, actions: ["insert"] },
+    { collection: collections.notifierState, actions: ["find", "insert", "update"] },
+    { collection: collections.retentionState, actions: ["find"] },
+  ],
+};
+
+/**
+ * The notification service's login: it reads notices to check the recipient and inserts read
+ * marks. It can't make, change or remove a notice, and can't read the marks: marking all read
+ * inserts and ignores the ones that exist.
+ */
+export const noticesRole: RoleSpec = {
+  name: "hrNotices",
+  grants: [
+    { collection: collections.notifications, actions: ["find"] },
+    { collection: collections.notificationReads, actions: ["insert"] },
+  ],
+};
+
+/**
+ * The suggestion service's login: it adds FAQ suggestions, their words and withdrawals, and counts
+ * each person's suggestions in its own counter. It has no update on a suggestion, so it can't
+ * record a decision; it reads FAQs, memberships and people but changes none, never reads anyone's
+ * words back, and has nothing on the shared daily limits.
+ */
+export const suggestionsRole: RoleSpec = {
+  name: "hrSuggestions",
+  grants: [
+    { collection: collections.faqs, actions: ["find"] },
+    { collection: collections.memberships, actions: ["find"] },
+    { collection: collections.people, actions: ["find"] },
+    { collection: collections.faqSuggestions, actions: ["find", "insert"] },
+    { collection: collections.faqSuggestionTexts, actions: ["insert"] },
+    { collection: collections.faqSuggestionWithdrawals, actions: ["find", "insert"] },
+    { collection: collections.suggestionCounts, actions: ["find", "insert", "update"] },
+    { collection: collections.auditEvents, actions: ["insert"] },
+  ],
+};
+
+/**
+ * The access log's login: insert only, so it adds entries but can't read, change or remove one.
+ * Entry ids are random, so a false entry can't block a true one.
+ */
+export const accessLogRole: RoleSpec = {
+  name: "hrAccessLog",
+  grants: [{ collection: collections.accessEvents, actions: ["insert"] }],
+};
+
 export const roleSpecs: readonly RoleSpec[] = [
   appRole,
   peopleAdminRole,
@@ -314,6 +408,10 @@ export const roleSpecs: readonly RoleSpec[] = [
   requestsRole,
   formPublisherRole,
   retentionRole,
+  notifierRole,
+  noticesRole,
+  suggestionsRole,
+  accessLogRole,
 ];
 
 /** The privileges a role spec grants in `database`, in MongoDB's own format, sorted. */

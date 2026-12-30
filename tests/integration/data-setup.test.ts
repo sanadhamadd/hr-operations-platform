@@ -46,20 +46,24 @@ describe("npm run data:setup", () => {
     const { output, mode, settings } = setUp(database);
 
     expect(output).toMatch(new RegExp(`Set up ${database}: .*migrations [0-9, ]+ applied`));
-    // The provisioner's, the indexer's, the form publisher's and the retention command's URLs are
-    // for the suite's fixtures and commands; global-setup copies only named keys to the app, and
-    // never these.
+    // The provisioner's, the indexer's, the notifier's, the form publisher's and the retention
+    // command's URLs are for the suite's fixtures and commands; global-setup copies only named keys
+    // to the app, and never these.
     expect(Object.keys(settings).sort()).toEqual([
+      "accessLogUrl",
       "appUrl",
       "contentAdminUrl",
       "database",
       "formsUrl",
       "indexerUrl",
+      "noticesUrl",
+      "notifierUrl",
       "peopleAdminUrl",
       "provisionerUrl",
       "questionsUrl",
       "requestsUrl",
       "retentionUrl",
+      "suggestionsUrl",
     ]);
     expect(mode & 0o777).toBe(0o600);
     // No connection string, and so no password, reaches the output.
