@@ -2,10 +2,19 @@ import "server-only";
 
 import type { Document, ObjectId } from "mongodb";
 
+import { assertFreshProof, sensitiveChangeFreshSeconds, type FreshProof } from "@/lib/auth/session";
+
 import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
-import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
+import {
+  assertCapabilities,
+  DataUnavailable,
+  readAccessData,
+  type Capabilities,
+} from "../internal/policy";
 import { banded, underFive } from "../internal/analytics/banding";
+import { questionService, QuestionServiceError } from "../internal/privileged/question-service";
+import { actingUserFor } from "./acting-user";
 import { readerAudiences } from "./audiences";
 import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
@@ -303,6 +312,55 @@ async function representatives(groups: Document[]): Promise<Map<string, string>>
     if (!found.has(groupId)) found.set(groupId, String(text.text));
   }
   return found;
+}
+
+/** How recent the code behind closing a question group must be, in seconds. */
+export const freshGroupClose = sensitiveChangeFreshSeconds;
+
+export type GroupCloseRefusalCode = QuestionServiceError["code"] | "unavailable";
+
+/** A close the service or the data layer refused; the action maps the code to its message. */
+export class GroupCloseRefused extends Error {
+  constructor(
+    readonly code: GroupCloseRefusalCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "GroupCloseRefused";
+  }
+}
+
+/**
+ * HR closes an open question group without an FAQ, giving a reason, which the audit event keeps.
+ * Nobody is told. Needs a recent code; refused with "conflict" when the group was already
+ * resolved.
+ */
+export async function closeGroup(
+  proof: FreshProof,
+  caps: Capabilities,
+  groupId: string,
+  reason: string,
+  options: { requestId: string },
+): Promise<void> {
+  assertCapabilities(caps);
+  assertFreshProof(proof, caps, freshGroupClose);
+  if (!caps.isHr) {
+    throw new GroupCloseRefused("not_authorized", "Only HR members may close question groups.");
+  }
+  try {
+    await questionService().resolveGroup(actingUserFor(caps), groupId, {
+      reason,
+      requestId: options.requestId,
+    });
+  } catch (error) {
+    if (error instanceof QuestionServiceError) {
+      throw new GroupCloseRefused(error.code, error.message);
+    }
+    if (error instanceof DataUnavailable) {
+      throw new GroupCloseRefused("unavailable", "The records could not be reached.");
+    }
+    throw error;
+  }
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
