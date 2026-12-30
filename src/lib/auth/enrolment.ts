@@ -103,13 +103,19 @@ export type VerifyResult =
 const svgPrefix = "data:image/svg+xml;utf-8,";
 
 /**
+ * An SVG document as Auth writes it: an optional XML declaration and comments, then the <svg>
+ * element. Nothing else may come first: no DOCTYPE, no processing instruction, no other element.
+ */
+const svgDocument = /^\s*(?:<\?xml\s[^<>?]*\?>\s*)?(?:<!--(?:(?!--)[\s\S])*-->\s*)*<svg[\s>]/;
+
+/**
  * The QR as an image source. The client hands back raw, unencoded SVG behind a data: prefix, which
  * a "#" in the markup would cut short; it is sent base64-encoded instead, and only ever as an image.
  */
 export function qrImageSource(qrCode: string): string | null {
   if (!qrCode.startsWith(svgPrefix)) return null;
   const svg = qrCode.slice(svgPrefix.length);
-  if (!svg.trimStart().startsWith("<svg")) return null;
+  if (!svgDocument.test(svg)) return null;
   return `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
 }
 

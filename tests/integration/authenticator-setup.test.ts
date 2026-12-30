@@ -139,6 +139,16 @@ async function confirm(member: TestUser, shown: string[] = []) {
 
 const hrAccess = async (browser: Browser) => keep(await browser.get("/api/admin/access")).status;
 
+/**
+ * The server log's lines naming a setup step that failed, to say which step broke when a start or
+ * verify isn't what was expected. They hold the step and an error name, never a code or key.
+ */
+const setupFailures = () =>
+  readFileSync(serverLogPath, "utf8")
+    .split("\n")
+    .filter((line) => /^Authenticator setup .+ failed: /.test(line))
+    .join("\n") || "no setup step logged a failure";
+
 /** Signs in with the password, lands on the setup page, and sets up an app with the code. */
 async function setUp(member: TestUser & { code: string }) {
   const browser = new Browser();
@@ -151,7 +161,7 @@ async function setUp(member: TestUser & { code: string }) {
   // Typed as people copy codes: in capitals, with spaces.
   const typed = ` ${member.code.toUpperCase().replace(/(.{8})/g, "$1 ")}`;
   const started = await post(browser, "startEnrolmentAction", typed, false);
-  expect(started.answer.kind).toBe("started");
+  expect(started.answer.kind, setupFailures()).toBe("started");
   expect(started.answer.qrImage).toMatch(/^data:image\/svg\+xml;base64,/);
   const factors = (await admin.auth.admin.mfa.listFactors({ userId: member.userId })).data;
   const unverified = factors?.factors.filter((factor) => factor.status === "unverified") ?? [];
@@ -163,7 +173,7 @@ async function setUp(member: TestUser & { code: string }) {
   };
 
   const verified = await post(browser, "verifyEnrolmentAction", await nextCode(factor));
-  expect(verified.answer.kind).toBe("verified");
+  expect(verified.answer.kind, setupFailures()).toBe("verified");
   expect(aalOf(browser.readSession() as never)).toBe("aal2");
   qrs.push(started.answer.qrImage ?? "");
   return { browser, factor, qrImage: started.answer.qrImage ?? "" };
