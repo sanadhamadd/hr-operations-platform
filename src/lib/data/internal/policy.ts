@@ -6,7 +6,7 @@ import { assertVerifiedSession, type VerifiedSession } from "@/lib/auth/verified
 
 import { getDatabase } from "./client";
 import { collections, passwordExpiryUseId } from "./collections";
-import { newestUse } from "./enrolment-uses";
+import { newestGrant, newestUse } from "./enrolment-uses";
 import { isHrRole } from "./roles";
 
 /*
@@ -396,8 +396,13 @@ async function awaitingOperator(
   const [factor, ...others] = session.verifiedFactors;
   if (!factor || others.length > 0 || factor.type !== "totp") return false;
   if ((trust?.trustedFactorIds ?? []).includes(factor.id)) return false;
-  const use = await newestUse(db, authUserId, new Date(), readTimeLimitMs);
-  if (!use || use.factorId !== factor.id) return false;
+  const now = new Date();
+  const [use, grant] = await Promise.all([
+    newestUse(db, authUserId, now, readTimeLimitMs),
+    newestGrant(db, authUserId, now, readTimeLimitMs),
+  ]);
+  // As confirm-enrolment requires: a newer code issued since the setup voids it.
+  if (!use || use.factorId !== factor.id || !grant || !grant._id.equals(use._id)) return false;
   const resetAt = trust?.resetAt;
   return !(resetAt instanceof Date) || use.usedAt > resetAt;
 }

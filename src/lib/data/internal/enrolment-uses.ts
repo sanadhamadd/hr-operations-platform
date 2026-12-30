@@ -23,6 +23,19 @@ export type StoredUse = { _id: ObjectId; authUserId: string; factorId: string; u
 
 const latest = { createdAt: -1, _id: -1 } as const;
 
+/** The account's newest grant at `now`, used or not, setting aside any dated ahead. */
+export function newestGrant(
+  db: Db,
+  authUserId: string,
+  now: Date,
+  maxTimeMS: number,
+): Promise<StoredGrant | null> {
+  const ahead = new Date(now.getTime() + grantClockToleranceMs);
+  return db
+    .collection<StoredGrant>(collections.enrolmentGrants)
+    .findOne({ authUserId, createdAt: { $lte: ahead } }, { sort: latest, maxTimeMS });
+}
+
 /**
  * The account's one counting grant at `now`, or null. Only the newest grant can count, as a newer
  * grant replaces an older one; it counts when it was created after the last reset, is unexpired
@@ -34,11 +47,8 @@ export async function countingGrant(
   now: Date,
   maxTimeMS: number,
 ): Promise<StoredGrant | null> {
-  const ahead = new Date(now.getTime() + grantClockToleranceMs);
   const [grant, trust] = await Promise.all([
-    db
-      .collection<StoredGrant>(collections.enrolmentGrants)
-      .findOne({ authUserId, createdAt: { $lte: ahead } }, { sort: latest, maxTimeMS }),
+    newestGrant(db, authUserId, now, maxTimeMS),
     db
       .collection<{ _id: string; resetAt?: unknown }>(collections.factorTrust)
       .findOne({ _id: authUserId }, { projection: { resetAt: 1 }, maxTimeMS }),

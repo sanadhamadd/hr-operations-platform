@@ -89,6 +89,7 @@ flag it, and HR can correct it and notify the employees affected.
 | `/auth/forgot-password`, `/auth/reset-password` | Public, then the reset link                                           | Ask for a password reset link, then choose a new password                                                                                             |
 | `/auth/set-password`                            | Invited user with a session                                           | Choose a password after an invitation                                                                                                                 |
 | `/auth/two-factor`                              | Signed-in member with an authenticator                                | Enter a code from the authenticator app                                                                                                               |
+| `/auth/enrol`                                   | Signed-in HR member with no authenticator yet                         | Set up an authenticator app with a one-time code; an operator then confirms it                                                                        |
 | `/access-denied`                                | Signed-in user                                                        | Explains why access was refused                                                                                                                       |
 | `/unavailable`                                  | Anyone                                                                | Shown when the database or the Auth server cannot be reached                                                                                          |
 | `/chat`                                         | Active member                                                         | Ask a question; answers come from HR's published FAQs                                                                                                 |
@@ -254,10 +255,14 @@ head of engineering) and the head of people. For anyone else, add the person fir
    **My Requests** shows it waiting for the manager.
 2. Sign in as the manager. **Approvals** lists the request; open it and approve or reject it, with
    a note.
-3. HR's step is at `/admin/requests`. HR pages need a second factor from an enrolled authenticator,
-   and every HR decision needs a code from the last five minutes. There is no page yet that takes
-   an enrolment code, so an HR member cannot finish enrolling through the application; the
-   integration tests enrol authenticators directly.
+3. HR's step is at `/admin/requests`. HR pages need a second factor from an authenticator an
+   operator has confirmed, and every HR decision needs a code from the last five minutes. Sign in
+   as the HR member: the application sends them to `/auth/enrol`. Enter the enrolment code
+   `create` printed, scan the QR code (or type the key) into an authenticator app, and enter its
+   code. Then confirm it with
+   `npm run auth:provision -- confirm-enrolment brin.brackley@example.com` in a terminal. As the
+   only HR member, they confirm their own setup with no `--operator`, recorded as a bootstrap.
+   They can then reload the page or sign in again to reach the HR pages.
 4. The requester can withdraw a waiting request from its page. The address change goes to HR only;
    no manager sees it.
 
@@ -273,6 +278,7 @@ npm run auth:provision -- grant <email>     # lets an HR member manage people; r
 npm run auth:provision -- disable <email> [--reassign-to <number>]  # blocks sign-in; enable undoes it
 npm run auth:provision -- reset-authenticator <email> [--operator <email>] [--expire-password]
 npm run auth:provision -- enrolment-grant <email> [--operator <email>]
+npm run auth:provision -- confirm-enrolment <email> [--operator <email>]  # in a terminal only
 ```
 
 `reset-authenticator` removes an HR member's authenticators and ends their sessions, keeping the
@@ -285,6 +291,15 @@ code, valid for four hours and shown only then: only its hash is stored. A newer
 older one. `enrolment-grant` is for an HR member with no trusted authenticator, such as one
 promoted to hr. `--operator` names the HR member who asked; it may be left out only when the
 member is the sole active HR member, and the change is then recorded as a bootstrap.
+`confirm-enrolment` is the step after a member has set up an authenticator on `/auth/enrol` with
+their code. It confirms only an account with no trusted authenticator and exactly one verified
+authenticator app, set up through the application with the account's newest code, after any reset,
+with the code used within two minutes of the authenticator's creation; anything else is refused
+and changes nothing. It shows what it found, then asks the operator to retype the email and answer
+yes; it has no flag to skip that and refuses when it isn't run in a terminal. As for a reset,
+`--operator` may be left out only by the sole active HR member, who then confirms their own setup
+as a bootstrap. `docs/runbook.md` says what to check first.
+
 On the application's password form, an HR member, or anyone with an authenticator, enters a code
 from the last five minutes before changing a password.
 
@@ -375,10 +390,12 @@ Supabase services and MongoDB, builds the application and runs the integration t
   accounts. The command line is still needed for the first account, for making someone an HR
   member, for granting or revoking people management, and for resetting an authenticator or
   issuing an enrolment code.
-- Enrolment codes are issued but not yet accepted: the page that takes one comes next. Only an HR
-  account the command line created as hr, which holds its first code, may set a first password
-  before enrolling. An HR account created before codes existed, with no authenticator, now has to
-  enrol first.
+- An operator confirms every new HR authenticator on the command line; nothing in the web
+  application can trust one. Only an HR account the command line created as hr, which holds its
+  first code, may set a first password before enrolling. An HR account created before codes
+  existed, with no authenticator, needs `enrolment-grant` for a code first.
+- The setup page's limit on wrong codes is per server instance and only slows typing: the code has
+  128 random bits.
 - No language model writes answers, and no external automation is integrated.
 - The application runs only locally. There is no hosted deployment.
 - Before HR members use a hosted project, review its Auth rate limits: sign-in, link verification
