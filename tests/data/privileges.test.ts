@@ -172,6 +172,11 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("requests", ["find"]),
       on("dailyCounts", ["find"]),
       on("requestEvents", ["find"]),
+      on("notifications", ["find"]),
+      on("notificationReads", ["find"]),
+      on("notifierState", ["find"]),
+      on("retentionState", ["find"]),
+      on("questionEvents", ["find"]),
     ],
     hrContentAdmin: [
       on("auditEvents", ["insert"]),

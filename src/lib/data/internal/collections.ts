@@ -164,6 +164,29 @@ export const collections = {
    * same transaction, for notices to follow later. Insert-only. Shard key: none.
    */
   requestEvents: "requestEvents",
+  /**
+   * One per notice: who it is for, its kind and what it names, by id only. Insert-only; its _id is
+   * a hash of what it is about and the recipient, so it is made once. Removed by a TTL 90 days after
+   * its event. Future shard key: { recipientId: "hashed" }, so a recipient's list is on one shard.
+   */
+  notifications: "notifications",
+  /**
+   * One per notice read, by its reader. Insert-only, removed with the notice. Future shard key:
+   * { recipientId: "hashed" }, beside the notices.
+   */
+  notificationReads: "notificationReads",
+  /**
+   * The notifier's own state: its place in each outbox, its heartbeat, and dead letters, which
+   * expire. A few documents and the dead letters. Shard key: none; stays unsharded.
+   */
+  notifierState: "notifierState",
+  /** The newest event time the retention command removed, per outbox. Shard key: none. */
+  retentionState: "retentionState",
+  /**
+   * The question outbox: one record per answered group, naming the askers to tell. Insert-only,
+   * removed by the retention command. Shard key: none.
+   */
+  questionEvents: "questionEvents",
   schemaMigrations: "schemaMigrations",
   schemaMigrationLocks: "schemaMigrationLocks",
 } as const;
@@ -205,6 +228,11 @@ export const applicationCollections: readonly string[] = [
   collections.requests,
   collections.dailyCounts,
   collections.requestEvents,
+  collections.notifications,
+  collections.notificationReads,
+  collections.notifierState,
+  collections.retentionState,
+  collections.questionEvents,
 ];
 
 /**

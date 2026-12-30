@@ -24,6 +24,8 @@ import { formsAndRequestsMigration } from "./0023-forms-and-requests";
 import { faqLinkedFormMigration } from "./0024-faq-linked-form";
 import { requestQueueIndexMigration } from "./0025-request-queue-index";
 import { enrolmentGrantUsesMigration } from "./0026-enrolment-grant-uses";
+import { notificationsMigration } from "./0027-notifications";
+import { stepDecidedOutcomeMigration } from "./0028-step-decided-outcome";
 import type { Migration } from "./types";
 
 export {
@@ -64,6 +66,8 @@ export const migrations: readonly Migration[] = [
   faqLinkedFormMigration,
   requestQueueIndexMigration,
   enrolmentGrantUsesMigration,
+  notificationsMigration,
+  stepDecidedOutcomeMigration,
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
