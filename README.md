@@ -177,6 +177,23 @@ Implemented for local use; the rules are in [decision 0004](docs/decisions/0004-
   months after a request ends by `npm run data:retention -- --apply`, which connects as its own database user that
   the web application never holds; MongoDB then removes them. Nothing runs it on a schedule yet.
 
+### Notifications and the access log
+
+Decided but not built yet: none of this works today. The rules are in
+[decision 0005](docs/decisions/0005-notifications-and-access-log.md).
+
+- **Notices in the application only.** A manager will be told of a request waiting for their decision, and an
+  employee of their request's progress, of an FAQ that answers their question, and of HR's reply to their FAQ
+  suggestion. A notice will hold what happened and a link, never the details.
+- **A separate worker** will make the notices from change records written with each request, answer and
+  decision. It is designed so that a crash, a restart or a replay makes each notice exactly once, and so that nothing
+  else stops while it is down.
+- **An access log** will record who opens an employee's record, a request's answers, question words or an FAQ
+  suggestion. If recording fails, that private content stays hidden, and a request can't be approved or rejected
+  until it works again.
+- **FAQ suggestions:** employees will suggest a change with a required reason; HR approves by rewriting the FAQ
+  themselves, or rejects with a reason.
+
 ## Development roadmap
 
 The milestones build on the foundation; the first ones are now largely in place. Their order and
@@ -192,7 +209,8 @@ scope may change as the project develops.
 3. **Forms and approvals** (implemented locally): digital forms with access rules, submission and an
    HR approval workflow, as set out in [decision 0004](docs/decisions/0004-approvals.md).
 4. **Tracking, review and notifications** (tracking and the HR inbox are in place; notifications are
-   not): employee request tracking, the HR inbox for flagged answers and pending requests, and
+   not; their rules are in [decision 0005](docs/decisions/0005-notifications-and-access-log.md)):
+   employee request tracking, the HR inbox for flagged answers and pending requests, and
    notifications for decisions and corrections.
 5. **Administration and analytics** (implemented for HR): people management in the interface and
    operational reporting.
