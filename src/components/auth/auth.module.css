@@ -103,4 +103,28 @@
   background: var(--color-surface-muted);
 }
 
+/* The authenticator setup step: a QR code that shrinks to fit a phone, and a key to copy. */
+.step {
+  font-size: var(--font-size-lg);
+}
+
+.qr {
+  align-self: center;
+  max-width: 100%;
+  height: auto;
+  padding: var(--space-2);
+  background: #fff;
+}
+
+.secret {
+  font-family: var(--font-mono, monospace);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* The gap between groups is a margin, never a character, so a copy is the whole key. */
+.secretGroup + .secretGroup {
+  margin-left: 0.5ch;
+}
+
 /* Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE. */

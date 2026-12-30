@@ -107,6 +107,11 @@ export const plainActionNames: readonly string[] = [
   // member deciding as the requester's manager needs a recent code: decideManagerStep's window
   // makes the scan check that the action asks for it.
   "decideManagerStepAction",
+  // Setting up an HR member's first authenticator: they hold no factor to prove, so the operator's
+  // setup code stands in for a recent code, and the new factor reaches nothing until an operator
+  // confirms it on the command line. Each works out the "enrol" gate again from a fresh session.
+  "startEnrolmentAction",
+  "verifyEnrolmentAction",
 ];
 
 const dataAccess = /^(?:@\/lib\/data\/access|(?:\.\.\/)+(?:lib\/)?data\/access)(?:\/|$)/;
@@ -344,8 +349,15 @@ function askedWindow(node: ts.Node, windows: Map<string, number>): number | null
 }
 
 /** The session check an action under src/app must await second: the employee portal's, or HR's. */
+/** The authenticator setup page's actions serve a member with no factor yet, through their own gate. */
+const enrolActions = "src/app/auth/enrol/";
+
 const sessionGateFor = (file: string) =>
-  file.startsWith("src/app/(employee)/") ? "requireEmployeeAccess" : "requireHrAction";
+  file.startsWith(enrolActions)
+    ? "enrolmentContext"
+    : file.startsWith("src/app/(employee)/")
+      ? "requireEmployeeAccess"
+      : "requireHrAction";
 
 /** The statements of a function's body, when `node` is a function with a block body. */
 function bodyStatements(node: ts.Node | undefined): readonly ts.Statement[] | null {
@@ -413,7 +425,8 @@ export function actionViolations(
     dataImports.every((s) => passwordExpiryModule.test(s));
   const authorized = onlyPasswordExpiry
     ? called.has("passwordChangeGate")
-    : helpers.some((helper) => called.has(helper));
+    : helpers.some((helper) => called.has(helper)) ||
+      (file.startsWith(enrolActions) && called.has("enrolmentContext"));
   if (!authorized) found.push(`${file} does not start from a session helper`);
 
   if (action) {

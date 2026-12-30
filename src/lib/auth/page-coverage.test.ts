@@ -24,6 +24,8 @@ const publicPages: Readonly<Record<string, string>> = {
   "/auth/set-password":
     "Checks its own session; a return target only for a recovery session, never by default.",
   "/auth/two-factor": "The code challenge itself: returning to it would chain challenges.",
+  "/auth/enrol":
+    "Setting up an authenticator checks its own session; HR pages stay shut after it, so it never returns anywhere.",
   "/access-denied": "Shown when access was refused; returning to it would loop.",
   "/unavailable": "Shown when the database or Auth can't be reached, so it needs neither.",
 };

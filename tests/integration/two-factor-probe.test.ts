@@ -82,4 +82,30 @@ it("never lets a session raised by a since-removed factor reach HR", async () =>
   ).toEqual(closingStep);
 });
 
+/*
+ * What the setup page leans on: an aal1 session of an account with no verified factor may remove
+ * its own unverified factor, so a second start can clear the first one's and enrol again. If Auth
+ * ever refuses, the page fails closed (it says unavailable and shows nothing); this pins the rule.
+ */
+it("lets an aal1 session with no verified factor remove its unverified factor and enrol again", async () => {
+  const hr = await createTestUser("hr", "probe-enrol", { secondFactor: false });
+  const client = publicClient();
+  const signedIn = await client.auth.signInWithPassword({ email: hr.email, password: hr.password });
+  expect(signedIn.error).toBeNull();
+
+  const first = await client.auth.mfa.enroll({ factorType: "totp", friendlyName: "probe first" });
+  expect(first.error).toBeNull();
+  const removed = await client.auth.mfa.unenroll({ factorId: first.data!.id });
+  expect(removed.error).toBeNull();
+  const listed = await client.auth.mfa.listFactors();
+  expect(listed.error).toBeNull();
+  expect(listed.data!.all.map(({ id }) => id)).not.toContain(first.data!.id);
+
+  const second = await client.auth.mfa.enroll({ factorType: "totp", friendlyName: "probe second" });
+  expect(second.error).toBeNull();
+  expect(second.data!.id).not.toBe(first.data!.id);
+  // Nothing was verified: the session is still aal1.
+  expect(aalOf((await client.auth.getSession()).data.session as Session)).toBe("aal1");
+});
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

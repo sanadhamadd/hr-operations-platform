@@ -19,15 +19,17 @@ export const loginMessages: Record<string, string> = {
 
 /**
  * What an HR member signed in without their second factor in order is told, by the state the
- * session found. The access-denied page links the challenge to its page; setting up an
- * authenticator has no page yet.
+ * session found. The access-denied page links the challenge and the setup page to theirs.
+ * "awaiting" is reset-needed while an operator has yet to confirm a new authenticator: it changes
+ * the wording only.
  */
 export const secondFactorMessages = {
-  enrol:
-    "HR access needs an authenticator app, and setting one up is not available yet. Contact the HR team.",
+  enrol: "HR access needs an authenticator app. Set one up with the setup code from an operator.",
   challenge: "HR access needs the code from your authenticator app. Enter it now.",
   "reset-needed":
     "Your authenticator needs to be set up again. Ask the HR team for an authenticator reset.",
+  awaiting:
+    "Your authenticator app is set up. An operator must confirm it before you can open the HR pages.",
 } as const;
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.
