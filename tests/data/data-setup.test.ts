@@ -11,11 +11,13 @@ import { createMongoClient } from "@/lib/data/internal/connection";
 import {
   appConnection,
   assertSetupTarget,
+  commandConnections,
   indexerConnection,
   passwordKeys,
   passwordsIn,
   provisionerConnection,
   writeAppUrls,
+  writeCommandUrls,
   writeIndexerUrl,
   writeProvisionerUrl,
 } from "@/lib/data/internal/run-setup";
@@ -58,6 +60,10 @@ describe("data:setup's passwords", () => {
       requestsPassword: "r1",
       formsPassword: "f1",
       retentionPassword: "t1",
+      notifierPassword: "n1",
+      noticesPassword: "o1",
+      suggestionsPassword: "s1",
+      accessLogPassword: "l1",
     };
 
     writeAppUrls(path, appConnection("hr_operations", passwords, "27018"));
@@ -69,6 +75,9 @@ describe("data:setup's passwords", () => {
     expect(text).toMatch(/^MONGODB_CONTENT_ADMIN_URL=mongodb:\/\/hr-content-admin:c1@/m);
     expect(text).toMatch(/^MONGODB_QUESTIONS_URL=mongodb:\/\/hr-questions:q1@/m);
     expect(text).toMatch(/^MONGODB_REQUESTS_URL=mongodb:\/\/hr-requests:r1@/m);
+    expect(text).toMatch(/^MONGODB_NOTICES_URL=mongodb:\/\/hr-notices:o1@/m);
+    expect(text).toMatch(/^MONGODB_SUGGESTIONS_URL=mongodb:\/\/hr-suggestions:s1@/m);
+    expect(text).toMatch(/^MONGODB_ACCESS_LOG_URL=mongodb:\/\/hr-access-log:l1@/m);
     expect(text).not.toContain("MONGODB_URL=old");
     // The migration user's password is never written where the application reads it.
     expect(text).not.toContain("m1");
@@ -83,6 +92,9 @@ describe("data:setup's passwords", () => {
     expect(text).not.toContain("t1");
     expect(text).not.toContain("FORMS");
     expect(text).not.toContain("RETENTION");
+    // Nor the notifier's, which only the notifier process uses.
+    expect(text).not.toContain("n1");
+    expect(text).not.toContain("NOTIFIER");
     expect(text).not.toMatch(/PASSWORD=/);
   });
 
@@ -125,6 +137,36 @@ describe("data:setup's indexer password", () => {
   });
 });
 
+describe("data:setup's notifier and service passwords", () => {
+  it("are generated, with the notifier's connection string in .env.data beside the commands'", () => {
+    expect(passwordKeys.notifierPassword).toBe("MONGODB_NOTIFIER_PASSWORD");
+    expect(passwordKeys.noticesPassword).toBe("MONGODB_NOTICES_PASSWORD");
+    expect(passwordKeys.suggestionsPassword).toBe("MONGODB_SUGGESTIONS_PASSWORD");
+    expect(passwordKeys.accessLogPassword).toBe("MONGODB_ACCESS_LOG_PASSWORD");
+    const path = file(".env.data");
+    writeFileSync(path, "MONGODB_ROOT_PASSWORD=root-password-value-long-enough\n");
+    const passwords = passwordsIn(path);
+    for (const key of [
+      "notifierPassword",
+      "noticesPassword",
+      "suggestionsPassword",
+      "accessLogPassword",
+    ] as const) {
+      expect(passwords[key].length).toBeGreaterThanOrEqual(30);
+    }
+
+    writeCommandUrls(path, commandConnections("hr_operations", passwords, "27018"));
+    writeCommandUrls(path, commandConnections("hr_operations", passwords, "27018"));
+
+    const text = readFileSync(path, "utf8");
+    expect(text.match(/^MONGODB_NOTIFIER_URL=/gm)).toHaveLength(1);
+    expect(text).toMatch(/^MONGODB_NOTIFIER_URL=mongodb:\/\/hr-notifier:/m);
+    // The web services' strings go to .env.local, never here.
+    expect(text).not.toMatch(/^MONGODB_(NOTICES|SUGGESTIONS|ACCESS_LOG)_URL=/m);
+    expect(passwordsIn(path)).toEqual(passwords);
+  });
+});
+
 describe("data:setup's target", () => {
   const local = "mongodb://root:secret@127.0.0.1:27018/?directConnection=true";
   const remote = "mongodb://root:secret@db.example.com:27017/?tls=true";
@@ -150,6 +192,31 @@ describe("dropping a test suite's database", () => {
 });
 
 describe("data:setup end to end", () => {
+  it.each(["notifierPassword", "noticesPassword", "suggestionsPassword", "accessLogPassword"])(
+    "refuses to set up without %s",
+    async (key) => {
+      const options = {
+        rootUrl: "mongodb://unused",
+        database: "hr_operations",
+        appPassword: "a",
+        peopleAdminPassword: "p",
+        adminPassword: "m",
+        provisionerPassword: "v",
+        contentAdminPassword: "c",
+        indexerPassword: "x",
+        questionsPassword: "q",
+        requestsPassword: "r",
+        formsPassword: "f",
+        retentionPassword: "t",
+        notifierPassword: "n",
+        noticesPassword: "o",
+        suggestionsPassword: "s",
+        accessLogPassword: "l",
+      };
+      await expect(setUpDatabase({ ...options, [key]: "" })).rejects.toThrow(new RegExp(key));
+    },
+  );
+
   it("refuses to set up without the provisioner's password", async () => {
     const withoutProvisioner = {
       rootUrl: "mongodb://unused",
@@ -163,6 +230,10 @@ describe("data:setup end to end", () => {
       requestsPassword: "r",
       formsPassword: "f",
       retentionPassword: "t",
+      notifierPassword: "n",
+      noticesPassword: "o",
+      suggestionsPassword: "s",
+      accessLogPassword: "l",
     };
     await expect(setUpDatabase(withoutProvisioner as never)).rejects.toThrow(/provisionerPassword/);
     await expect(setUpDatabase({ ...withoutProvisioner, provisionerPassword: "" })).rejects.toThrow(
@@ -183,6 +254,10 @@ describe("data:setup end to end", () => {
       requestsPassword: "r",
       formsPassword: "f",
       retentionPassword: "t",
+      notifierPassword: "n",
+      noticesPassword: "o",
+      suggestionsPassword: "s",
+      accessLogPassword: "l",
     };
     await expect(setUpDatabase(options as never)).rejects.toThrow(/contentAdminPassword/);
     await expect(setUpDatabase({ ...options, contentAdminPassword: "" })).rejects.toThrow(
@@ -203,6 +278,10 @@ describe("data:setup end to end", () => {
       requestsPassword: "r",
       formsPassword: "f",
       retentionPassword: "t",
+      notifierPassword: "n",
+      noticesPassword: "o",
+      suggestionsPassword: "s",
+      accessLogPassword: "l",
     };
     await expect(setUpDatabase(options as never)).rejects.toThrow(/indexerPassword/);
     await expect(setUpDatabase({ ...options, indexerPassword: "" })).rejects.toThrow(
@@ -223,6 +302,10 @@ describe("data:setup end to end", () => {
       requestsPassword: "r",
       formsPassword: "f",
       retentionPassword: "t",
+      notifierPassword: "n",
+      noticesPassword: "o",
+      suggestionsPassword: "s",
+      accessLogPassword: "l",
     };
     await expect(setUpDatabase(options as never)).rejects.toThrow(/questionsPassword/);
     await expect(setUpDatabase({ ...options, questionsPassword: "" })).rejects.toThrow(
@@ -244,6 +327,10 @@ describe("data:setup end to end", () => {
       requestsPassword: "r",
       formsPassword: "f",
       retentionPassword: "t",
+      notifierPassword: "n",
+      noticesPassword: "o",
+      suggestionsPassword: "s",
+      accessLogPassword: "l",
     };
     for (const key of ["requestsPassword", "formsPassword", "retentionPassword"] as const) {
       await expect(setUpDatabase({ ...options, [key]: "" })).rejects.toThrow(new RegExp(key));

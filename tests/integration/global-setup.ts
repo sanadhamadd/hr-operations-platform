@@ -121,6 +121,11 @@ function setUpMongo(): Record<string, string> {
       MONGODB_QUESTIONS_URL: settings.questionsUrl,
       // The request service's connection, for drafts and requests.
       MONGODB_REQUESTS_URL: settings.requestsUrl,
+      // The notification, suggestion and access-log services' connections, each read by its one
+      // service.
+      MONGODB_NOTICES_URL: settings.noticesUrl,
+      MONGODB_SUGGESTIONS_URL: settings.suggestionsUrl,
+      MONGODB_ACCESS_LOG_URL: settings.accessLogUrl,
       MONGODB_DATABASE: settings.database,
       provisionerUrl: settings.provisionerUrl,
       indexerUrl: settings.indexerUrl,

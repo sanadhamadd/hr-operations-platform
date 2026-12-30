@@ -23,6 +23,7 @@ const commandLineUrls = [
   "MONGODB_INDEXER_URL",
   "MONGODB_FORMS_URL",
   "MONGODB_RETENTION_URL",
+  "MONGODB_NOTIFIER_URL",
 ];
 
 /** The application user, as setup.ts creates it; a test keeps the two equal. */
@@ -55,12 +56,12 @@ export function urlUser(url: string | undefined): string | null {
 export function getDatabase(env: Record<string, string | undefined> = process.env): Db {
   // The command-line credentials belong in .env.data alone: the provisioner's grants people.manage,
   // the indexer's writes the searchable chunks, the form publisher's is the only writer of forms,
-  // and the retention command's dates answers for deletion. Any of them in the application's
-  // environment (say, copied into .env.local) is refused at the first data read, before anything
-  // connects. MONGODB_URL itself must sign in as the application user: any other user, a
-  // command-line one or a web-held writer such as the request or people-admin user, is refused,
-  // so the reads never run with a writer's privileges. A URL naming no user has no credentials
-  // and no privileges.
+  // the retention command's dates answers for deletion, and the notifier's writes notices. Any of
+  // them in the application's environment (say, copied into .env.local) is refused at the first
+  // data read, before anything connects. MONGODB_URL itself must sign in as the application
+  // user: any other user, a command-line one or a web-held writer such as the request or
+  // people-admin user, is refused, so the reads never run with a writer's privileges. A URL naming
+  // no user has no credentials and no privileges.
   for (const name of commandLineUrls) {
     if (env[name]) {
       throw new Error(
