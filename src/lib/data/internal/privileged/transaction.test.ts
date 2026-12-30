@@ -95,7 +95,8 @@ describe("the transaction context", () => {
     );
     expect(Object.keys(tx.permissions).sort()).toEqual(methods);
     expect(Object.keys(tx.factorTrust).sort()).toEqual(methods);
-    expect(Object.keys(tx.enrolmentGrants).sort()).toEqual(methods);
+    // Grants are read and inserted, never changed.
+    expect(Object.keys(tx.enrolmentGrants).sort()).toEqual(["findMany", "findOne", "insertOne"]);
     // Use records are read only here: only the people service spends a grant.
     expect(Object.keys(tx.enrolmentGrantUses).sort()).toEqual([
       "countDocuments",

@@ -128,7 +128,8 @@ export type EnrolmentGrantUse = {
 export type ProvisionerTx = Omit<Tx, "permissions"> & {
   permissions: Handle;
   factorTrust: Handle;
-  enrolmentGrants: Handle;
+  /** Read and inserted, never changed: a newer grant replaces an older one. */
+  enrolmentGrants: AppendHandle;
   /** Read only, as context for confirm-enrolment; a use is written by the people service alone. */
   enrolmentGrantUses: ReadHandle;
 };
@@ -264,6 +265,14 @@ function bind(
   } satisfies Handle);
 }
 
+function appendOnly(handle: Handle): AppendHandle {
+  return Object.freeze({
+    findOne: handle.findOne,
+    findMany: handle.findMany,
+    insertOne: handle.insertOne,
+  });
+}
+
 function readOnly(handle: Handle): ReadHandle {
   return Object.freeze({
     findOne: handle.findOne,
@@ -343,10 +352,8 @@ export function provisionerContext(
     ...(shared as Tx),
     permissions: bind(db.collection<StoredDocument>(collections.permissions), session, assertOpen),
     factorTrust: bind(db.collection<StoredDocument>(collections.factorTrust), session, assertOpen),
-    enrolmentGrants: bind(
-      db.collection<StoredDocument>(collections.enrolmentGrants),
-      session,
-      assertOpen,
+    enrolmentGrants: appendOnly(
+      bind(db.collection<StoredDocument>(collections.enrolmentGrants), session, assertOpen),
     ),
     enrolmentGrantUses: readOnly(
       bind(db.collection<StoredDocument>(collections.enrolmentGrantUses), session, assertOpen),

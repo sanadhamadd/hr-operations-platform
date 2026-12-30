@@ -32,6 +32,8 @@ export type EnrolmentUse = {
 const codePattern = /^[0-9a-f]{32}$/;
 const factorIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const grantIdPattern = /^[0-9a-f]{24}$/;
+/** Compared against when there is no grant to compare with; no code hashes to it. */
+const noHash = "0".repeat(64);
 
 function accountOf(session: VerifiedSession): string {
   assertVerifiedSession(session);
@@ -47,14 +49,20 @@ export async function checkEnrolmentCode(
   code: string,
 ): Promise<{ readonly grantId: string } | null> {
   const authUserId = accountOf(session);
-  if (typeof code !== "string" || !codePattern.test(code)) return null;
+  // One path for every refusal: the grant is always read and a hash always compared in constant
+  // time, so neither the timing nor the outcome tells one refusal from another.
+  const wellFormed = typeof code === "string" && codePattern.test(code);
   const grant = await readAccessData(async () =>
     countingGrant(await getDatabase(), authUserId, new Date(), readTimeLimitMs),
   );
-  if (!grant || typeof grant.codeHash !== "string" || grant.codeHash.length !== 64) return null;
-  const given = createHash("sha256").update(code, "utf8").digest();
-  const matches = timingSafeEqual(given, Buffer.from(grant.codeHash, "hex"));
-  return matches ? Object.freeze({ grantId: String(grant._id) }) : null;
+  const stored = grant && /^[0-9a-f]{64}$/.test(grant.codeHash) ? grant.codeHash : noHash;
+  const given = createHash("sha256")
+    .update(wellFormed ? code : "", "utf8")
+    .digest();
+  const matches = timingSafeEqual(given, Buffer.from(stored, "hex"));
+  return grant && wellFormed && stored !== noHash && matches
+    ? Object.freeze({ grantId: String(grant._id) })
+    : null;
 }
 
 /**

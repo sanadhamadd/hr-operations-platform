@@ -72,6 +72,8 @@ async function grant(authUserId: string, at = new Date(), validate = true) {
   return { code, grantId: String(_id) };
 }
 
+/** The code with its last character changed, so it is never the code itself. */
+const mistyped = (code: string) => `${code.slice(0, 31)}${code.endsWith("0") ? "1" : "0"}`;
 const factor = () => `f1000000-0000-4000-8000-${accountId().slice(-12)}`;
 const uses = () => root.collection<Document>(collections.enrolmentGrantUses);
 
@@ -83,7 +85,7 @@ describe("a one-time code", () => {
     const other = await enrolling();
     expect(await checkEnrolmentCode(session, newer.code)).toEqual({ grantId: newer.grantId });
     // Replaced, mistyped, malformed, or someone else's: all the same null.
-    for (const code of [older.code, `${newer.code.slice(0, 31)}0`, newer.code.toUpperCase(), ""]) {
+    for (const code of [older.code, mistyped(newer.code), newer.code.toUpperCase(), ""]) {
       expect(await checkEnrolmentCode(session, code)).toBeNull();
     }
     expect(await checkEnrolmentCode(other.session, newer.code)).toBeNull();
@@ -110,6 +112,33 @@ describe("a one-time code", () => {
       "recorded",
     );
     expect(await checkEnrolmentCode(used.session, spent.code)).toBeNull();
+  });
+});
+
+describe("an older grant", () => {
+  it("stays refused once the newest is used", async () => {
+    const { authUserId, session } = await enrolling();
+    const older = await grant(authUserId, new Date(Date.now() - 2_000));
+    const newer = await grant(authUserId, new Date(Date.now() - 1_000));
+    expect(await recordEnrolmentUse(session, { ...newer, factorId: factor() })).toBe("recorded");
+    expect(await checkEnrolmentCode(session, older.code)).toBeNull();
+    expect(await recordEnrolmentUse(session, { ...older, factorId: factor() })).toBe("refused");
+  });
+
+  it("stays refused once the newest has expired", async () => {
+    const { authUserId, session } = await enrolling();
+    const older = await grant(authUserId, new Date(Date.now() - 2_000));
+    // A newest grant whose window has passed while the older one's has not.
+    const newer = await grant(authUserId, new Date(Date.now() - 1_000), false);
+    await root
+      .collection(collections.enrolmentGrants)
+      .updateOne(
+        { _id: new ObjectId(newer.grantId) },
+        { $set: { allowedUntil: new Date(Date.now() - 1) } },
+        { bypassDocumentValidation: true },
+      );
+    expect(await checkEnrolmentCode(session, newer.code)).toBeNull();
+    expect(await checkEnrolmentCode(session, older.code)).toBeNull();
   });
 });
 
