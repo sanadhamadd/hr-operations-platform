@@ -208,7 +208,9 @@ describe("migration 8", () => {
     });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+      applied: [
+        8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+      ],
     });
     await expect(registry.updateOne({ _id: entry()._id }, { $set: expiry })).resolves.toMatchObject(
       { modifiedCount: 1 },
@@ -227,7 +229,9 @@ describe("migration 8", () => {
       await db.root.listCollections({ name: collections.passwordExpiryUses }).toArray(),
     ).toEqual([]);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+      applied: [
+        8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+      ],
     });
     const uses = db.root.collection<{ _id: string } & Document>(collections.passwordExpiryUses);
     const _id = "00000000-0000-4000-8000-000000000801:1800000000000";
@@ -245,7 +249,7 @@ describe("migration 8", () => {
   it("is listed before the enrolment grants", () => {
     expect(migrations.map((migration) => migration.id)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28,
+      27, 28, 29,
     ]);
   });
 });
@@ -290,7 +294,7 @@ describe("migration 12", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+      applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
     });
     expect(await faqs.countDocuments()).toBe(2);
     await expect(
@@ -347,7 +351,7 @@ describe("migration 13", () => {
     ).rejects.toMatchObject({ code: 121 });
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+      applied: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
     });
     expect(await policies.countDocuments()).toBe(1);
     await expect(
@@ -955,7 +959,7 @@ describe("migration 22", () => {
     ];
     await questions.insertMany(before as never);
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [22, 23, 24, 25, 26, 27, 28],
+      applied: [22, 23, 24, 25, 26, 27, 28, 29],
     });
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [] });
     await analyticsIndexesMigration.up(db.root);
@@ -1375,7 +1379,7 @@ describe("migration 23", () => {
     await audit.insertOne(event("question_group", uuid(6)));
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [23, 24, 25, 26, 27, 28],
+      applied: [23, 24, 25, 26, 27, 28, 29],
     });
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({ applied: [] });
     await formsAndRequestsMigration.up(db.root);
@@ -1448,7 +1452,7 @@ describe("migration 25", () => {
     expect(await names()).toEqual(["currentKind_submittedAt", requestQueueIndexName]);
 
     await expect(applyMigrations(db.admin, migrations)).resolves.toEqual({
-      applied: [25, 26, 27, 28],
+      applied: [25, 26, 27, 28, 29],
     });
     expect(await names()).toEqual([requestQueueIndexName]);
     expect(await recordedIds(db.admin)).toContain(25);
