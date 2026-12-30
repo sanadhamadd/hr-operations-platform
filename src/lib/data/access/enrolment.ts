@@ -80,6 +80,10 @@ export async function recordEnrolmentUse(
   return readAccessData(async () => {
     const grant = await countingGrant(await getDatabase(), authUserId, new Date(), readTimeLimitMs);
     if (!grant || String(grant._id) !== grantId) return "refused";
+    // The check and the insert are not one transaction: the people admin's login, which inserts,
+    // has nothing on the grants. A reset or a newer code landing between them only spends a grant
+    // that no longer counts, and confirm-enrolment refuses that use: it isn't the newest grant's,
+    // or it comes before the reset.
     const spent = await peopleService().spendEnrolmentGrant(
       authUserId,
       new ObjectId(grantId),
