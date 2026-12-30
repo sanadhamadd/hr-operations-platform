@@ -305,9 +305,13 @@ describe("the indexes", () => {
     ]);
   });
 
-  it("finds question events by time for the retention command, with no expiry of their own", async () => {
-    expect(await indexes(collections.questionEvents)).toEqual([["at", { at: 1 }, null]]);
+  it("removes question events 90 days after they were written", async () => {
+    expect(await indexes(collections.questionEvents)).toEqual([["at_ttl", { at: 1 }, 90 * 86_400]]);
     expect(await indexes(collections.retentionState)).toEqual([]);
+  });
+
+  it("finds request events by time, and never expires them", async () => {
+    expect(await indexes(collections.requestEvents)).toEqual([["at", { at: 1 }, null]]);
   });
 });
 
@@ -319,6 +323,8 @@ describe("running the migrations again", () => {
     await notificationsMigration.up(await db.connectAdmin());
     await stepDecidedOutcomeMigration.up(await db.connectAdmin());
     expect(await indexes(collections.notifications)).toHaveLength(2);
+    expect(await indexes(collections.questionEvents)).toHaveLength(1);
+    expect(await indexes(collections.requestEvents)).toHaveLength(1);
     // The documents written above still pass the validators, which were set again.
     expect(await root.collection(collections.requestEvents).countDocuments()).toBeGreaterThan(5);
     await insert(collections.notifications, notice());

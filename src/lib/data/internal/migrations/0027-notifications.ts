@@ -13,7 +13,8 @@ import type { Migration } from "./types";
  * - notifierState: where the notifier has got to in each outbox, its heartbeat, and the events it
  *   could not turn into notices (dead letters), which expire.
  * - retentionState: the newest event time the retention command has removed, per outbox.
- * - questionEvents: an outbox of answered question groups, naming the askers to tell.
+ * - questionEvents: an outbox of answered question groups, naming the askers to tell; each event
+ *   goes 90 days after it was written.
  */
 
 const objectId = { bsonType: "objectId" };
@@ -181,6 +182,9 @@ export const questionEventSchema: Document = {
   },
 };
 
+/** How long a question event is kept. */
+export const questionEventDays = 90;
+
 /** A TTL index that deletes a document once the time in `field` has passed. */
 const expiresOn = (field: string) => ({
   name: `${field}_ttl`,
@@ -210,9 +214,9 @@ export const notificationsMigration: Migration = {
     ]);
     // Only dead letters have expiresAt, and a TTL index passes over documents without it.
     await ensureIndexes(db.collection(collections.notifierState), [expiresOn("expiresAt")]);
-    // The retention command removes question events by their time.
+    // Question events go 90 days after they were written, whether or not a command runs.
     await ensureIndexes(db.collection(collections.questionEvents), [
-      { name: "at", key: { at: 1 } },
+      { name: "at_ttl", key: { at: 1 }, expireAfterSeconds: questionEventDays * 86_400 },
     ]);
   },
 };
