@@ -713,10 +713,11 @@ describe("the top of the organisation", () => {
         .collection<Document>(collections.requestEvents)
         .find({ requestRef: requestId })
         .toArray()
-    ).map((event) => [event.kind, event.stepKind ?? null]);
+    ).map((event) => [event.kind, event.stepKind ?? null, event.outcome ?? null]);
+    // Skipped at submit, and said so, so no one is told the request moved to HR.
     expect(kinds).toEqual([
-      ["submitted", null],
-      ["step_decided", "manager"],
+      ["submitted", null, null],
+      ["step_decided", "manager", "auto_skipped"],
     ]);
     expect(await guardVersions()).toEqual({
       ...before,
