@@ -14,6 +14,7 @@
  *   npm run auth:provision -- move-permissions
  *   npm run auth:provision -- reset-authenticator <email> [--operator <email>] [--expire-password]
  *   npm run auth:provision -- enrolment-grant <email> [--operator <email>]
+ *   npm run auth:provision -- confirm-enrolment <email> [--operator <email>]
  *
  * reset-authenticator first empties the member's trust registry entry and records the reset, so
  * no factor and no earlier token counts for HR access from then on; then it bans the account, ends
@@ -55,6 +56,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -62,7 +64,9 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
   openProvisioner,
   ProvisioningError,
+  type EnrolmentContext,
   type Provisioner,
+  setupRefusal,
 } from "../data/internal/provisioner/provisioner";
 
 // Long enough that a disabled account cannot sign in again until it is re-enabled.
@@ -123,13 +127,15 @@ export async function createAccount(
   return { userId: data.user.id, password };
 }
 
-export { ProvisioningError };
+export { ProvisioningError, type EnrolmentContext };
 
 export type Stores = {
   admin: SupabaseClient;
   provisioner: Provisioner;
   /** Ends every session of an account; replaceable in tests. */
   endSessions?: (userId: string) => Promise<void>;
+  /** The operator's terminal, for confirm-enrolment's questions; none refuses that command. */
+  terminal?: Terminal | null;
 };
 export type MembershipRole = "employee" | "manager" | "hr";
 const membershipRoles: readonly string[] = ["employee", "manager", "hr"];
@@ -479,6 +485,151 @@ export async function issueBootstrapGrant(
   return stores.provisioner.enrolmentGrant(target, operator, verified);
 }
 
+/** The margin after a reset that the session rule gives tokens (policy.ts); a test pins the two. */
+export const resetMarginMs = 5_000;
+
+/** Where the command shows its summary and reads the operator's answers; tests pass their own. */
+export type Terminal = { show(text: string): void; ask(question: string): Promise<string> };
+
+/** The process's terminal, or null when stdin or stdout is not one (a pipe, a script, a job). */
+export function processTerminal(): Terminal | null {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
+  return {
+    show: (text) => process.stdout.write(`${text}\n`),
+    async ask(question) {
+      const lines = createInterface({ input: process.stdin, output: process.stdout });
+      // Ctrl-D, or the input ending, closes the interface: that is no answer, never a hang.
+      const closed = new Promise<never>((_, reject) => {
+        lines.once("close", () => reject(new Error("The input closed.")));
+      });
+      closed.catch(() => undefined);
+      try {
+        return await Promise.race([lines.question(question), closed]);
+      } finally {
+        lines.close();
+      }
+    },
+  };
+}
+
+export const declaration =
+  "The member told me, outside this system, that they set up this authenticator at the time shown above.";
+
+type Factor = { id: string; factor_type: string; status: string; created_at: string };
+
+const refuse = (reason: string): never => {
+  throw new Error(`Not confirmed: ${reason} Nothing changed.`);
+};
+const resetInstead = " Use reset-authenticator instead.";
+
+/** The one factor Auth's facts allow to be confirmed, or a refusal that names the fact. */
+function onlyFactor(factors: Factor[], context: EnrolmentContext): Factor {
+  const verified = factors.filter((factor) => factor.status === "verified");
+  const trusted = new Set(context.trust?.trustedFactorIds ?? []);
+  if (verified.some((factor) => trusted.has(factor.id))) {
+    refuse(`the account already has a trusted authenticator.${resetInstead}`);
+  }
+  if (verified.length === 0) {
+    refuse(
+      "the member hasn't finished setting up the app. They finish on the setup page or, if their " +
+        "code expired or was replaced, you issue a new one with enrolment-grant.",
+    );
+  }
+  if (verified.length !== 1 || verified[0].factor_type !== "totp") {
+    refuse(`the account needs exactly one verified authenticator, an app code.${resetInstead}`);
+  }
+  const factor = verified[0];
+  const resetAt = context.trust?.resetAt;
+  if (resetAt && !(Date.parse(factor.created_at) > resetAt.getTime() + resetMarginMs)) {
+    refuse("the authenticator was created before the last reset.");
+  }
+  return factor;
+}
+
+/** How long ago a time was, in whole minutes, hours or days, for the operator to judge. */
+function ago(at: Date, now = Date.now()): string {
+  const minutes = Math.max(0, Math.floor((now - at.getTime()) / 60_000));
+  if (minutes < 60) return `${minutes} minute(s) ago`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} hour(s) ago`;
+  return `${Math.floor(minutes / 1440)} day(s) ago`;
+}
+
+/**
+ * What the operator sees before the questions. The use is shown only when it names this factor;
+ * the issuer is the account id the grant records (resolving it to an email would need another
+ * Auth read), or "none (bootstrap)".
+ */
+function summary(email: string, factor: Factor, context: EnrolmentContext, setUp: boolean) {
+  const { grant, use } = context;
+  const issuer = grant?.issuedBy === "none" ? "none (bootstrap)" : `account ${grant?.issuedBy}`;
+  return [
+    `Set up through the app with a one-time code: ${setUp ? "yes" : "no"}`,
+    `Member: ${email}`,
+    `Authenticator: ${factor.id}, created ${factor.created_at}`,
+    use?.factorId === factor.id
+      ? `App setup: ${use.usedAt.toISOString()}, ${ago(use.usedAt)}`
+      : "App setup: none names this authenticator",
+    grant
+      ? `Newest code: ${grant.reason}, issued by ${issuer}, ${grant.createdAt.toISOString()}`
+      : "Newest code: none",
+  ].join("\n");
+}
+
+/**
+ * confirm-enrolment: only after an operator confirms it does the app
+ * trust an HR member's new authenticator; nothing in the web process can.
+ *
+ * It confirms only an account with no trusted factor and exactly one verified factor, a TOTP one,
+ * created after the last reset (with the session rule's margin). Auth lets any signed-in session
+ * enrol a factor, so a password alone could plant one: the factor must also have been set up
+ * through the app with the account's newest code (setupRefusal), which the provisioner checks
+ * again in the transaction that writes the trust. The operator retypes the email and answers yes
+ * at the terminal; no flag skips that, and with no terminal the command refuses before reading
+ * anything. The output never holds a code or a secret, and never the factor's name, which anyone
+ * can copy.
+ */
+export async function confirmEnrolment(
+  stores: Stores,
+  targetEmail: string,
+  operatorEmail: string | undefined,
+): Promise<string> {
+  const terminal = stores.terminal;
+  if (!terminal) {
+    throw new Error(
+      "confirm-enrolment needs a terminal: run it yourself, in an interactive shell.",
+    );
+  }
+  const email = assertSyntheticEmail(targetEmail);
+  const target = await findUserIdByEmail(stores.admin, email);
+  const operator = operatorEmail ? await findUserIdByEmail(stores.admin, operatorEmail) : null;
+  const context = await stores.provisioner.enrolmentContext(target);
+  const { data, error } = await stores.admin.auth.admin.mfa.listFactors({ userId: target });
+  if (error) throw new Error(`Could not list the authenticators: ${error.message}`);
+  const factor = onlyFactor(data.factors as Factor[], context);
+  const factorCreatedAt = new Date(factor.created_at);
+  const refusal = setupRefusal(context, factor.id, factorCreatedAt);
+  terminal.show(summary(email, factor, context, refusal === null));
+  if (refusal) refuse(`the authenticator was not set up through the app: ${refusal}`);
+
+  // An interrupted question (Ctrl-D, say) is no answer.
+  const ask = (question: string) =>
+    terminal.ask(question).catch(() => refuse("no answer was given."));
+  const typed = await ask("Type the member's email address again: ");
+  if (typed.trim().toLowerCase() !== email) refuse("the email typed does not match.");
+  const answer = await ask(`${declaration} Type yes if this is true: `);
+  if (answer.trim().toLowerCase() !== "yes") refuse("the answer was not yes.");
+
+  const { bootstrap } = await stores.provisioner.confirmEnrolment(target, operator, {
+    factorId: factor.id,
+    factorCreatedAt,
+    version: context.trust?.version ?? null,
+  });
+  return (
+    `Confirmed authenticator ${factor.id} for ${email}; they can reload the page or sign in ` +
+    `again to reach the HR pages. ${bootstrap ? "Recorded as a bootstrap, with operator none." : "The operator is recorded as declared, for attribution only."}`
+  );
+}
+
 /** How a printed code reads; the command's output is its only copy. */
 const showCode = (code: string) =>
   ` Their enrolment code, valid for 4 hours and shown only now: ${code}`;
@@ -505,7 +656,7 @@ export function parseArguments(args: string[]) {
 
 const usage =
   "Usage: ensure-person, invite, create, role, grant, revoke, disable, enable, " +
-  "move-permissions, reset-authenticator or enrolment-grant; see the comment at the top of provisioning.ts.";
+  "move-permissions, reset-authenticator, enrolment-grant or confirm-enrolment; see the comment at the top of provisioning.ts.";
 
 /** The options each command accepts; any other is refused, so a typo is never dropped silently. */
 const commandOptions: Record<string, readonly string[]> = {
@@ -516,6 +667,7 @@ const commandOptions: Record<string, readonly string[]> = {
   disable: ["reassign-to"],
   "reset-authenticator": ["operator", "expire-password"],
   "enrolment-grant": ["operator"],
+  "confirm-enrolment": ["operator"],
 };
 
 export async function runCommand(stores: Stores, args: string[]): Promise<string> {
@@ -610,6 +762,8 @@ export async function runCommand(stores: Stores, args: string[]): Promise<string
       const { enrolmentCode } = await issueBootstrapGrant(stores, first, option("operator"));
       return `Issued a new enrolment code for ${first}; any earlier code no longer works.${showCode(enrolmentCode)}`;
     }
+    case "confirm-enrolment":
+      return confirmEnrolment(stores, first, option("operator"));
     default:
       throw new Error(usage);
   }
@@ -673,7 +827,7 @@ export function openStores(
 async function main(args: string[]): Promise<void> {
   const stores = openStores(commandEnvironment());
   try {
-    console.log(await runCommand(stores, args));
+    console.log(await runCommand({ ...stores, terminal: processTerminal() }, args));
   } finally {
     await stores.close();
   }

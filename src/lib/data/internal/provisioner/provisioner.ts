@@ -154,7 +154,65 @@ export type Provisioner = {
     factorIds: readonly string[],
     options?: { resetAt?: Date | null },
   ): Promise<{ version: number }>;
+  /** What confirm-enrolment checks and shows, read in a transaction that writes nothing. */
+  enrolmentContext(userId: string): Promise<EnrolmentContext>;
+  /**
+   * Adds one factor to an hr account's trusted ids after an operator confirmed it, in one audited
+   * transaction. The entry must still be at `version` (null: none yet), so a reset or another
+   * confirmation meanwhile is refused, and the newest grant and use are read again and must pass
+   * `setupRefusal` for this factor. Ids already in the entry are kept (they have no verified
+   * factor behind them, or the command would have refused); a full entry is refused. The operator
+   * is checked as for the reset.
+   */
+  confirmEnrolment(
+    targetUserId: string,
+    operatorUserId: string | null,
+    step: { factorId: string; factorCreatedAt: Date; version: number | null },
+  ): Promise<{ bootstrap: boolean }>;
 };
+
+/** The registry entry, the newest grant and the newest use record, ignoring any dated ahead. */
+export type EnrolmentContext = {
+  trust: { version: number; trustedFactorIds: string[]; resetAt?: Date } | null;
+  grant: {
+    grantId: string;
+    reason: string;
+    issuedBy: string;
+    createdAt: Date;
+    allowedUntil: Date;
+  } | null;
+  use: { grantId: string; factorId: string; usedAt: Date } | null;
+};
+
+/** How long setup may take between Auth creating the factor and the use record, and the skew. */
+const setupWindowMs = 2 * 60_000;
+const clockAllowanceMs = 5_000;
+
+/**
+ * Why a factor was not set up through the app with the account's newest code, or null when it
+ * was. Auth lets any signed-in session enrol a factor, so only a use record ties one to a code:
+ * the newest grant must postdate the last reset (one from before it stays newest until the reset
+ * completes), the newest use must name the factor and spend that grant, after the reset and inside
+ * the grant's window (5 s of skew at its start), and Auth must have created the factor at most 2
+ * minutes before the use (5 s after it, for clock skew).
+ */
+export function setupRefusal(context: EnrolmentContext, factorId: string, createdAt: Date) {
+  const { trust, grant, use } = context;
+  const resetAt = trust?.resetAt;
+  if (!use || use.factorId !== factorId) return "no setup with a one-time code names it.";
+  if (!grant || use.grantId !== grant.grantId)
+    return "its setup used a code that is not the newest.";
+  if (resetAt && !(grant.createdAt > resetAt)) return "the newest code predates the last reset.";
+  if (resetAt && !(use.usedAt > resetAt)) return "its setup came before the last reset.";
+  const used = use.usedAt.getTime();
+  if (used < grant.createdAt.getTime() - clockAllowanceMs || used > grant.allowedUntil.getTime()) {
+    return "its setup was not made while the code was valid.";
+  }
+  const lead = used - createdAt.getTime();
+  if (lead > setupWindowMs || lead < -clockAllowanceMs)
+    return "it was not created during that setup.";
+  return null;
+}
 
 /** Pause points for concurrency tests, as in the people service. Production never passes them. */
 export type ProvisionerTestHooks = {
@@ -223,6 +281,44 @@ async function emptyTrust(
   return {
     before: entry ? { version: Number(entry.version), ...stateOf(entry) } : null,
     after: { version, ...stateOf(fields) },
+  };
+}
+
+const trustedIds = (entry: Record<string, unknown>): string[] =>
+  Array.isArray(entry.trustedFactorIds)
+    ? entry.trustedFactorIds.filter((id): id is string => typeof id === "string")
+    : [];
+
+/** The context inside a transaction; grants and uses dated more than 5 s ahead are set aside. */
+async function readEnrolment(tx: ProvisionerTx, userId: string): Promise<EnrolmentContext> {
+  const ahead = new Date(Date.now() + clockAllowanceMs);
+  const entry = await tx.factorTrust.findOne({ _id: userId });
+  const grant = await tx.enrolmentGrants.findOne(
+    { authUserId: userId, createdAt: { $lte: ahead } },
+    { sort: { createdAt: -1, _id: -1 } },
+  );
+  const use = await tx.enrolmentGrantUses.findOne(
+    { authUserId: userId, usedAt: { $lte: ahead } },
+    { sort: { usedAt: -1, _id: -1 } },
+  );
+  return {
+    trust: entry && {
+      version: Number(entry.version),
+      trustedFactorIds: trustedIds(entry),
+      ...(entry.resetAt instanceof Date ? { resetAt: entry.resetAt } : {}),
+    },
+    grant: grant && {
+      grantId: String(grant._id),
+      reason: String(grant.reason),
+      issuedBy: String(grant.issuedBy),
+      createdAt: grant.createdAt as Date,
+      allowedUntil: grant.allowedUntil as Date,
+    },
+    use: use && {
+      grantId: String(use._id),
+      factorId: String(use.factorId),
+      usedAt: use.usedAt as Date,
+    },
   };
 }
 
@@ -889,6 +985,77 @@ function buildProvisioner(
           ),
         );
         return { version };
+      });
+    },
+
+    async enrolmentContext(userInput) {
+      const userId = accountId(userInput);
+      return transact("migrated", (tx) => readEnrolment(tx, userId), false);
+    },
+
+    async confirmEnrolment(targetInput, operatorInput, step) {
+      const target = accountId(targetInput);
+      const operator = operatorInput === null ? null : accountId(operatorInput);
+      if (target === operator) fail("self_change", "An HR member cannot confirm their own.");
+      const { factorId, factorCreatedAt, version } = step ?? {};
+      const valid =
+        typeof factorId === "string" &&
+        userIdPattern.test(factorId) &&
+        factorCreatedAt instanceof Date &&
+        !Number.isNaN(factorCreatedAt.getTime()) &&
+        (version === null || (Number.isInteger(version) && version > 0));
+      if (!valid)
+        fail("invalid_input", "The factor, its creation time or the version is not valid.");
+      const changed = () => fail("conflict", "The trust changed meanwhile; run it again.");
+      const requestId = randomUUID();
+      return transact("migrated", async (tx) => {
+        await assertActiveHr(tx, target, "target");
+        const issuedBy = await checkOperator(tx, target, operator);
+        const context = await readEnrolment(tx, target);
+        if ((context.trust?.version ?? null) !== version) changed();
+        const refusal = setupRefusal(context, factorId, factorCreatedAt);
+        if (refusal) fail("conflict", `Not confirmed: ${refusal}`);
+        const before = context.trust?.trustedFactorIds ?? [];
+        if (before.length >= maxTrustedFactors) {
+          fail("conflict", "This member's trusted ids are full; reset the authenticator first.");
+        }
+        const after = [...before, factorId];
+        const now = new Date();
+        if (version === null) {
+          await tx.factorTrust.insertOne({
+            _id: target,
+            trustedFactorIds: after,
+            updatedAt: now,
+            version: 1,
+          });
+        } else {
+          const updated = await tx.factorTrust.updateOne(
+            { _id: target, version },
+            { $set: { trustedFactorIds: after, updatedAt: now }, $inc: { version: 1 } },
+          );
+          if (updated.matchedCount === 0) changed();
+        }
+        await tx.auditEvents.insertOne(
+          cliEvent(
+            requestId,
+            "factor.confirmed",
+            { type: "membership", id: target },
+            version === null ? null : { version, trustedFactorIds: before },
+            // Declared on the command line, as for the reset: attribution, not proof.
+            {
+              version: (version ?? 0) + 1,
+              trustedFactorIds: after,
+              factorId,
+              grantId: context.grant!.grantId,
+              reason: context.grant!.reason,
+              usedAt: context.use!.usedAt,
+              operator: issuedBy,
+              operatorDeclared: operator !== null,
+              ...(operator === null ? { bootstrap: true } : {}),
+            },
+          ),
+        );
+        return { bootstrap: operator === null };
       });
     },
 
