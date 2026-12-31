@@ -396,8 +396,8 @@ describe("coverage", () => {
   const recordingReads: Record<string, string | null> = {
     openPersonRecord: "src/lib/data/access/people.ts",
     openRequestAnswers: "src/lib/data/access/approvals.ts",
-    openGroupQuestions: null,
-    openSuggestion: null,
+    openGroupQuestions: "src/lib/data/access/questions.ts",
+    openSuggestion: "src/lib/data/access/suggestions.ts",
   };
 
   /**
@@ -408,6 +408,10 @@ describe("coverage", () => {
     "src/lib/data/access/approvals.ts": {
       helper: "recordRequestOpening",
       callers: ["openRequestAnswers", "recordDecisionRead"],
+    },
+    "src/lib/data/access/suggestions.ts": {
+      helper: "recordSuggestionOpening",
+      callers: ["openSuggestion", "recordSuggestionDecisionRead"],
     },
   };
 
@@ -465,7 +469,12 @@ describe("coverage", () => {
       expect(calls(source, "recordAccess"), path).toBe(calls(allowed, "recordAccess"));
     }
     expect(calling.sort()).toEqual(
-      ["src/lib/data/access/approvals.ts", "src/lib/data/access/people.ts"].sort(),
+      [
+        "src/lib/data/access/approvals.ts",
+        "src/lib/data/access/people.ts",
+        "src/lib/data/access/questions.ts",
+        "src/lib/data/access/suggestions.ts",
+      ].sort(),
     );
     for (const [module, { helper, callers }] of Object.entries(recordingHelpers)) {
       const source = read(module);
@@ -504,6 +513,61 @@ describe("coverage", () => {
           calls(read(path), "recordDecisionRead") > 0,
       ),
     ).toEqual([decisionWrappers.module]);
+  });
+
+  it("records a suggestion decision's read before the decision, only where HR may see it", () => {
+    const wrappers = "src/lib/data/access/suggestion-changes.ts";
+    const source = read(wrappers);
+    for (const name of ["approveSuggestion", "rejectSuggestion"]) {
+      const body = bodyOf(source, name) ?? "";
+      const recorded = body.indexOf("await refuseUnrecorded(");
+      expect(recorded, name).toBeGreaterThan(0);
+      expect(recorded, name).toBeLessThan(body.indexOf("contentService()"));
+    }
+    for (const name of ["suggestChange", "withdrawSuggestion"]) {
+      expect(bodyOf(source, name), name).not.toMatch(/refuseUnrecorded/);
+    }
+    expect(bodyOf(source, "refuseUnrecorded")).toMatch(/recordSuggestionDecisionRead\(/);
+    // The decision's read gives back how the recording went, never the suggestion or its words.
+    const suggestions = read("src/lib/data/access/suggestions.ts");
+    const decisionRead = bodyOf(suggestions, "recordSuggestionDecisionRead") ?? "";
+    expect(decisionRead.match(/return [^;]*;/g)).toEqual([
+      'return { opening: "not_visible" };',
+      'return { opening: "not_visible" };',
+      'return { opening: "not_visible" };',
+      'return { opening: recorded ? "recorded" : "hidden" };',
+    ]);
+    expect(decisionRead).not.toMatch(/faqSuggestionTexts|readForDecision/);
+    expect(
+      files.filter(
+        (path) =>
+          path !== "src/lib/data/access/suggestions.ts" &&
+          calls(read(path), "recordSuggestionDecisionRead") > 0,
+      ),
+    ).toEqual([wrappers]);
+  });
+
+  it("returns a suggestion's words only through openSuggestion, or HR's note to its sender", () => {
+    const naming = files.filter(
+      (path) =>
+        path.startsWith("src/lib/data/access/") &&
+        /collections\.faqSuggestionTexts\b/.test(read(path)),
+    );
+    expect(naming).toEqual(["src/lib/data/access/suggestions.ts"]);
+    const count = (text: string) => text.match(/collections\.faqSuggestionTexts\b/g)?.length ?? 0;
+    const suggestions = read("src/lib/data/access/suggestions.ts");
+    const own = bodyOf(suggestions, "mySuggestions") ?? "";
+    const forDecision = bodyOf(suggestions, "readForDecision") ?? "";
+    expect(count(own) + count(forDecision)).toBe(count(suggestions));
+    expect(count(forDecision)).toBe(1);
+    // The sender's list reads HR's note alone, for the viewer's own suggestions.
+    expect(own).toMatch(/projection: \{ decisionNote: 1 \}/);
+    expect(own).toMatch(/\{ authUserId: caps\.authUserId \}/);
+    expect(suggestions).not.toMatch(
+      /export async function (readForDecision|suggestionForDecision)/,
+    );
+    expect(calls(suggestions, "readForDecision")).toBe(2); // its definition and one call
+    expect(calls(bodyOf(suggestions, "openSuggestion") ?? "", "readForDecision")).toBe(1);
   });
 
   it("returns a request's answers only through openRequestAnswers, or to the requester", () => {
