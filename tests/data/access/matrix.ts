@@ -58,6 +58,8 @@ export type World = {
   /** A question the employee asked that no FAQ answered, in its own group. */
   employeeQuestionId: string;
   questionGroupId: string;
+  /** The employee's suggestion for the FAQ for everyone, rejected with HR's note. */
+  employeeSuggestionId: string;
   /** Active forms, one for each kind of audience. */
   formForAllSlug: string;
   formForManagersSlug: string;
@@ -112,7 +114,8 @@ export type Entry = {
     | "requests"
     | "approvals"
     | "notifications"
-    | "inbox";
+    | "inbox"
+    | "suggestions";
   // request-changes holds only writes, which matrix-meta lists apart: no entry here.
   fn: string;
   case: string;
@@ -134,6 +137,15 @@ const faqCitationKeys = ["id", "kind", "version"];
 const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
 const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "sections", "state"];
 const myQuestionKeys = ["answerChanged", "answerGone", "askedOn", "id", "outcome", "text"];
+const mySuggestionKeys = [
+  "createdAt",
+  "decisionNote",
+  "faqId",
+  "faqTitle",
+  "id",
+  "noteGone",
+  "state",
+];
 const questionGroupKeys = [
   "count",
   "countBand",
@@ -837,6 +849,33 @@ export const matrix: Entry[] = [
           question.outcome === "not_answered" &&
           question.answerChanged === false &&
           question.answerGone === false
+        );
+      }),
+    },
+  },
+  {
+    module: "suggestions",
+    fn: "mySuggestions",
+    case: "the viewer's own suggestions, only the employee having made any; never their own words",
+    call: (fn, caps) => fn(caps as never),
+    expect: {
+      ...everyone(hidden),
+      employee: allow(mySuggestionKeys, (result, world) => {
+        const [suggestion] = result as {
+          id: string;
+          faqId: string;
+          state: string;
+          decisionNote: unknown;
+          noteGone: unknown;
+        }[];
+        return (
+          (result as unknown[]).length === 1 &&
+          suggestion?.id === world.employeeSuggestionId &&
+          suggestion.faqId === world.faqForAllId &&
+          suggestion.state === "rejected" &&
+          suggestion.decisionNote === "The answer is already right." &&
+          suggestion.noteGone === false &&
+          !JSON.stringify(result).includes("own reason")
         );
       }),
     },
