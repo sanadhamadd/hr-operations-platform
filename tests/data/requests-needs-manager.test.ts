@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 // hoisted above the imports.
 vi.mock("server-only", () => ({}));
 
-import { hrQueue, requestForDecision } from "@/lib/data/access/approvals";
+import { hrQueue, openRequestAnswers } from "@/lib/data/access/approvals";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import type { Capabilities } from "@/lib/data/internal/policy";
@@ -100,7 +100,7 @@ describe("a manager step left without an active manager (F21)", () => {
   ] as const)("is flagged for HR, who may skip it, when %s", async (_name, change) => {
     const pending = await pendingWithManager();
     await change(pending);
-    expect(await requestForDecision(hr, pending.id)).toMatchObject({
+    expect(await openRequestAnswers(hr, pending.id)).toMatchObject({
       stepKind: "manager",
       needsManager: true,
       requesterLeft: false,
@@ -114,7 +114,7 @@ describe("a manager step left without an active manager (F21)", () => {
 
   it("isn't flagged, or offered to HR to skip, while the manager is active", async () => {
     const pending = await pendingWithManager();
-    expect(await requestForDecision(hr, pending.id)).toMatchObject({
+    expect(await openRequestAnswers(hr, pending.id)).toMatchObject({
       stepKind: "manager",
       needsManager: false,
       may: { skip: false },

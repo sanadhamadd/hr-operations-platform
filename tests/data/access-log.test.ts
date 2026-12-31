@@ -395,19 +395,40 @@ describe("coverage", () => {
    */
   const recordingReads: Record<string, string | null> = {
     openPersonRecord: "src/lib/data/access/people.ts",
-    openRequestAnswers: null,
+    openRequestAnswers: "src/lib/data/access/approvals.ts",
     openGroupQuestions: null,
     openSuggestion: null,
   };
 
-  /** The body of `name`, an exported function of `source`, up to the next top-level item. */
+  /**
+   * A module whose reads record through one unexported helper: that helper holds the module's only
+   * recordAccess call, and only the named functions call it.
+   */
+  const recordingHelpers: Record<string, { helper: string; callers: string[] }> = {
+    "src/lib/data/access/approvals.ts": {
+      helper: "recordRequestOpening",
+      callers: ["openRequestAnswers", "recordDecisionRead"],
+    },
+  };
+
+  /** The decide wrappers, which refuse a decision whose reading can't be recorded. */
+  const decisionWrappers = {
+    module: "src/lib/data/access/request-changes.ts",
+    helper: "refuseUnrecorded",
+    callers: ["decideManagerStep", "decideHrStep"],
+    others: ["withdrawRequest", "skipManagerStep", "closeRequest"],
+  };
+
+  /** The body of `name`, a function of `source`, up to the next top-level item. */
   function bodyOf(source: string, name: string): string | null {
-    const start = source.search(new RegExp(`export async function ${name}\\(`));
+    const start = source.search(new RegExp(`(export )?async function ${name}\\(`));
     if (start < 0) return null;
     const rest = source.slice(start);
     const end = rest.slice(1).search(/\n(export |function |const |type |\/\*\*)/);
     return end < 0 ? rest : rest.slice(0, end + 1);
   }
+  const calls = (text: string, name: string) =>
+    text.match(new RegExp(`\\b${name}\\(`, "g"))?.length ?? 0;
 
   it("names the four reads, and each that exists records its opening", () => {
     for (const [name, module] of Object.entries(recordingReads)) {
@@ -419,11 +440,14 @@ describe("coverage", () => {
         continue;
       }
       expect(defining, name).toEqual([module]);
-      expect(bodyOf(read(module), name), name).toMatch(/accessLog\(\)\.recordAccess\(/);
+      const helper = recordingHelpers[module]?.helper;
+      expect(bodyOf(read(module), name), name).toMatch(
+        helper ? new RegExp(`await ${helper}\\(`) : /accessLog\(\)\.recordAccess\(/,
+      );
     }
   });
 
-  it("records only from those reads", () => {
+  it("records only from those reads, or their module's one helper", () => {
     const calling = files.filter(
       (path) =>
         path !== "src/lib/data/internal/privileged/access-log.ts" &&
@@ -431,15 +455,94 @@ describe("coverage", () => {
     );
     for (const path of calling) {
       const source = read(path);
-      const inReads = Object.entries(recordingReads)
-        .filter(([, module]) => module === path)
-        .map(([name]) => bodyOf(source, name) ?? "")
-        .join("\n");
-      expect(source.match(/recordAccess\(/g)?.length, path).toBe(
-        inReads.match(/recordAccess\(/g)?.length,
+      const helper = recordingHelpers[path];
+      const allowed = helper
+        ? (bodyOf(source, helper.helper) ?? "")
+        : Object.entries(recordingReads)
+            .filter(([, module]) => module === path)
+            .map(([name]) => bodyOf(source, name) ?? "")
+            .join("\n");
+      expect(calls(source, "recordAccess"), path).toBe(calls(allowed, "recordAccess"));
+    }
+    expect(calling.sort()).toEqual(
+      ["src/lib/data/access/approvals.ts", "src/lib/data/access/people.ts"].sort(),
+    );
+    for (const [module, { helper, callers }] of Object.entries(recordingHelpers)) {
+      const source = read(module);
+      expect(source, helper).not.toMatch(new RegExp(`export async function ${helper}\\(`));
+      // Its definition, and one call from each named function.
+      expect(calls(source, helper), helper).toBe(callers.length + 1);
+      for (const caller of callers) {
+        expect(calls(bodyOf(source, caller) ?? "", helper), caller).toBe(1);
+      }
+    }
+  });
+
+  it("records a decision's read before the decision, only where the decider may read it", () => {
+    const source = read(decisionWrappers.module);
+    for (const name of decisionWrappers.callers) {
+      const body = bodyOf(source, name) ?? "";
+      const recorded = body.indexOf(`await ${decisionWrappers.helper}(`);
+      expect(recorded, name).toBeGreaterThan(0);
+      expect(recorded, name).toBeLessThan(body.indexOf("requestService()"));
+    }
+    for (const name of decisionWrappers.others) {
+      expect(bodyOf(source, name), name).not.toMatch(new RegExp(decisionWrappers.helper));
+    }
+    expect(bodyOf(source, decisionWrappers.helper)).toMatch(/recordDecisionRead\(/);
+    // The decision's read gives back how the recording went, never the request or its answers.
+    const approvals = read("src/lib/data/access/approvals.ts");
+    const decisionRead = bodyOf(approvals, "recordDecisionRead") ?? "";
+    expect(decisionRead.match(/return [^;]*;/g)).toEqual([
+      'return { opening: "not_visible" };',
+      expect.stringMatching(/^return \{ opening: \(await recordRequestOpening\(/),
+    ]);
+    expect(
+      files.filter(
+        (path) =>
+          path !== "src/lib/data/access/approvals.ts" &&
+          calls(read(path), "recordDecisionRead") > 0,
+      ),
+    ).toEqual([decisionWrappers.module]);
+  });
+
+  it("returns a request's answers only through openRequestAnswers, or to the requester", () => {
+    const naming = files.filter(
+      (path) =>
+        path.startsWith("src/lib/data/access/") && /collections\.requestAnswers\b/.test(read(path)),
+    );
+    expect(naming.sort()).toEqual(
+      ["src/lib/data/access/approvals.ts", "src/lib/data/access/requests.ts"].sort(),
+    );
+    const count = (text: string) => text.match(/collections\.requestAnswers\b/g)?.length ?? 0;
+    // approvals: read only in the unexported readForDecision, which only the two recording reads call.
+    const approvals = read("src/lib/data/access/approvals.ts");
+    expect(count(bodyOf(approvals, "readForDecision") ?? "")).toBe(count(approvals));
+    expect(approvals).not.toMatch(/export async function readForDecision/);
+    expect(calls(approvals, "readForDecision")).toBe(3); // its definition and two calls
+    for (const caller of ["openRequestAnswers", "recordDecisionRead"]) {
+      expect(calls(bodyOf(approvals, caller) ?? "", "readForDecision"), caller).toBe(1);
+    }
+    // requests: read only in getMyRequest, for a request the viewer submitted.
+    const requests = read("src/lib/data/access/requests.ts");
+    const own = bodyOf(requests, "getMyRequest") ?? "";
+    expect(count(own)).toBe(count(requests));
+    expect(own).toMatch(/requesterId: caps\.authUserId/);
+  });
+
+  it("lets no decision page read a request but through openRequestAnswers", () => {
+    for (const page of [
+      "src/app/(employee)/approvals/[id]/page.tsx",
+      "src/app/admin/requests/[id]/page.tsx",
+    ]) {
+      expect(read(page), page).toMatch(/openRequestAnswers\(capabilities, id\)/);
+      expect(read(page), page).toMatch(
+        /<AnswersHidden\s+shown=\{request\.answersHidden !== null\}/,
       );
     }
-    expect(calling).toEqual(["src/lib/data/access/people.ts"]);
+    expect(read("src/lib/data/access/approvals.ts")).not.toMatch(
+      /export async function requestForDecision/,
+    );
   });
 
   it("opens the record on every page under admin/people/[id] that shows it, and nowhere else", () => {

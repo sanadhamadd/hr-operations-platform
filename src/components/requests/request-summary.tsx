@@ -1,7 +1,7 @@
 import styles from "@/components/forms/forms.module.css";
 import { dayFormat, stateWords } from "@/components/forms/words";
 import { anonymisedLabel } from "@/components/people/format";
-import type { PersonName, RequestForDecision } from "@/lib/data/access/approvals";
+import type { OpenedRequest, PersonName, RequestForDecision } from "@/lib/data/access/approvals";
 import { answerText } from "@/lib/forms/validate";
 
 import { deciderStepWords, noteLabelFor, outcomeWords } from "./labels";
@@ -33,7 +33,7 @@ export function deciderStateLine(
   return `${stateWords[request.state]}${day}`;
 }
 
-export function RequestSummary({ request }: { request: RequestForDecision }) {
+export function RequestSummary({ request }: { request: OpenedRequest }) {
   const decisionAt = new Map(request.decisions.map((decision) => [decision.stepIndex, decision]));
   return (
     <>
@@ -76,6 +76,8 @@ export function RequestSummary({ request }: { request: RequestForDecision }) {
               </div>
             ))}
           </dl>
+        ) : request.answersHidden ? (
+          <p>The answers are hidden while access recording is down.</p>
         ) : (
           <p>The answers to this request are no longer kept.</p>
         )}
