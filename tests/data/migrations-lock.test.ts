@@ -22,8 +22,6 @@ afterEach(async () => {
   await Promise.all(opened.splice(0).map((db) => db.drop()));
 });
 
-// Short leases, so a test outlives several of them.
-const timing = { lockTtlMs: 300, lockRenewMs: 100 };
 // For the tests that must keep their lease. Under the full suite's load, one lock write was
 // measured taking 1.5 s, and the server sets the new expiry from when the write started, so a 1 s
 // lease could lapse inside a single slow renewal. 3 s leaves twice the worst seen.
@@ -32,7 +30,42 @@ const steady = { lockTtlMs: 3_000, lockRenewMs: 300 };
 // when one renewal came late, so its lease is 10 s, more than six times the slowest lock write
 // seen. Renewed every 400 ms, it lapses only if no renewal lands for over 9 s.
 const renewedLease = { lockTtlMs: 10_000, lockRenewMs: 400 };
+// For the tests that lose the lock on purpose: the test itself fails a renewal, takes the lock or
+// expires it, so the lease never has to lapse on its own and is long enough that it can't before
+// migration 1 starts. Renewed often, so a renewal follows the test's change quickly.
+const lostOnPurpose = { lockTtlMs: 10_000, lockRenewMs: 100 };
+// For the one test that needs a real lapse: a blocked event loop sends no renewal, so the lease
+// runs out on the server. The busy wait outlasts the lease by 2 s, more than the slowest lock
+// write seen, so even a renewal sent just before the loop blocked has expired by its end.
+const lapsing = { lockTtlMs: 3_000, lockRenewMs: 300 };
+const busyMs = lapsing.lockTtlMs + 2_000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/**
+ * How long a test waits for a renewal after it takes or expires the lock. A renewal already past
+ * beforeRenew when the test writes can land after it, match nothing and mark the lease lost; no
+ * renewal follows a lost lease, so the wait would never end. Either way the outcome is the same:
+ * the loss is marked already, or the recording transaction refuses to record. So the wait is
+ * capped, and the cap only bounds how long a test waits for a renewal that may never come.
+ */
+const renewalWaitMs = 2_000;
+/** Lets every callback already queued run, without waiting on the clock. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * A beforeRenew hook and a way to wait for the next renewal it sees, so a test waits for a renewal
+ * to happen instead of sleeping and hoping one did. Arm it before the change the renewal is to
+ * find, so a renewal that starts just after the change is not missed.
+ */
+function renewalWatch() {
+  let next: (() => void) | undefined;
+  return {
+    beforeRenew: async () => {
+      next?.();
+      next = undefined;
+    },
+    nextRenewal: () => new Promise<void>((resolve) => (next = resolve)),
+  };
+}
 
 function migration(id: number, calls: number[], up: () => Promise<void> = async () => {}) {
   return {
@@ -64,9 +97,9 @@ describe("migration test hooks", () => {
   });
 });
 
-// Each case runs real lock writes and sleeps past several leases; under a loaded machine a lock
-// write has taken 1.5 s, so the cases get room well beyond their own waits. The waits and the
-// assertions are unchanged.
+// Each case runs real lock writes; under a loaded machine a lock write has taken 1.5 s. So no case
+// counts on a lease lapsing by itself unless that is its rule, none waits a fixed time for a
+// renewal it can wait for instead, and each gets room well beyond its own waits.
 describe("the migration lock lease", { timeout: 60_000 }, () => {
   it(
     "is renewed past several leases, and holds off a second runner meanwhile",
@@ -136,18 +169,29 @@ describe("the migration lock lease", { timeout: 60_000 }, () => {
   it("stops the run when a renewal fails, records nothing and releases the lock", async () => {
     const { admin, root } = await freshDatabase("renewal_fails");
     const calls: number[] = [];
-    let renewals = 0;
+    // Renewals before migration 1 starts succeed, however many run; the first one while it runs
+    // fails, and migration 1 waits for that failure rather than for a time.
+    let started = false;
+    let failed: () => void = () => {};
+    const failure = new Promise<void>((resolve) => (failed = resolve));
 
     await expect(
       applyMigrationsWithTestHooks(
         admin,
-        [migration(1, calls, () => sleep(400)), migration(2, calls)],
-        timing,
+        [
+          migration(1, calls, async () => {
+            started = true;
+            await failure;
+            await settle();
+          }),
+          migration(2, calls),
+        ],
+        lostOnPurpose,
         {
           beforeRenew: async () => {
-            renewals += 1;
-            // The renewal before migration 1 succeeds; the first one while it runs fails.
-            if (renewals > 1) throw new Error("injected renewal failure");
+            if (!started) return;
+            failed();
+            throw new Error("injected renewal failure");
           },
         },
       ),
@@ -162,20 +206,23 @@ describe("the migration lock lease", { timeout: 60_000 }, () => {
     const { admin, root } = await freshDatabase("stolen");
     const calls: number[] = [];
     const locks = root.collection(collections.schemaMigrationLocks);
+    const watch = renewalWatch();
 
     await expect(
-      applyMigrations(
+      applyMigrationsWithTestHooks(
         admin,
         [
           migration(1, calls, async () => {
+            const renewal = watch.nextRenewal();
             await locks.updateOne({ _id: "migrations" as never }, { $set: { owner: "thief" } });
-            await sleep(250);
+            await Promise.race([renewal, sleep(renewalWaitMs)]);
           }),
           migration(2, calls),
         ],
-        timing,
+        lostOnPurpose,
+        { beforeRenew: watch.beforeRenew },
       ),
-    ).rejects.toThrow(/Lost the migration lock/);
+    ).rejects.toThrow(/Lost the migration lock \(it expired or another runner took it\)/);
 
     expect(calls).toEqual([1]);
     expect(await recordedIds(root)).toEqual([]);
@@ -186,23 +233,26 @@ describe("the migration lock lease", { timeout: 60_000 }, () => {
     const { admin, root } = await freshDatabase("expired");
     const calls: number[] = [];
     const locks = root.collection(collections.schemaMigrationLocks);
+    const watch = renewalWatch();
 
     await expect(
-      applyMigrations(
+      applyMigrationsWithTestHooks(
         admin,
         [
           migration(1, calls, async () => {
+            const renewal = watch.nextRenewal();
             await locks.updateOne(
               { _id: "migrations" as never },
               { $set: { expiresAt: new Date(Date.now() - 60_000) } },
             );
-            await sleep(250);
+            await Promise.race([renewal, sleep(renewalWaitMs)]);
           }),
           migration(2, calls),
         ],
-        timing,
+        lostOnPurpose,
+        { beforeRenew: watch.beforeRenew },
       ),
-    ).rejects.toThrow(/Lost the migration lock/);
+    ).rejects.toThrow(/Lost the migration lock \(it expired or another runner took it\)/);
 
     expect(calls).toEqual([1]);
     expect(await recordedIds(root)).toEqual([]);
@@ -218,14 +268,14 @@ describe("the migration lock lease", { timeout: 60_000 }, () => {
         [
           migration(1, calls, async () => {
             // Busy-wait past the lease: no timer can fire, so no renewal notices anything.
-            const until = Date.now() + 700;
+            const until = Date.now() + busyMs;
             while (Date.now() < until) {
               // blocking on purpose
             }
           }),
           migration(2, calls),
         ],
-        timing,
+        lapsing,
       ),
     ).rejects.toThrow(/Lost the migration lock \(it expired or another runner took it\)/);
 
@@ -241,8 +291,14 @@ describe("the migration lock lease", { timeout: 60_000 }, () => {
       expiresAt: new Date(Date.now() + 200),
     });
 
+    // The second runner keeps its own lease steadily, and gives up well before the test's own
+    // limit, so a runner that never takes over fails here rather than running out of time.
     await expect(
-      applyMigrations(admin, [migration(1, [])], { ...timing, lockPollMs: 50 }),
+      applyMigrations(admin, [migration(1, [])], {
+        ...steady,
+        lockTimeoutMs: 10_000,
+        lockPollMs: 50,
+      }),
     ).resolves.toEqual({ applied: [1] });
     expect(await lockOf(root)).toBeNull();
   });
