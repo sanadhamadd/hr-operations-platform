@@ -60,6 +60,10 @@ vi.mock("../internal/privileged/request-service", () => {
   return { RequestServiceError, requestService: () => service };
 });
 
+// Recording the decider's reading of the answers, which a decision needs first.
+const reads = vi.hoisted(() => ({ recordDecisionRead: vi.fn() }));
+vi.mock("./approvals", () => reads);
+
 const changes = await import("./request-changes");
 const { RequestServiceError } = await import("../internal/privileged/request-service");
 const { DataUnavailable } = await import("../internal/policy");
@@ -77,6 +81,7 @@ const submitKey = "a".repeat(32);
 
 beforeEach(() => {
   for (const fn of Object.values(service)) fn.mockReset().mockResolvedValue(null);
+  reads.recordDecisionRead.mockReset().mockResolvedValue({ opening: "recorded" });
 });
 
 /*
@@ -210,6 +215,34 @@ describe("decisions", () => {
     outcome: "approved" as const,
   };
   const options = { note: "Enjoy the time off.", requestId: "r-1" };
+
+  it("record the reading first, and refuse a decision whose reading can't be recorded", async () => {
+    await changes.decideManagerStep(null, manager(), binding, options);
+    expect(reads.recordDecisionRead).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      binding.requestId,
+      { requestId: options.requestId },
+    );
+    expect(reads.recordDecisionRead.mock.invocationCallOrder[0]).toBeLessThan(
+      service.decideManagerStep.mock.invocationCallOrder[0]!,
+    );
+
+    reads.recordDecisionRead.mockResolvedValue({ opening: "hidden" });
+    service.decideHrStep.mockClear();
+    for (const decide of [
+      () => changes.decideManagerStep(null, manager(), binding, options),
+      () => changes.decideHrStep(freshProof(), hrMember(), { ...binding, stepKind: "hr" }, options),
+    ]) {
+      await expect(decide()).rejects.toMatchObject({ code: "answers_hidden" });
+    }
+    expect(service.decideManagerStep).toHaveBeenCalledTimes(1);
+    expect(service.decideHrStep).not.toHaveBeenCalled();
+
+    // One who may not read the request gets nothing recorded here; the service refuses as before.
+    reads.recordDecisionRead.mockResolvedValue({ opening: "not_visible" });
+    await changes.decideManagerStep(null, manager(), binding, options);
+    expect(service.decideManagerStep).toHaveBeenCalledTimes(2);
+  });
 
   it("pass a manager's decision to the service with no code, once, saying none was checked", async () => {
     await changes.decideManagerStep(null, manager(), binding, options);
