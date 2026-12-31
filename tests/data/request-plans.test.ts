@@ -99,7 +99,7 @@ function expectIndexed(plans: Document[], atLeast: number) {
   // A filter that caught nothing would otherwise pass.
   expect(plans.length).toBeGreaterThanOrEqual(atLeast);
   for (const plan of plans) {
-    expect(plan.planSummary, nameOf(plan)).toMatch(/IXSCAN|IDHACK|EXPRESS/);
+    expect(plan.planSummary, nameOf(plan)).toMatch(/IXSCAN|IDHACK|EXPRESS|COUNT_SCAN/);
     expect(plan.planSummary, nameOf(plan)).not.toMatch(/COLLSCAN/);
   }
 }
@@ -254,11 +254,31 @@ describe("the retention and reconcile commands", () => {
       $unset: { name: "", workEmail: "", authUserId: "" },
     });
 
+    // An old event in each outbox and a place for the notifier, so the outbox reads and removals
+    // run too: the dry run counts each outbox's events, the run pages through them.
+    const idClass = (await root.collection("idSource").insertOne({})).insertedId
+      .constructor as new () => unknown;
+    const old = new Date(start.getTime() - 400 * 86_400_000);
+    await root.collection(collections.requestEvents).insertOne({
+      _id: new idClass(),
+      requestRef: ended,
+      kind: "submitted",
+      at: old,
+    } as Document);
+    await root.collection(collections.notifierState).insertOne({
+      _id: "requestEvents",
+      resumeToken: null,
+      startAt: start,
+      passedAt: start,
+      checkedAt: start,
+    } as Document);
+
     const retention = await db.as("retention");
     // A dry run counts where a run writes, so both are profiled.
     const retained = await plansOf(userNames.retention, async () => {
-      await runRetention(retention, { apply: false, now: start });
-      await runRetention(retention, { apply: true, now: start });
+      const serverTime = async () => start;
+      await runRetention(retention, { apply: false, now: start, serverTime });
+      await runRetention(retention, { apply: true, now: start, serverTime });
     });
     // The page of ended requests walks the id index and stops after its last match. The state
     // index would read every ended request, and sort them in memory, for each page.
@@ -274,12 +294,29 @@ describe("the retention and reconcile commands", () => {
     const isLeaversRead = (plan: Document) =>
       plan.ns === `${db.name}.${collections.people}` &&
       plan.command?.filter?.anonymisedAt?.$exists === true;
+    // The outbox reads walk the at index, oldest first, and stop at the cutoff; the dry run's
+    // counts are answered from that index alone; the removal names the ids it read. The places
+    // are read by id.
+    const outboxPlans = retained.filter((plan) =>
+      /\.(requestEvents|questionEvents|suggestionEvents)$/.test(String(plan.ns)),
+    );
+    const outboxReads = outboxPlans.filter((plan) => plan.op !== "remove");
+    expect(outboxReads).toHaveLength(3 + 3 + 1);
+    const counts = outboxReads.filter((plan) => plan.command?.aggregate !== undefined);
+    expect(counts).toHaveLength(3);
+    for (const read of outboxReads) {
+      expect(read.planSummary, nameOf(read)).toBe(
+        counts.includes(read) ? "COUNT_SCAN { at: 1 }" : "IXSCAN { at: 1 }",
+      );
+      expect(read.hasSortStage ?? false, nameOf(read)).toBe(false);
+    }
+    expect(outboxPlans.filter((plan) => plan.op === "remove")).toHaveLength(1);
     const leavers = retained.filter(isLeaversRead);
     expect(leavers).toHaveLength(2);
     expectTimeLimited(leavers);
     expectIndexed(
       retained.filter((plan) => !isLeaversRead(plan)),
-      12,
+      12 + 8,
     );
     expectTimeLimited(retained);
 
