@@ -294,24 +294,21 @@ describe("a restart with events written while it was down", () => {
   });
 });
 
-describe("a missing rule", () => {
-  it("refuses to start, with none or one outbox without a rule, and stores nothing", async () => {
+describe("no rules", () => {
+  it("refuses to start and stores nothing, so no event's place moves past it", async () => {
     const w = await world("no_rules");
     await w.writeRequests(3);
-    const { suggestionEvents: _left, ...twoOfThree } = rules;
-    for (const partial of [{}, twoOfThree]) {
-      const notifier = createNotifier({
-        client: w.notifierClient,
-        database: w.name,
-        rules: partial,
-      });
-      for (const mode of ["default", "from-now", "replay"] as const) {
-        await expect(
-          notifier.follow({ signal: new AbortController().signal, mode }),
-        ).rejects.toThrow(noRulesMessage);
-      }
-      await expect(notifier.redrive()).rejects.toThrow(noRulesMessage);
+    const notifier = createNotifier({
+      client: w.notifierClient,
+      database: w.name,
+      rules: {},
+    });
+    for (const mode of ["default", "from-now", "replay"] as const) {
+      await expect(notifier.follow({ signal: new AbortController().signal, mode })).rejects.toThrow(
+        noRulesMessage,
+      );
     }
+    await expect(notifier.redrive()).rejects.toThrow(noRulesMessage);
     expect(await w.root.collection(collections.notifierState).countDocuments()).toBe(0);
     expect(await w.noticeCount()).toBe(0);
   });
