@@ -1,5 +1,7 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import type { Document, ObjectId } from "mongodb";
 
 import { assertFreshProof, sensitiveChangeFreshSeconds, type FreshProof } from "@/lib/auth/session";
@@ -13,6 +15,7 @@ import {
   type Capabilities,
 } from "../internal/policy";
 import { banded, underFive } from "../internal/analytics/banding";
+import { accessLog, failureName } from "../internal/privileged/access-log";
 import { questionService, QuestionServiceError } from "../internal/privileged/question-service";
 import { actingUserFor } from "./acting-user";
 import { readerAudiences } from "./audiences";
@@ -371,6 +374,150 @@ export async function closeGroup(
     }
     throw error;
   }
+}
+
+/** A question group as HR opens it to read its questions, with the opening recorded. */
+export type OpenedGroup = {
+  id: string;
+  /** False once the group was answered or closed. */
+  open: boolean;
+  createdOn: Date;
+  /** The words the inbox shows for the group, or null when none are kept or while hidden. */
+  representative: string | null;
+  /**
+   * Each kept wording once, in alphabetical order, at most groupQuestionLimit: no ids, dates,
+   * askers, repeats or order of asking, and nothing for a question whose words are gone. Null for a
+   * group the inbox shows as under five, and while hidden.
+   */
+  questions: string[] | null;
+  /** More wordings are kept than the ones shown. False while hidden. */
+  more: boolean;
+  /**
+   * The inbox shows the group's figure as under five, so only the representative is shown: a list,
+   * one line a question, would give the exact count. False while hidden.
+   */
+  few: boolean;
+  /** Set while the access log can't record the opening: every word is withheld. */
+  wordsHidden: "recording_down" | null;
+};
+
+/** The most questions one opening shows. */
+export const groupQuestionLimit = 200;
+/** The most of a group's questions one opening looks through for kept words. */
+export const groupMemberLimit = 2_000;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The line logged when a group's words are withheld: fixed words, never an id or the words. */
+export const wordsHiddenLine =
+  "Access recording failed: a question group's words were withheld because the opening could not be logged.";
+
+/**
+ * HR's read behind the group's questions page: the group's kept wordings, each once, in
+ * alphabetical order, so neither repeats nor order say how many asked or when, with the opening
+ * recorded in the access log. A group the inbox shows as under five gives its representative
+ * alone, by the inbox's own rule. The words may be several people's, so the entry names no
+ * subject. It fails closed: when the entry can't be written every word is withheld, a line is
+ * logged, and wordsHidden tells the page to say so; the group can still be closed. A resolved
+ * group is read and recorded the same way while its words are kept. Null, recording nothing, for
+ * an id that is not a UUID or a missing group. Only words are read, never who asked them.
+ * `memberLimit` lowers how many questions are looked through, for tests; it can't raise it.
+ */
+export async function openGroupQuestions(
+  caps: Capabilities,
+  id: unknown,
+  { memberLimit: requested = groupMemberLimit }: { memberLimit?: number } = {},
+): Promise<OpenedGroup | null> {
+  assertCapabilities(caps);
+  if (!caps.isHr) throw new ReadRefused("Only HR may read a group's questions.");
+  if (typeof id !== "string" || !uuidPattern.test(id)) return null;
+  const limit = Math.max(1, Math.min(Math.trunc(Number(requested)) || 1, groupMemberLimit));
+  const read = await readAccessData(async () => {
+    const group = await collection(collections.questionGroups).findOne(
+      { _id: id as never },
+      {
+        projection: { state: 1, count: 1, representativeId: 1, createdOn: 1 },
+        maxTimeMS: readTimeLimitMs,
+      },
+    );
+    if (!group) return null;
+    const representative = (await representatives([group])).get(id) ?? null;
+    // The inbox's own figure: under five, and a list's length would give the exact count.
+    const few = (banded(Number(group.count)) ?? underFive).countBand === "under_5";
+    if (few) return { group, few, words: [], representative, beyond: false };
+    const found = await collection(collections.questions)
+      .find(
+        { groupId: id },
+        {
+          projection: { _id: 1 },
+          sort: { askedOn: 1, _id: 1 },
+          hint: "groupId",
+          // One past the limit, to tell a group that has more questions than are looked through.
+          limit: limit + 1,
+          maxTimeMS: readTimeLimitMs,
+        },
+      )
+      .toArray();
+    const beyond = found.length > limit;
+    const members = found.slice(0, limit);
+    // Kept wordings, each once, a batch of ids at a time, until one more than is shown.
+    const at = new Date();
+    const wordings = new Set<string>();
+    for (let start = 0; start < members.length && wordings.size <= groupQuestionLimit;) {
+      const ids = members.slice(start, start + lookupBatch).map((member) => member._id);
+      start += lookupBatch;
+      const texts = await collection(collections.questionTexts)
+        .find(
+          { _id: { $in: ids as never[] }, expiresAt: { $gt: at } },
+          {
+            projection: { text: 1, askedOn: 1 },
+            sort: { askedOn: 1, _id: 1 },
+            maxTimeMS: readTimeLimitMs,
+          },
+        )
+        .toArray();
+      for (const text of texts) {
+        if (typeof text.text === "string" && text.text.trim() !== "") wordings.add(text.text);
+      }
+    }
+    const words = [...wordings].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return { group, few, words, representative, beyond };
+  });
+  if (!read) return null;
+  const { group, few, words, representative, beyond } = read;
+  const opened = {
+    id,
+    open: group.state === "open",
+    createdOn: group.createdOn as Date,
+  };
+  try {
+    await accessLog().recordAccess(
+      { personId: caps.personId, authUserId: caps.authUserId, role: caps.role },
+      "question_group",
+      id,
+      null,
+      { requestId: randomUUID() },
+    );
+  } catch (error) {
+    // The fixed line, and the failure's name alone: never its message, the id or the words.
+    console.error(wordsHiddenLine, failureName(error));
+    return {
+      ...opened,
+      representative: null,
+      questions: null,
+      more: false,
+      few: false,
+      wordsHidden: "recording_down",
+    };
+  }
+  return {
+    ...opened,
+    representative,
+    questions: few ? null : words.slice(0, groupQuestionLimit),
+    // More kept wordings than shown, or questions past the ones looked through.
+    more: words.length > groupQuestionLimit || beyond,
+    few,
+    wordsHidden: null,
+  };
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

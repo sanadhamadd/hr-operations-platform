@@ -137,7 +137,7 @@ const faqCitationKeys = ["id", "kind", "version"];
 const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
 const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "sections", "state"];
 const myQuestionKeys = ["answerChanged", "answerGone", "askedOn", "id", "outcome", "text"];
-const suggestionForDecisionKeys = [
+const openSuggestionKeys = [
   "createdAt",
   "expiresAt",
   "faq",
@@ -896,11 +896,11 @@ export const matrix: Entry[] = [
   },
   {
     module: "suggestions",
-    fn: "suggestionForDecision",
-    case: "the employee's suggestion, with its words: HR alone",
+    fn: "openSuggestion",
+    case: "the employee's suggestion, with its words, recorded: HR alone",
     call: (fn, caps, world) => fn(caps as never, world.employeeSuggestionId as never),
     expect: (() => {
-      const forHr = allow(suggestionForDecisionKeys, (result, world) => {
+      const forHr = allow(openSuggestionKeys, (result, world) => {
         const suggestion = result as {
           id: string;
           faqId: string;
@@ -914,11 +914,48 @@ export const matrix: Entry[] = [
           suggestion.faq?.id === world.faqForAllId &&
           suggestion.state === "rejected" &&
           suggestion.text?.reason === "The suggester's own reason" &&
-          suggestion.text.decisionNote === "The answer is already right."
+          suggestion.text.decisionNote === "The answer is already right." &&
+          (result as { textHidden: unknown }).textHidden === null
         );
       });
       return { ...everyone(hidden), hr: forHr, peopleHr: forHr };
     })(),
+  },
+  {
+    module: "suggestions",
+    fn: "recordSuggestionDecisionRead",
+    case: "the employee's suggestion before a decision: recorded for HR, for nobody else",
+    call: (fn, caps, world) =>
+      fn(caps as never, world.employeeSuggestionId as never, { requestId: "req-matrix" } as never),
+    expect: (() => {
+      const opening = (value: string) =>
+        allow(["opening"], (result) => (result as { opening: unknown }).opening === value);
+      return {
+        ...everyone(opening("not_visible")),
+        hr: opening("recorded"),
+        peopleHr: opening("recorded"),
+      };
+    })(),
+  },
+  {
+    module: "suggestions",
+    fn: "recordSuggestionDecisionRead",
+    case: "an id that is not a UUID, and a missing one: not visible to anyone",
+    call: async (fn, caps) => {
+      const options = { requestId: "req-matrix" } as never;
+      const malformed = (await fn(caps as never, "../faqs" as never, options)) as {
+        opening: string;
+      };
+      const missing = (await fn(
+        caps as never,
+        "00000000-0000-4000-8000-00000000dead" as never,
+        options,
+      )) as { opening: string };
+      return malformed.opening === missing.opening ? missing : { opening: "differs" };
+    },
+    expect: everyone(
+      allow(["opening"], (result) => (result as { opening: unknown }).opening === "not_visible"),
+    ),
   },
   // HR's question figures: HR alone, over complete weeks only, banded.
   {
@@ -1511,6 +1548,46 @@ export const matrix: Entry[] = [
     expect: everyone(
       allow(["opening"], (result) => (result as { opening: unknown }).opening === "not_visible"),
     ),
+  },
+  // HR's opening of a question group's words, recorded with no subject; nobody else reads them.
+  {
+    module: "questions",
+    fn: "openGroupQuestions",
+    case: "the world's group of one: its representative alone, recorded, never who asked",
+    call: (fn, caps, world) => fn(caps as never, world.questionGroupId as never),
+    expect: (() => {
+      const opened = allow(
+        ["id", "open", "createdOn", "representative", "questions", "more", "few", "wordsHidden"],
+        (result, world) => {
+          const group = result as {
+            id: string;
+            representative: unknown;
+            questions: unknown;
+            more: unknown;
+            few: unknown;
+            wordsHidden: unknown;
+          };
+          return (
+            group.id === world.questionGroupId &&
+            group.representative === "Question nobody has answered yet" &&
+            group.questions === null &&
+            group.few === true &&
+            group.more === false &&
+            group.wordsHidden === null
+          );
+        },
+      );
+      return { ...everyone(refused), ...unresolved, hr: opened, peopleHr: opened };
+    })(),
+  },
+  {
+    module: "questions",
+    fn: "openGroupQuestions",
+    case: "an id that is not a UUID, and a missing group",
+    call: async (fn, caps) =>
+      (await fn(caps as never, "../groups" as never)) ??
+      (await fn(caps as never, "00000000-0000-4000-8000-00000000dead" as never)),
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
   },
 ];
 

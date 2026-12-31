@@ -8,7 +8,7 @@ import {
   rejectSuggestion,
   SuggestionRefused,
 } from "@/lib/data/access/suggestion-changes";
-import { suggestionForDecision } from "@/lib/data/access/suggestions";
+import { openSuggestion, suggestionHiddenLine } from "@/lib/data/access/suggestions";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
 import type { Capabilities } from "@/lib/data/internal/policy";
@@ -23,6 +23,8 @@ import {
   createSuggestionService,
   type SuggestionService,
 } from "@/lib/data/internal/privileged/suggestion-service";
+import { accessLogRole } from "@/lib/data/internal/security/roles";
+import { userNames } from "@/lib/data/internal/setup";
 
 import {
   addMember,
@@ -107,6 +109,16 @@ const proofFor = (member: { authUserId: string }, age = 0) => {
   registry.add(proof);
   return proof as never;
 };
+const entriesFor = (id: string) => collection(collections.accessEvents).find({ ref: id }).toArray();
+async function withRecordingDown<T>(work: () => Promise<T>): Promise<T> {
+  const role = [{ role: accessLogRole.name, db: db.name }];
+  await root.command({ revokeRolesFromUser: userNames.accessLog, roles: role });
+  try {
+    return await work();
+  } finally {
+    await root.command({ grantRolesToUser: userNames.accessLog, roles: role });
+  }
+}
 async function refusal(promise: Promise<unknown>): Promise<string | undefined> {
   const [result] = await Promise.allSettled([promise]);
   if (result.status === "fulfilled") return "ok";
@@ -221,11 +233,166 @@ describe("deciding through the access functions", () => {
   });
 });
 
+describe("the access log on a suggestion's words", () => {
+  it("records each opening about the sender, and nothing for a viewer who may not see it", async () => {
+    const faq = await newFaq();
+    const sender = await addMember(root, org);
+    const id = await suggest(faq.faqId, sender);
+    await openSuggestion(hrCaps, id);
+    await openSuggestion(hrCaps, id);
+    const entries = await entriesFor(id);
+    expect(entries).toHaveLength(2);
+    for (const entry of entries) {
+      expect(entry).toMatchObject({
+        what: "suggestion",
+        subjectPersonId: sender.person._id,
+        viewer: { personId: hr.person._id, authUserId: hr.authUserId, role: "hr" },
+      });
+    }
+    expect(new Set(entries.map((entry) => entry.requestId)).size).toBe(2);
+    expect(await openSuggestion(await capsFor(sessionFor(employee.authUserId)), id)).toBeNull();
+    expect(await openSuggestion(hrCaps, randomUUID())).toBeNull();
+    expect(await entriesFor(id)).toHaveLength(2);
+  });
+
+  it("withholds the words and HR's note while the opening can't be recorded", async () => {
+    const faq = await newFaq();
+    const sender = await addMember(root, org);
+    const id = await suggest(faq.faqId, sender);
+    await rejectSuggestion(proofFor(hr), hrCaps, id, "Covered by the leave policy.", {
+      requestId: requestId(),
+    });
+    expect((await openSuggestion(hrCaps, id))?.text?.decisionNote).toBe(
+      "Covered by the leave policy.",
+    );
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const opened = await withRecordingDown(() => openSuggestion(hrCaps, id));
+      expect(opened).toMatchObject({
+        id,
+        state: "rejected",
+        suggester: { personId: String(sender.person._id) },
+        faq: { id: faq.faqId },
+        text: null,
+        textHidden: "recording_down",
+      });
+      expect(JSON.stringify(opened)).not.toMatch(/carry|Covered/i);
+      expect(logged.mock.calls).toEqual([[suggestionHiddenLine, "MongoServerError"]]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("records a decision's read under its request id first, and refuses one it can't record", async () => {
+    const faq = await newFaq();
+    const edit = {
+      faqId: faq.faqId,
+      version: faq.version,
+      faq: faqInput(),
+      reason: "From a suggestion",
+    };
+    const id = await suggest(faq.faqId);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const decide of [
+        () => approveSuggestion(proofFor(hr), hrCaps, id, edit, { requestId: requestId() }),
+        () => rejectSuggestion(proofFor(hr), hrCaps, id, "Covered", { requestId: requestId() }),
+      ]) {
+        expect(await withRecordingDown(() => refusal(decide()))).toBe("answers_hidden");
+      }
+    } finally {
+      logged.mockRestore();
+    }
+    // Nothing was decided or written.
+    expect(
+      (await collection(collections.faqSuggestions).findOne({ _id: id as never }))?.state,
+    ).toBe("pending");
+    const faqs = await collection(collections.faqs)
+      .find({}, { projection: { version: 1 } })
+      .toArray();
+    expect(faqs.find((row) => String(row._id) === faq.faqId)?.version).toBe(faq.version);
+    expect(await entriesFor(id)).toHaveLength(0);
+
+    const decisionId = requestId();
+    await rejectSuggestion(proofFor(hr), hrCaps, id, "Covered", { requestId: decisionId });
+    expect((await entriesFor(id)).map((entry) => entry.requestId)).toEqual([decisionId]);
+  });
+
+  it("shows a withdrawn suggestion without its words or sender's name, and records nothing", async () => {
+    const faq = await newFaq();
+    const sender = await addMember(root, org);
+    const id = await suggest(faq.faqId, sender);
+    expect((await openSuggestion(hrCaps, id))?.text).not.toBeNull();
+    expect(await entriesFor(id)).toHaveLength(1);
+    // Withdrawn before the next read: the words are hidden from it.
+    await suggestions.withdraw(as(sender), id, { requestId: requestId() });
+    const opened = await openSuggestion(hrCaps, id);
+    expect(opened).toMatchObject({
+      id,
+      state: "withdrawn",
+      faq: { id: faq.faqId },
+      suggester: null,
+      text: null,
+      textHidden: null,
+    });
+    // Neither the words nor who sent them: no person id anywhere.
+    expect(JSON.stringify(opened)).not.toMatch(/carry|over five/i);
+    expect(JSON.stringify(opened)).not.toContain(String(sender.person._id));
+    expect(
+      await refusal(rejectSuggestion(proofFor(hr), hrCaps, id, "No", { requestId: requestId() })),
+    ).toBe("suggestion_withdrawn");
+    expect(await entriesFor(id)).toHaveLength(1);
+  });
+
+  it("lets a decision that stands win over a withdrawal, with the decided words", async () => {
+    const faq = await newFaq();
+    const sender = await addMember(root, org);
+    const id = await suggest(faq.faqId, sender);
+    await rejectSuggestion(proofFor(hr), hrCaps, id, "Covered already.", {
+      requestId: requestId(),
+    });
+    // A withdrawal committed alongside, as a race can leave one.
+    await collection(collections.faqSuggestionWithdrawals).insertOne({
+      _id: id as never,
+      authUserId: sender.authUserId,
+      at: new Date(),
+    });
+    const opened = await openSuggestion(hrCaps, id);
+    expect(opened).toMatchObject({
+      state: "rejected",
+      text: { reason: "Missing the carry-over rule.", decisionNote: "Covered already." },
+      textHidden: null,
+    });
+    expect(opened?.suggester?.name).not.toBeNull();
+    // The decision's read and this opening, each recorded.
+    expect(await entriesFor(id)).toHaveLength(2);
+  });
+
+  it("records nothing for a decision its viewer may not see", async () => {
+    const faq = await newFaq();
+    const id = await suggest(faq.faqId);
+    const employeeCaps = await capsFor(sessionFor(employee.authUserId));
+    expect(
+      await refusal(
+        rejectSuggestion(proofFor(employee), employeeCaps, id, "No", { requestId: requestId() }),
+      ),
+    ).toBe("not_authorized");
+    const unknown = randomUUID();
+    expect(
+      await refusal(
+        rejectSuggestion(proofFor(hr), hrCaps, unknown, "No", { requestId: requestId() }),
+      ),
+    ).toBe("not_found");
+    expect(await entriesFor(id)).toHaveLength(0);
+    expect(await entriesFor(unknown)).toHaveLength(0);
+  });
+});
+
 describe("one suggestion as HR reads it", () => {
   it("gives HR the outline, the suggester, the FAQ now and the words; nobody else anything", async () => {
     const faq = await newFaq();
     const id = await suggest(faq.faqId, employee);
-    const read = await suggestionForDecision(hrCaps, id);
+    const read = await openSuggestion(hrCaps, id);
     expect(read).toEqual({
       id,
       faqId: faq.faqId,
@@ -251,11 +418,9 @@ describe("one suggestion as HR reads it", () => {
       },
       textHidden: null,
     });
-    expect(
-      await suggestionForDecision(await capsFor(sessionFor(employee.authUserId)), id),
-    ).toBeNull();
+    expect(await openSuggestion(await capsFor(sessionFor(employee.authUserId)), id)).toBeNull();
     for (const bad of [randomUUID(), "not-a-uuid", { $ne: "" }]) {
-      expect(await suggestionForDecision(hrCaps, bad as never)).toBeNull();
+      expect(await openSuggestion(hrCaps, bad as never)).toBeNull();
     }
   });
 
@@ -279,7 +444,7 @@ describe("one suggestion as HR reads it", () => {
         $inc: { version: 1 },
       },
     );
-    expect(await suggestionForDecision(hrCaps, id)).toMatchObject({
+    expect(await openSuggestion(hrCaps, id)).toMatchObject({
       faqVersionNumber: 1,
       faq: { id: faq.faqId, number: 1, version: 2 },
     });
@@ -288,7 +453,7 @@ describe("one suggestion as HR reads it", () => {
       reason: "Rewritten",
       requestId: requestId(),
     });
-    expect(await suggestionForDecision(hrCaps, id)).toMatchObject({
+    expect(await openSuggestion(hrCaps, id)).toMatchObject({
       faqVersionNumber: 1,
       faq: { number: 2, version: 3 },
     });
@@ -303,7 +468,6 @@ describe("one suggestion as HR reads it", () => {
       reason: "Same topic",
       requestId: requestId(),
     });
-    await suggestions.withdraw(as(suggester), id, { requestId: requestId() });
     await collection(collections.faqSuggestionTexts).deleteOne({ _id: id as never });
     await collection(collections.people).updateOne(
       { _id: suggester.person._id },
@@ -312,15 +476,16 @@ describe("one suggestion as HR reads it", () => {
         $unset: { name: "", workEmail: "" },
       },
     );
-    expect(await suggestionForDecision(hrCaps, id)).toMatchObject({
+    expect(await openSuggestion(hrCaps, id)).toMatchObject({
       faqId: merged.faqId,
       faq: { id: survivor.faqId },
-      state: "withdrawn",
+      state: "pending",
       suggester: { personId: String(suggester.person._id), name: null },
       text: null,
+      textHidden: null,
     });
     const expired = await suggest(survivor.faqId, employee, daysAgo(91));
-    expect(await suggestionForDecision(hrCaps, expired)).toMatchObject({ state: "expired" });
+    expect(await openSuggestion(hrCaps, expired)).toMatchObject({ state: "expired" });
   });
 });
 
