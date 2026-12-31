@@ -1,10 +1,14 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import type { Document, ObjectId } from "mongodb";
 
 import { collections } from "../internal/collections";
 import { getDatabase } from "../internal/client";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
+import { accessLog, failureName } from "../internal/privileged/access-log";
+import type { DecisionRead } from "./approvals";
 import { readerAudiences } from "./audiences";
 import { readTimeLimitMs } from "./read-limits";
 
@@ -42,8 +46,11 @@ export type SuggestionForDecision = {
   state: MySuggestion["state"];
   createdAt: Date;
   expiresAt: Date;
-  /** Null for a person since anonymised. */
-  suggester: { personId: string; name: PersonName | null };
+  /**
+   * The sender; the name null for a person since anonymised. Null for a suggestion withdrawn with
+   * no decision: the sender took it back, and who did is theirs.
+   */
+  suggester: { personId: string; name: PersonName | null } | null;
   /**
    * The FAQ as it is now, through a merge's one hop; null when no published FAQ is left. `number`
    * is its content version, to set beside faqVersionNumber; `version` is its save counter, which
@@ -52,12 +59,16 @@ export type SuggestionForDecision = {
   faq: { id: string; question: string; answer: string; number: number; version: number } | null;
   /** The suggester's reason and wording and HR's note: null once the words are gone. */
   text: { reason: string; wording: string | null; decisionNote: string | null } | null;
-  /** Why the words are hidden though kept; null here, set by a read that records the opening. */
-  textHidden: null;
+  /** Set when the words are kept but withheld, as the opening could not be recorded. */
+  textHidden: "recording_down" | null;
 };
 
 /** The most a member's list shows, newest first. */
 export const mySuggestionsLimit = 50;
+
+/** The line logged when a suggestion's words are withheld: fixed words, never an id or words. */
+export const suggestionHiddenLine =
+  "Access recording failed: a suggestion's words were withheld because the opening could not be logged.";
 
 const readable = ["active", "needs_review"];
 const suggestionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -130,16 +141,20 @@ function stateOf(outline: Document, withdrawn: boolean, now: Date): MySuggestion
   return outline.expiresAt <= now ? "expired" : "pending";
 }
 
+/** Who may see a suggestion to decide it: HR alone, by a well-formed id. */
+const mayDecide = (caps: Capabilities, id: unknown): id is string =>
+  caps.isHr && typeof id === "string" && suggestionIdPattern.test(id);
+
 /**
  * One suggestion for HR to decide, or null: for anyone but HR, and for an unknown or malformed id.
- * The suggester's words are private; reading them is an opening a wrapper records.
+ * The suggester's words are private: only openSuggestion calls this, and it records the opening.
  */
-export async function suggestionForDecision(
+async function readForDecision(
   caps: Capabilities,
-  id: string,
+  id: unknown,
 ): Promise<SuggestionForDecision | null> {
   assertCapabilities(caps);
-  if (!caps.isHr || typeof id !== "string" || !suggestionIdPattern.test(id)) return null;
+  if (!mayDecide(caps, id)) return null;
   return readAccessData(async () => {
     const outline = await collection(collections.faqSuggestions).findOne(
       { _id: id as never },
@@ -156,11 +171,28 @@ export async function suggestionForDecision(
       },
     );
     if (!outline) return null;
-    const [withdrawal, words, person, faq] = await Promise.all([
-      collection(collections.faqSuggestionWithdrawals).findOne(
-        { _id: id as never },
-        { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs },
-      ),
+    const withdrawal = await collection(collections.faqSuggestionWithdrawals).findOne(
+      { _id: id as never },
+      { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs },
+    );
+    const state = stateOf(outline, withdrawal !== null, new Date());
+    // Withdrawn and not decided: the sender took the words back, so neither they nor the sender's
+    // name are read. A decision that stands wins over a withdrawal, as stateOf has it.
+    if (state === "withdrawn") {
+      return {
+        id,
+        faqId: String(outline.faqId),
+        faqVersionNumber: Number(outline.faqVersionNumber),
+        state,
+        createdAt: outline.createdAt as Date,
+        expiresAt: outline.expiresAt as Date,
+        suggester: null,
+        faq: await faqNow(outline.faqId),
+        text: null,
+        textHidden: null,
+      };
+    }
+    const [words, person, faq] = await Promise.all([
       collection(collections.faqSuggestionTexts).findOne(
         { _id: id as never },
         { projection: { reason: 1, wording: 1, decisionNote: 1 }, maxTimeMS: readTimeLimitMs },
@@ -176,7 +208,7 @@ export async function suggestionForDecision(
       id,
       faqId: String(outline.faqId),
       faqVersionNumber: Number(outline.faqVersionNumber),
-      state: stateOf(outline, withdrawal !== null, new Date()),
+      state,
       createdAt: outline.createdAt as Date,
       expiresAt: outline.expiresAt as Date,
       suggester: {
@@ -200,6 +232,96 @@ export async function suggestionForDecision(
       textHidden: null,
     };
   });
+}
+
+/**
+ * Writes the entry for one opening of a suggestion's words, about its sender; false, with one fixed
+ * line and the failure's name logged, when it can't be written in time. The only place this module
+ * records, reached only for a suggestion its viewer may see.
+ */
+async function recordSuggestionOpening(
+  caps: Capabilities,
+  id: string,
+  suggesterPersonId: string,
+  requestId: string,
+): Promise<boolean> {
+  try {
+    await accessLog().recordAccess(
+      { personId: caps.personId, authUserId: caps.authUserId, role: caps.role },
+      "suggestion",
+      id,
+      suggesterPersonId,
+      { requestId },
+    );
+    return true;
+  } catch (error) {
+    // The fixed line, and the failure's name alone: never its message, an id or the words.
+    console.error(suggestionHiddenLine, failureName(error));
+    return false;
+  }
+}
+
+/**
+ * HR's read behind the suggestion's decision page, with the opening recorded in the access log
+ * about its sender. A suggestion withdrawn with no decision gives its outline and FAQ alone, with
+ * no words and no sender, and records nothing. It fails closed: when the entry can't be written,
+ * the words and HR's note are withheld (the outline, the sender and the FAQ now stay), a line is
+ * logged, and textHidden tells the page to say so. Null, recording nothing, when the viewer may
+ * not see the suggestion.
+ */
+export async function openSuggestion(
+  caps: Capabilities,
+  id: unknown,
+): Promise<SuggestionForDecision | null> {
+  const suggestion = await readForDecision(caps, id);
+  if (!suggestion) return null;
+  // A withdrawn suggestion shows nothing private, so there is no opening to record.
+  if (suggestion.state === "withdrawn" || !suggestion.suggester) return suggestion;
+  const recorded = await recordSuggestionOpening(
+    caps,
+    suggestion.id,
+    suggestion.suggester.personId,
+    randomUUID(),
+  );
+  return recorded
+    ? suggestion
+    : { ...suggestion, text: null, textHidden: suggestion.text ? "recording_down" : null };
+}
+
+/**
+ * Before a decision: records that HR reads the suggestion's words, under the decision's own
+ * request id, only when they may see its words, by openSuggestion's rule. "hidden" when the
+ * entry can't be written, and the decision is then refused; "not_visible" records nothing and
+ * tells nothing, and the service refuses the decision as it would anyway. It reads the sender,
+ * never the words.
+ */
+export async function recordSuggestionDecisionRead(
+  caps: Capabilities,
+  id: unknown,
+  { requestId }: { requestId: string },
+): Promise<DecisionRead> {
+  assertCapabilities(caps);
+  if (!mayDecide(caps, id)) return { opening: "not_visible" };
+  const outline = await readAccessData(() =>
+    collection(collections.faqSuggestions).findOne(
+      { _id: id as never },
+      { projection: { personId: 1, state: 1 }, maxTimeMS: readTimeLimitMs },
+    ),
+  );
+  if (!outline) return { opening: "not_visible" };
+  // Withdrawn and not decided: no words to read, and the service refuses the decision.
+  const decided = outline.state === "approved" || outline.state === "rejected";
+  const withdrawn =
+    !decided &&
+    (await readAccessData(() =>
+      collection(collections.faqSuggestionWithdrawals).findOne(
+        { _id: id as never },
+        { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs },
+      ),
+    )) !== null;
+  if (withdrawn) return { opening: "not_visible" };
+  const recorded = await recordSuggestionOpening(caps, id, String(outline.personId), requestId);
+  return { opening: recorded ? "recorded" : "hidden" };
 }
 
 /** An FAQ as it is now, following a merge one hop; null when no published FAQ is left. */
