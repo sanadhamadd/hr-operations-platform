@@ -137,6 +137,18 @@ const faqCitationKeys = ["id", "kind", "version"];
 const searchFaqKeys = ["answer", "id", "kind", "question", "score", "status"];
 const matchKeys = ["band", "candidates", "faqId", "loweredBy", "score", "sections", "state"];
 const myQuestionKeys = ["answerChanged", "answerGone", "askedOn", "id", "outcome", "text"];
+const suggestionForDecisionKeys = [
+  "createdAt",
+  "expiresAt",
+  "faq",
+  "faqId",
+  "faqVersionNumber",
+  "id",
+  "state",
+  "suggester",
+  "text",
+  "textHidden",
+];
 const mySuggestionKeys = [
   "createdAt",
   "decisionNote",
@@ -881,6 +893,32 @@ export const matrix: Entry[] = [
         );
       }),
     },
+  },
+  {
+    module: "suggestions",
+    fn: "suggestionForDecision",
+    case: "the employee's suggestion, with its words: HR alone",
+    call: (fn, caps, world) => fn(caps as never, world.employeeSuggestionId as never),
+    expect: (() => {
+      const forHr = allow(suggestionForDecisionKeys, (result, world) => {
+        const suggestion = result as {
+          id: string;
+          faqId: string;
+          state: string;
+          text: { reason: string; decisionNote: string } | null;
+          faq: { id: string } | null;
+        };
+        return (
+          suggestion.id === world.employeeSuggestionId &&
+          suggestion.faqId === world.faqForAllId &&
+          suggestion.faq?.id === world.faqForAllId &&
+          suggestion.state === "rejected" &&
+          suggestion.text?.reason === "The suggester's own reason" &&
+          suggestion.text.decisionNote === "The answer is already right."
+        );
+      });
+      return { ...everyone(hidden), hr: forHr, peopleHr: forHr };
+    })(),
   },
   // HR's question figures: HR alone, over complete weeks only, banded.
   {
