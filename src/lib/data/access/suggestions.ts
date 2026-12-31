@@ -10,6 +10,7 @@ import { assertCapabilities, readAccessData, type Capabilities } from "../intern
 import { accessLog, failureName } from "../internal/privileged/access-log";
 import type { DecisionRead } from "./approvals";
 import { readerAudiences } from "./audiences";
+import { ReadRefused } from "./people";
 import { readTimeLimitMs } from "./read-limits";
 
 /*
@@ -65,6 +66,32 @@ export type SuggestionForDecision = {
 
 /** The most a member's list shows, newest first. */
 export const mySuggestionsLimit = 50;
+
+/** One waiting suggestion in HR's queue: never who sent it, nor any of its words. */
+export type WaitingSuggestion = {
+  id: string;
+  faqId: string;
+  /**
+   * The FAQ's question as it is now, through a merge's one hop; null when no FAQ is left, or when
+   * the caller asked for no questions.
+   */
+  question: string | null;
+  createdAt: Date;
+};
+
+/**
+ * HR's waiting suggestions, oldest first. `more`: there are more than `items` holds. `cutShort`:
+ * the read stopped at its batch limit before finding that many, so older ones may follow and a
+ * count of them can only say "or more".
+ */
+export type WaitingSuggestions = { items: WaitingSuggestion[]; more: boolean; cutShort: boolean };
+
+/** HR's queue shows this many; the read looks for one more, to say there are more. */
+export const waitingQueueLimit = 50;
+/** Outlines read at a time; withdrawn ones are dropped from each batch. */
+const waitingBatchSize = 51;
+/** Batches read at most, so a long run of withdrawn suggestions can't make the read unbounded. */
+const waitingBatchLimit = 10;
 
 /** The line logged when a suggestion's words are withheld: fixed words, never an id or words. */
 export const suggestionHiddenLine =
@@ -322,6 +349,121 @@ export async function recordSuggestionDecisionRead(
   if (withdrawn) return { opening: "not_visible" };
   const recorded = await recordSuggestionOpening(caps, id, String(outline.personId), requestId);
   return { opening: recorded ? "recorded" : "hidden" };
+}
+
+/**
+ * HR's queue of waiting suggestions, and the inbox count's share of it: pending outlines not past
+ * their 90 days, soonest to expire first (which is oldest first), through the queue index. They
+ * are read in batches, each resuming after the last (expiresAt, _id) pair since two outlines can
+ * share an expiresAt; each batch's withdrawn ones are dropped by their ids alone. The read stops
+ * once it has found `stopAt` (one past what the caller shows, so it can say "more"), or after ten
+ * batches. Only the FAQ, the time and the id are read: never who sent it, nor any words. A caller
+ * that only counts passes `questions: false`, and no FAQ is read.
+ */
+export async function waitingSuggestions(
+  caps: Capabilities,
+  options: { stopAt?: number; questions?: boolean } = {},
+): Promise<WaitingSuggestions> {
+  assertCapabilities(caps);
+  if (!caps.isHr) throw new ReadRefused("Only HR may read the suggestion queue.");
+  const stopAt = options.stopAt ?? waitingQueueLimit + 1;
+  if (!Number.isInteger(stopAt) || stopAt < 2 || stopAt > waitingQueueLimit + 1) {
+    throw new RangeError("stopAt must be a whole number from 2 to 51.");
+  }
+  return readAccessData(async () => {
+    const now = new Date();
+    const found: Document[] = [];
+    let after: Document | null = null;
+    let ended = false;
+    for (let batch = 0; batch < waitingBatchLimit && found.length < stopAt; batch += 1) {
+      // Resuming, each branch is a range of the index alone, so the scan fetches only the rows it
+      // returns; the last pair was unexpired, so every row after it is too.
+      const filter: Document = after
+        ? {
+            $or: [
+              { state: "pending", expiresAt: { $gt: after.expiresAt } },
+              { state: "pending", expiresAt: after.expiresAt, _id: { $gt: after._id } },
+            ],
+          }
+        : { state: "pending", expiresAt: { $gt: now } };
+      const rows = await collection(collections.faqSuggestions)
+        .find(filter, {
+          projection: { faqId: 1, createdAt: 1, expiresAt: 1 },
+          sort: { expiresAt: 1, _id: 1 },
+          hint: "state_expiresAt_id",
+          limit: waitingBatchSize,
+          maxTimeMS: readTimeLimitMs,
+        })
+        .toArray();
+      if (rows.length > 0) {
+        const withdrawn = new Set(
+          (
+            await collection(collections.faqSuggestionWithdrawals)
+              .find(
+                { _id: { $in: idsOf(rows) } },
+                { projection: { _id: 1 }, maxTimeMS: readTimeLimitMs },
+              )
+              .toArray()
+          ).map((row) => String(row._id)),
+        );
+        found.push(...rows.filter((row) => !withdrawn.has(String(row._id))));
+      }
+      if (rows.length < waitingBatchSize) {
+        ended = true;
+        break;
+      }
+      after = rows[rows.length - 1]!;
+    }
+    const shown = found.slice(0, stopAt - 1);
+    const questions =
+      options.questions === false
+        ? new Map<string, string>()
+        : await questionsOf(idsOf(shown, "faqId"));
+    return {
+      items: shown.map((row) => ({
+        id: String(row._id),
+        faqId: String(row.faqId),
+        question: questions.get(String(row.faqId)) ?? null,
+        createdAt: row.createdAt as Date,
+      })),
+      more: found.length >= stopAt,
+      cutShort: found.length < stopAt && !ended,
+    };
+  });
+}
+
+/**
+ * The questions of FAQs by id, for HR, who may read every FAQ: a merged one by the FAQ it was
+ * merged into, one hop, as the suggestion's page names it; none when no published FAQ is left.
+ */
+async function questionsOf(faqIds: unknown[]): Promise<Map<string, string>> {
+  const questions = new Map<string, string>();
+  if (faqIds.length === 0) return questions;
+  const rows = await collection(collections.faqs)
+    .find(
+      { _id: { $in: faqIds as ObjectId[] } },
+      { projection: { question: 1, status: 1, mergedInto: 1 }, maxTimeMS: readTimeLimitMs },
+    )
+    .toArray();
+  const merged = rows.filter((row) => row.status === "merged" && row.mergedInto);
+  const survivors =
+    merged.length === 0
+      ? []
+      : await collection(collections.faqs)
+          .find(
+            { _id: { $in: idsOf(merged, "mergedInto") }, status: { $in: readable } },
+            { projection: { question: 1 }, maxTimeMS: readTimeLimitMs },
+          )
+          .toArray();
+  const survivor = new Map(survivors.map((row) => [String(row._id), String(row.question)]));
+  for (const row of rows) {
+    if (readable.includes(String(row.status))) questions.set(String(row._id), String(row.question));
+    else if (row.status === "merged") {
+      const question = survivor.get(String(row.mergedInto));
+      if (question !== undefined) questions.set(String(row._id), question);
+    }
+  }
+  return questions;
 }
 
 /** An FAQ as it is now, following a merge one hop; null when no published FAQ is left. */
