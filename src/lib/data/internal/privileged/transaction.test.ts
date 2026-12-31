@@ -137,9 +137,18 @@ describe("the transaction context", () => {
         "questions",
         "questionTexts",
         "questionEvents",
+        "faqSuggestions",
+        "faqSuggestionTexts",
+        "faqSuggestionWithdrawals",
+        "suggestionEvents",
       ].sort(),
     );
     expect(Object.keys(tx.policies).sort()).toEqual(methods);
+    // Deciding a suggestion: no insert of an outline, its words or a withdrawal, and no removal.
+    expect(Object.keys(tx.faqSuggestions).sort()).toEqual(["findOne", "updateOne"]);
+    expect(Object.keys(tx.faqSuggestionTexts)).toEqual(["updateOne"]);
+    expect(Object.keys(tx.faqSuggestionWithdrawals)).toEqual(["findOne"]);
+    expect(Object.keys(tx.suggestionEvents)).toEqual(["insertOne"]);
     // Answering a question group: no insert of a group or a question, and no removal but a key's.
     expect(Object.keys(tx.questionGroups).sort()).toEqual(["findOne", "updateOne"]);
     expect(Object.keys(tx.openKeys).sort()).toEqual(["deleteOne", "findOne"]);

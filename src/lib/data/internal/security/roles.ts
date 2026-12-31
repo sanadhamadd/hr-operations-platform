@@ -125,8 +125,9 @@ export const contentAdminRole: RoleSpec = {
     { collection: collections.questionTexts, actions: ["find"] },
     { collection: collections.questionEvents, actions: ["insert"] },
     // Deciding an FAQ suggestion: the outline and HR's note are updated; a withdrawal refuses it.
+    // The suggester's words are never read here, only HR's note set on them.
     { collection: collections.faqSuggestions, actions: ["find", "update"] },
-    { collection: collections.faqSuggestionTexts, actions: ["find", "update"] },
+    { collection: collections.faqSuggestionTexts, actions: ["update"] },
     { collection: collections.faqSuggestionWithdrawals, actions: ["find"] },
     { collection: collections.suggestionEvents, actions: ["insert"] },
   ],
