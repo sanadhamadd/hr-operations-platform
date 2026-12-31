@@ -191,6 +191,23 @@ export type QuestionTx = {
 };
 
 /**
+ * The suggestion service's context. FAQs, the acting user's membership and person are read-only;
+ * outlines and withdrawals can be read and inserted, never changed, so a decision can't be forged;
+ * a suggestion's words can only be inserted, never read back; the suggestion counter can be read
+ * and updated, upserts included; audit events are append-only. There is no removal.
+ */
+export type SuggestionTx = {
+  memberships: ReadHandle;
+  people: ReadHandle;
+  faqs: Pick<Handle, "findOne">;
+  faqSuggestions: AppendHandle;
+  faqSuggestionTexts: Pick<Handle, "insertOne">;
+  faqSuggestionWithdrawals: AppendHandle;
+  suggestionCounts: Pick<Handle, "findOne" | "updateOne">;
+  auditEvents: Pick<Handle, "insertOne">;
+};
+
+/**
  * The request service's context: drafts and daily counts to write, forms and members to read, and
  * a request's parts, its audit event and its outbox events to insert. The parts are insert-only,
  * as the role is; the guards are touched, never read or created.
@@ -573,6 +590,28 @@ export async function nearestQuestionVectors(
   return found.map((hit) => ({ questionId: String(hit._id), score: Number(hit.score) }));
 }
 
+/** The suggestion service's context for one attempt. Exported for the shape tests only. */
+export function suggestionContext(
+  db: Db,
+  session: ClientSession,
+  assertOpen: () => void = () => {},
+): SuggestionTx {
+  const handle = (name: string) => bind(db.collection<StoredDocument>(name), session, assertOpen);
+  const counts = handle(collections.suggestionCounts);
+  return Object.freeze({
+    memberships: readOnly(handle(collections.memberships)),
+    people: readOnly(handle(collections.people)),
+    faqs: Object.freeze({ findOne: handle(collections.faqs).findOne }),
+    faqSuggestions: appendOnly(handle(collections.faqSuggestions)),
+    faqSuggestionTexts: Object.freeze({
+      insertOne: handle(collections.faqSuggestionTexts).insertOne,
+    }),
+    faqSuggestionWithdrawals: appendOnly(handle(collections.faqSuggestionWithdrawals)),
+    suggestionCounts: Object.freeze({ findOne: counts.findOne, updateOne: counts.updateOne }),
+    auditEvents: Object.freeze({ insertOne: handle(collections.auditEvents).insertOne }),
+  });
+}
+
 /** A transaction, with every retry, ran past its time limit and was abandoned. */
 export class TransactionTimeLimit extends Error {
   constructor(limitMs: number) {
@@ -698,6 +737,19 @@ export function inQuestionTransaction<T>(
   options: { timeLimitMs?: number } = {},
 ): Promise<T> {
   return run(client, database, questionContext, work, options);
+}
+
+/**
+ * The same transaction for the suggestion service, over the suggestion user's client. Nothing else
+ * may call it (scan in transaction.test.ts).
+ */
+export function inSuggestionTransaction<T>(
+  client: MongoClient,
+  database: string,
+  work: (tx: SuggestionTx) => Promise<T>,
+  options: { timeLimitMs?: number } = {},
+): Promise<T> {
+  return run(client, database, suggestionContext, work, options);
 }
 
 /**
