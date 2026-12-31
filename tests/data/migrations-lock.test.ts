@@ -40,12 +40,21 @@ const lostOnPurpose = { lockTtlMs: 10_000, lockRenewMs: 100 };
 const lapsing = { lockTtlMs: 3_000, lockRenewMs: 300 };
 const busyMs = lapsing.lockTtlMs + 2_000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/**
+ * How long a test waits for a renewal after it takes or expires the lock. A renewal already past
+ * beforeRenew when the test writes can land after it, match nothing and mark the lease lost; no
+ * renewal follows a lost lease, so the wait would never end. Either way the outcome is the same:
+ * the loss is marked already, or the recording transaction refuses to record. So the wait is
+ * capped, and the cap only bounds how long a test waits for a renewal that may never come.
+ */
+const renewalWaitMs = 2_000;
 /** Lets every callback already queued run, without waiting on the clock. */
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /**
  * A beforeRenew hook and a way to wait for the next renewal it sees, so a test waits for a renewal
- * to happen instead of sleeping and hoping one did.
+ * to happen instead of sleeping and hoping one did. Arm it before the change the renewal is to
+ * find, so a renewal that starts just after the change is not missed.
  */
 function renewalWatch() {
   let next: (() => void) | undefined;
@@ -204,8 +213,9 @@ describe("the migration lock lease", { timeout: 60_000 }, () => {
         admin,
         [
           migration(1, calls, async () => {
+            const renewal = watch.nextRenewal();
             await locks.updateOne({ _id: "migrations" as never }, { $set: { owner: "thief" } });
-            await watch.nextRenewal();
+            await Promise.race([renewal, sleep(renewalWaitMs)]);
           }),
           migration(2, calls),
         ],
@@ -230,11 +240,12 @@ describe("the migration lock lease", { timeout: 60_000 }, () => {
         admin,
         [
           migration(1, calls, async () => {
+            const renewal = watch.nextRenewal();
             await locks.updateOne(
               { _id: "migrations" as never },
               { $set: { expiresAt: new Date(Date.now() - 60_000) } },
             );
-            await watch.nextRenewal();
+            await Promise.race([renewal, sleep(renewalWaitMs)]);
           }),
           migration(2, calls),
         ],
