@@ -173,6 +173,7 @@ describe("the outbox (decision 10)", () => {
       "src/lib/data/internal/migrations/0023-forms-and-requests.ts",
       "src/lib/data/internal/migrations/0027-notifications.ts",
       "src/lib/data/internal/migrations/0028-step-decided-outcome.ts",
+      "src/lib/data/internal/notifier/recipients.ts",
       "src/lib/data/internal/privileged/request-service.ts",
       "src/lib/data/internal/privileged/transaction.ts",
       "src/lib/data/internal/security/roles.ts",
@@ -187,6 +188,9 @@ describe("the outbox (decision 10)", () => {
     const uses = service.match(/requestEvents\.?\w*/g) ?? [];
     expect(uses.length).toBeGreaterThan(0);
     expect(new Set(uses)).toEqual(new Set(["requestEvents.insertOne"]));
+    // The recipient rules name the outbox only as a rule's key, never as a collection.
+    const rules = read("src/lib/data/internal/notifier/recipients.ts");
+    expect(rules).not.toMatch(/collections\.requestEvents|collection\(\s*["']requestEvents/);
   });
 
   it("has no mail or notice package to send with", () => {

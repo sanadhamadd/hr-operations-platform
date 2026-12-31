@@ -17,6 +17,7 @@ import {
 import { collections } from "../collections";
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
+import { noticeRules } from "./recipients";
 import {
   type deadLetterErrors,
   notifierOutboxes,
@@ -119,10 +120,12 @@ export type NotifierHooks = {
 
 export const missingStateMessage = "Notifier state is missing: start with --from-now or --replay.";
 /**
- * Following with no rule would move the place past real events whose notices would then never be
- * made, so the notifier refuses instead, and stores nothing.
+ * An outbox without a rule would go unfollowed, or, followed, have its place moved past real
+ * events whose notices would then never be made, so the notifier refuses instead, and stores
+ * nothing.
  */
-export const noRulesMessage = "The notifier has no recipient rules: it does not start.";
+export const noRulesMessage =
+  "The notifier needs a recipient rule for every outbox: it does not start.";
 
 /** How long one wait for new events lasts, so a stop is noticed promptly. */
 const followWaitMs = 500;
@@ -538,7 +541,7 @@ export function createNotifier({
    * again.
    */
   async function redrive(): Promise<{ redriven: number; left: number }> {
-    if (outboxes.length === 0) throw new NoRulesError();
+    if (outboxes.length < notifierOutboxes.length) throw new NoRulesError();
     const letters = await state
       .find({ _id: { $regex: "^dead:" } as never, redrivenAt: { $exists: false } })
       .toArray();
@@ -776,7 +779,7 @@ export function createNotifier({
     mode?: StartMode;
     onIdle?: (outbox: Outbox) => void;
   }): Promise<void> {
-    if (outboxes.length === 0) throw new NoRulesError();
+    if (outboxes.length < notifierOutboxes.length) throw new NoRulesError();
     if (mode === "default") {
       for (const outbox of outboxes) {
         const stored = await storedState(outbox);
@@ -905,8 +908,7 @@ async function main(args: string[]): Promise<void> {
     const notifier = createNotifier({
       client,
       database,
-      // The recipient rules come with a later change; until then this refuses to start.
-      rules: {},
+      rules: noticeRules,
       onStatus: ({ oldEvents, deadLetters }) =>
         console.log(
           `notifier: ${oldEvents} events over 30 days old passed, ${deadLetters} dead letters written`,
