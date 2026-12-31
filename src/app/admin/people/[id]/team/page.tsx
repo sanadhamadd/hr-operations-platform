@@ -7,11 +7,12 @@ import { PersonHeader } from "@/components/people/person-header";
 import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
-import { getPerson, listReports, PageLinkRefused } from "@/lib/data/access/people";
+import { openPersonRecord, listReports, PageLinkRefused } from "@/lib/data/access/people";
 import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue, orgNames } from "../../shared";
 import { ListChangedNotice, listChangedQuery } from "../../list-changed";
+import { RecordingDown } from "../recording-down";
 
 export const metadata: Metadata = { title: "Team" };
 export const dynamic = "force-dynamic";
@@ -23,9 +24,10 @@ export default async function TeamPage({
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
   // The person first, so a mistyped id is not found rather than an empty team.
-  const person = await orUnavailable(getPerson(capabilities, id));
-  if (person === unavailable) return <ReadUnavailable title="Team" />;
-  if (!person) notFound();
+  const opened = await orUnavailable(openPersonRecord(capabilities, id));
+  if (opened === unavailable) return <ReadUnavailable title="Team" />;
+  if (!opened) notFound();
+  const { person, recordingDown } = opened;
   const path = `/admin/people/${person.id}/team`;
   const query = await searchParams;
   const after = firstValue(query.after);
@@ -48,6 +50,7 @@ export default async function TeamPage({
 
   return (
     <>
+      <RecordingDown shown={recordingDown} />
       <PersonHeader
         prefix="Team of"
         person={person}

@@ -5,10 +5,11 @@ import { DetailsForm } from "@/components/people/forms/forms";
 import { PageHeader } from "@/components/ui/page-header";
 import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
-import { getPerson } from "@/lib/data/access/people";
+import { openPersonRecord } from "@/lib/data/access/people";
 import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { blockedReason, editTitle, NoForm } from "../shared";
+import { RecordingDown } from "../../recording-down";
 
 export const metadata: Metadata = { title: "Edit details" };
 export const dynamic = "force-dynamic";
@@ -18,13 +19,15 @@ export default async function EditDetailsPage({
 }: PageProps<"/admin/people/[id]/edit/details">) {
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
-  const person = await orUnavailable(getPerson(capabilities, id));
-  if (person === unavailable) return <ReadUnavailable title="Edit details" />;
-  if (!person) notFound();
+  const opened = await orUnavailable(openPersonRecord(capabilities, id));
+  if (opened === unavailable) return <ReadUnavailable title="Edit details" />;
+  if (!opened) notFound();
+  const { person, recordingDown } = opened;
   const blocked = blockedReason(capabilities.managesPeople, person);
 
   return (
     <>
+      <RecordingDown shown={recordingDown} />
       <PageHeader
         title={editTitle("Edit details", person)}
         description="The person's name and job title."

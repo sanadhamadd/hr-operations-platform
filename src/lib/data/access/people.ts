@@ -1,5 +1,7 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import { ObjectId, type Document } from "mongodb";
 
 import { getDatabase } from "../internal/client";
@@ -7,6 +9,7 @@ import { collections } from "../internal/collections";
 import { directoryCollation } from "../internal/migrations/0006-paging-indexes";
 import { readTimeLimitMs } from "./read-limits";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
+import { accessLog, failureName } from "../internal/privileged/access-log";
 
 /*
  * People reads. Every function takes resolved capabilities and decides, from the viewer's own
@@ -129,6 +132,44 @@ export async function getPerson(caps: Capabilities, personId: string): Promise<P
     if (report) return report;
   }
   return read("directory");
+}
+
+export type OpenedPersonRecord = { person: PersonView; recordingDown: boolean };
+
+/** The line logged when an opening isn't recorded: fixed words, never an id or an error's text. */
+export const recordingDownLine =
+  "Access recording failed: a person's record was shown without an access log entry.";
+
+/**
+ * HR's read behind the person page and its tabs: the record as getPerson gives it, with the
+ * opening recorded in the access log. Only the pages under admin/people/[id] that show the record
+ * call it; looking someone up as a manager or a reassignment target uses getPerson, which records
+ * nothing. It fails open: the record holds no private content, so when the entry can't be written
+ * the record is still shown, a line is logged, and recordingDown tells the page to say so. A person
+ * with no record is null, and nothing is recorded.
+ */
+export async function openPersonRecord(
+  caps: Capabilities,
+  personId: string,
+): Promise<OpenedPersonRecord | null> {
+  assertCapabilities(caps);
+  if (!caps.isHr) throw new ReadRefused("Only HR opens a person's record.");
+  const person = await getPerson(caps, personId);
+  if (!person) return null;
+  try {
+    await accessLog().recordAccess(
+      { personId: caps.personId, authUserId: caps.authUserId, role: caps.role },
+      "person",
+      person.id,
+      person.id,
+      { requestId: randomUUID() },
+    );
+    return { person, recordingDown: false };
+  } catch (error) {
+    // The fixed line, and the failure's name alone: never its message, an id or the person.
+    console.error(recordingDownLine, failureName(error));
+    return { person, recordingDown: true };
+  }
 }
 
 export type DirectoryInclude = "current" | "all";
