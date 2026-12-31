@@ -293,10 +293,11 @@ describe("privileged credential isolation", () => {
   const policyChangesModule = "src/lib/data/access/policy-changes";
   const faqChangesModule = "src/lib/data/access/faq-changes";
 
-  it("lets only the policy and FAQ changes load the content service", () => {
+  it("lets only the policy, FAQ and suggestion changes load the content service", () => {
     expect(loadersOf(contentServiceModule, sources())).toEqual([
       "src/lib/data/access/faq-changes.ts",
       "src/lib/data/access/policy-changes.ts",
+      "src/lib/data/access/suggestion-changes.ts",
     ]);
   });
 
