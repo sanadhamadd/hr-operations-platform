@@ -957,6 +957,20 @@ export const matrix: Entry[] = [
       allow(["opening"], (result) => (result as { opening: unknown }).opening === "not_visible"),
     ),
   },
+  {
+    module: "suggestions",
+    fn: "waitingSuggestions",
+    case: "HR's queue: the world's one suggestion is decided, so none waits; HR's alone",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      const empty = allow(
+        ["cutShort", "items", "more"],
+        (result) =>
+          JSON.stringify(result) === JSON.stringify({ items: [], more: false, cutShort: false }),
+      );
+      return { ...everyone(refused), hr: empty, peopleHr: empty };
+    })(),
+  },
   // HR's question figures: HR alone, over complete weeks only, banded.
   {
     module: "analytics",
@@ -1422,6 +1436,49 @@ export const matrix: Entry[] = [
         (result) => (result as { count: number }).count >= 1,
       );
       return { ...everyone(refused), hr: counted, peopleHr: counted };
+    })(),
+  },
+  {
+    module: "inbox",
+    fn: "inboxCount",
+    case: "open groups and waiting suggestions, counted up to the cap: HR's alone",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      const counted = allow(
+        ["count", "more"],
+        (result) => (result as { count: number }).count >= 1,
+      );
+      return { ...everyone(refused), hr: counted, peopleHr: counted };
+    })(),
+  },
+  {
+    module: "inbox",
+    fn: "queueCounts",
+    case: "the open groups and FAQs to review, each counted up to the cap: HR's alone",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      const counted = allow(["faqsToReview", "openGroups"], (result) => {
+        const counts = result as Record<string, { count: number; more: boolean }>;
+        return counts.openGroups!.count >= 1 && counts.faqsToReview!.more === false;
+      });
+      return { ...everyone(refused), hr: counted, peopleHr: counted };
+    })(),
+  },
+  {
+    module: "inbox",
+    fn: "noticesHealth",
+    case: "the state of notices: HR's alone; with no check-in yet, delayed",
+    call: (fn, caps) => fn(caps as never),
+    expect: (() => {
+      const health = allow(["deadLetters", "delayed", "gapSeen"], (result) => {
+        const state = result as { delayed: boolean; gapSeen: boolean; deadLetters: unknown };
+        return (
+          state.delayed &&
+          !state.gapSeen &&
+          JSON.stringify(state.deadLetters) === JSON.stringify({ count: 0, more: false })
+        );
+      });
+      return { ...everyone(refused), hr: health, peopleHr: health };
     })(),
   },
   // The four notice rows depend on their order: the mark row marks the employee's notice, so
