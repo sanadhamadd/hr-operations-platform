@@ -90,7 +90,7 @@ afterAll(async () => {
   await db?.drop();
 });
 
-describe("opening a person's record (N22)", () => {
+describe("opening a person's record", () => {
   it("writes one entry per opening, naming who, whose and when, and nothing of the record", async () => {
     const before = new Date();
     const first = await openPersonRecord(hr, String(report.person._id));
