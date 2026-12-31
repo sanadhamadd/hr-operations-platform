@@ -28,6 +28,10 @@ const timing = { lockTtlMs: 300, lockRenewMs: 100 };
 // measured taking 1.5 s, and the server sets the new expiry from when the write started, so a 1 s
 // lease could lapse inside a single slow renewal. 3 s leaves twice the worst seen.
 const steady = { lockTtlMs: 3_000, lockRenewMs: 300 };
+// For the renewal test, which holds the lock past two leases. A 3 s lease lapsed there under load
+// when one renewal came late, so its lease is 10 s, more than six times the slowest lock write
+// seen. Renewed every 400 ms, it lapses only if no renewal lands for over 9 s.
+const renewedLease = { lockTtlMs: 10_000, lockRenewMs: 400 };
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function migration(id: number, calls: number[], up: () => Promise<void> = async () => {}) {
@@ -66,7 +70,7 @@ describe("migration test hooks", () => {
 describe("the migration lock lease", { timeout: 60_000 }, () => {
   it(
     "is renewed past several leases, and holds off a second runner meanwhile",
-    { timeout: 60_000 },
+    { timeout: 90_000 },
     async () => {
       const { db, admin, root } = await freshDatabase("renewed");
       const calls: number[] = [];
@@ -86,11 +90,11 @@ describe("the migration lock lease", { timeout: 60_000 }, () => {
               () => "applied",
               (error: unknown) => error,
             );
-            // More than two leases.
-            await sleep(7_000);
+            // A little over two leases, so it holds only if renewals kept it.
+            await sleep(2 * renewedLease.lockTtlMs + 1_000);
           }),
         ],
-        steady,
+        renewedLease,
       );
 
       await expect(first).resolves.toEqual({ applied: [1] });

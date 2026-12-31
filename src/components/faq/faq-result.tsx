@@ -29,25 +29,63 @@ export const faqMessages: Record<FaqActionResult["kind"], string> = {
   account_pending: otherwise,
   ban_pending: otherwise,
   auth_failed: otherwise,
+  group_resolved: "This question group was already resolved.",
 };
 
 /**
- * The message above an FAQ form after a refused change, with the one link that helps: sign in,
- * enter a code, confirm with a fresh code, reload, or go back to the list.
+ * On a long form, the words for a code that ran out: the code is entered in a new tab, so what
+ * was typed here stays on the page.
  */
-export function FaqResult({ result, page }: { result: FaqActionResult | null; page: string }) {
+export const longFormCodeWords =
+  "Confirm with a code to continue. The code opens in a new tab and what you typed stays here: submit again once it's confirmed.";
+
+/** On a long form, the words for an FAQ that changed since it was opened: the text stays. */
+export const longFormConflictWords = "This FAQ changed, reload to see the latest version.";
+
+/**
+ * The message above an FAQ form after a refused change, with the one link that helps: sign in,
+ * enter a code, confirm with a fresh code, reload, or go back to the list. On a long form
+ * (`longForm`), a fresh code is confirmed in a new tab and a changed FAQ is not reloaded here:
+ * either would lose what was typed, so the editor offers its own next step.
+ */
+export function FaqResult({
+  result,
+  page,
+  longForm = false,
+}: {
+  result: FaqActionResult | null;
+  page: string;
+  longForm?: boolean;
+}) {
   if (!result || result.kind === "ok") return null;
   const back = encodeURIComponent(page);
+  // On a long form every link away opens a new tab, so what was typed stays on this one.
+  const newTab = longForm ? { target: "_blank", rel: "noopener" } : {};
+  const newTabWords = longForm ? " (opens a new tab)" : "";
   const link = (() => {
     switch (result.kind) {
       case "signed-out":
-        return <a href={`/login?next=${back}`}>Sign in</a>;
+        return (
+          <a href={`/login?next=${back}`} {...newTab}>
+            Sign in{newTabWords}
+          </a>
+        );
       case "second-factor":
-        return <a href={`/auth/two-factor?returnTo=${back}`}>Enter a code</a>;
+        return (
+          <a href={`/auth/two-factor?returnTo=${back}`} {...newTab}>
+            Enter a code{newTabWords}
+          </a>
+        );
       case "reauthenticate":
-        return <a href={result.to}>Confirm with a code</a>;
+        return longForm ? (
+          <a href={result.to} target="_blank" rel="noopener">
+            Confirm with a code (opens a new tab)
+          </a>
+        ) : (
+          <a href={result.to}>Confirm with a code</a>
+        );
       case "conflict":
-        return <a href={page}>Reload this page</a>;
+        return longForm ? null : <a href={page}>Reload this page</a>;
       case "not_found":
         return (
           <Link href="/admin/faq" prefetch={false}>
@@ -59,11 +97,15 @@ export function FaqResult({ result, page }: { result: FaqActionResult | null; pa
     }
   })();
   const words =
-    result.kind === "conflict"
-      ? `${faqMessages.conflict} Your entries are kept until you reload.`
-      : result.kind === "invalid"
-        ? result.message
-        : faqMessages[result.kind];
+    result.kind === "reauthenticate" && longForm
+      ? longFormCodeWords
+      : result.kind === "conflict" && longForm
+        ? longFormConflictWords
+        : result.kind === "conflict"
+          ? `${faqMessages.conflict} Your entries are kept until you reload.`
+          : result.kind === "invalid"
+            ? result.message
+            : faqMessages[result.kind];
   return (
     <div role="alert" className={styles.message}>
       <p>{words}</p>
