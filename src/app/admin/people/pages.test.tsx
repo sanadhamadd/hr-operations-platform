@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => {
       throw new Error(`REDIRECT ${to}`);
     }),
     getPerson: vi.fn(),
+    /** Whether the access log refuses the opening, so the person pages fail open. */
+    recording: { down: false },
     getPersonAccount: vi.fn(),
     listDirectory: vi.fn(),
     listReports: vi.fn(),
@@ -32,6 +34,11 @@ vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess })
 vi.mock("@/lib/data/access/people", () => ({
   PageLinkRefused: mocks.PageLinkRefused,
   getPerson: mocks.getPerson,
+  // The opening read is getPerson's, recorded; recording is stood in for by a flag.
+  openPersonRecord: async (caps: unknown, id: string) => {
+    const person = await mocks.getPerson(caps, id);
+    return person ? { person, recordingDown: mocks.recording.down } : null;
+  },
   getPersonAccount: mocks.getPersonAccount,
   listDirectory: mocks.listDirectory,
   listReports: mocks.listReports,
@@ -111,6 +118,7 @@ const props = (id = personId, query: Record<string, unknown> = {}): Props => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.recording.down = false;
   mocks.requireHrAccess.mockResolvedValue({ capabilities });
   mocks.getPerson.mockImplementation(async (_caps, id) =>
     id === personId ? person : id === managerId ? anonymisedManager : null,
@@ -245,6 +253,22 @@ describe("a person", () => {
     mocks.getPerson.mockResolvedValue({ ...anonymisedManager, id: personId });
     const page = await html(personModule.default as Page, props());
     expect(page).toContain("<bdi>Anonymised record</bdi></h1>");
+  });
+});
+
+describe("a person's record while access recording is down", () => {
+  const banner = "Access recording is down.";
+
+  it.each([
+    ["the person", personModule.default as Page],
+    ["a team", teamModule.default as Page],
+    ["a history", historyModule.default as Page],
+  ])("still shows %s, with the notice, and only then", async (_name, page) => {
+    expect(await html(page, props())).not.toContain(banner);
+    mocks.recording.down = true;
+    const shown = await html(page, props());
+    expect(shown).toContain(banner);
+    expect(shown).toContain("<bdi>Morgan Hale</bdi>");
   });
 });
 

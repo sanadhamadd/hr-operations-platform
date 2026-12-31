@@ -6,10 +6,11 @@ import { PageHeader } from "@/components/ui/page-header";
 import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
-import { getPerson } from "@/lib/data/access/people";
+import { openPersonRecord } from "@/lib/data/access/people";
 import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { blockedReason, dateValue, editTitle, NoForm } from "../shared";
+import { RecordingDown } from "../../recording-down";
 
 export const metadata: Metadata = { title: "Edit organisation" };
 export const dynamic = "force-dynamic";
@@ -22,9 +23,10 @@ export default async function EditOrganisationPage({
 }: PageProps<"/admin/people/[id]/edit/organisation">) {
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
-  const person = await orUnavailable(getPerson(capabilities, id));
-  if (person === unavailable) return <ReadUnavailable title="Edit organisation" />;
-  if (!person) notFound();
+  const opened = await orUnavailable(openPersonRecord(capabilities, id));
+  if (opened === unavailable) return <ReadUnavailable title="Edit organisation" />;
+  if (!opened) notFound();
+  const { person, recordingDown } = opened;
   const blocked = blockedReason(capabilities.managesPeople, person);
   // The lists are read only for a form that will be shown, and the form never opens without them:
   // empty lists would lose the person's current department and location.
@@ -39,6 +41,7 @@ export default async function EditOrganisationPage({
 
   return (
     <>
+      <RecordingDown shown={recordingDown} />
       <PageHeader
         title={editTitle("Edit organisation", person)}
         description="The person's department, location and start date."

@@ -8,11 +8,12 @@ import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
 import { listHistory, type AuditTarget } from "@/lib/data/access/audit";
-import { getPerson, getPersonAccount, PageLinkRefused } from "@/lib/data/access/people";
+import { openPersonRecord, getPersonAccount, PageLinkRefused } from "@/lib/data/access/people";
 import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue, orgNames } from "../../shared";
 import { ListChangedNotice, listChangedQuery } from "../../list-changed";
+import { RecordingDown } from "../recording-down";
 
 export const metadata: Metadata = { title: "History" };
 export const dynamic = "force-dynamic";
@@ -23,9 +24,10 @@ export default async function HistoryPage({
 }: PageProps<"/admin/people/[id]/history">) {
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
-  const person = await orUnavailable(getPerson(capabilities, id));
-  if (person === unavailable) return <ReadUnavailable title="History" />;
-  if (!person) notFound();
+  const opened = await orUnavailable(openPersonRecord(capabilities, id));
+  if (opened === unavailable) return <ReadUnavailable title="History" />;
+  if (!opened) notFound();
+  const { person, recordingDown } = opened;
   const path = `/admin/people/${person.id}/history`;
   const query = await searchParams;
   const before = firstValue(query.before);
@@ -56,6 +58,7 @@ export default async function HistoryPage({
 
   return (
     <>
+      <RecordingDown shown={recordingDown} />
       <PersonHeader
         prefix="History of"
         person={person}

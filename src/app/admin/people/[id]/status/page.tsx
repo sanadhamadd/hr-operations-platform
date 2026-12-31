@@ -7,12 +7,18 @@ import { employmentStatusWord } from "@/components/people/format";
 import { PageHeader } from "@/components/ui/page-header";
 import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
-import { getPerson, listDirectory, PageLinkRefused } from "@/lib/data/access/people";
+import {
+  getPerson,
+  openPersonRecord,
+  listDirectory,
+  PageLinkRefused,
+} from "@/lib/data/access/people";
 import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue } from "../../shared";
 import { editTitle, noPermission, NoForm } from "../edit/shared";
 import { ChoiceStep, pageWith, readChoices } from "./choosing";
+import { RecordingDown } from "../recording-down";
 
 export const metadata: Metadata = { title: "Status" };
 export const dynamic = "force-dynamic";
@@ -32,14 +38,16 @@ export default async function StatusPage({
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
   const query = await searchParams;
-  const person = await orUnavailable(getPerson(capabilities, id));
-  if (person === unavailable) return <ReadUnavailable title="Status" />;
-  if (!person) notFound();
+  const opened = await orUnavailable(openPersonRecord(capabilities, id));
+  if (opened === unavailable) return <ReadUnavailable title="Status" />;
+  if (!opened) notFound();
+  const { person, recordingDown } = opened;
   const page = `/admin/people/${person.id}/status`;
   const back = `/admin/people/${person.id}`;
   const status = person.employmentStatus;
   const header = (
     <>
+      <RecordingDown shown={recordingDown} />
       {firstValue(query.saved) === "1" ? <p role="status">Saved.</p> : null}
       <PageHeader
         title={editTitle("Status", person)}

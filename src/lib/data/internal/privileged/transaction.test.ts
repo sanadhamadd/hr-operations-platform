@@ -5,6 +5,7 @@ import type { ClientSession, Db, Document, MongoClient } from "mongodb";
 import { describe, expect, it } from "vitest";
 
 import {
+  accessLogHandles,
   contentContext,
   formContext,
   maxNearestQuestions,
@@ -552,6 +553,47 @@ describe("privileged modules and the provisioner", () => {
         rawClientCalls(readFileSync(join(root, file), "utf8")).map((call) => `${file}: ${call}`),
       );
     expect(offending).toEqual([]);
+  });
+});
+
+describe("the access log's handles", () => {
+  it("are one insert into accessEvents, frozen, with no session", async () => {
+    const calls: { name: string; method: string; args: unknown[] }[] = [];
+    const client = {
+      db: (database: string) => {
+        expect(database).toBe("hr");
+        return {
+          collection: (name: string) =>
+            new Proxy(
+              {},
+              {
+                get:
+                  (_target, method: string) =>
+                  (...args: unknown[]) => {
+                    calls.push({ name, method, args });
+                    return Promise.resolve({ acknowledged: true, insertedId: "x" });
+                  },
+              },
+            ),
+        };
+      },
+    } as unknown as MongoClient;
+    const handles = accessLogHandles(client, "hr");
+    expect(Object.keys(handles)).toEqual(["accessEvents"]);
+    expect(Object.keys(handles.accessEvents)).toEqual(["insertOne"]);
+    expect(Object.isFrozen(handles)).toBe(true);
+    expect(Object.isFrozen(handles.accessEvents)).toBe(true);
+    await handles.accessEvents.insertOne({ _id: "x" });
+    expect(calls).toEqual([
+      { name: "accessEvents", method: "insertOne", args: [{ _id: "x" }, {}] },
+    ]);
+  });
+
+  it("are taken by the access log alone", () => {
+    const callers = applicationFiles
+      .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
+      .filter((file) => readFileSync(join(root, file), "utf8").includes("accessLogHandles"));
+    expect(callers).toEqual(["src/lib/data/internal/privileged/access-log.ts"]);
   });
 });
 

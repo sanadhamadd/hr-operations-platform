@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => {
       throw new Error(`REDIRECT ${to}`);
     }),
     getPerson: vi.fn(),
+    /** Whether the access log refuses the opening, so the person pages fail open. */
+    recording: { down: false },
     getMembership: vi.fn(),
     listDirectory: vi.fn(),
   };
@@ -28,6 +30,11 @@ vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess })
 vi.mock("@/lib/data/access/people", () => ({
   PageLinkRefused: mocks.PageLinkRefused,
   getPerson: mocks.getPerson,
+  // The opening read is getPerson's, recorded; recording is stood in for by a flag.
+  openPersonRecord: async (caps: unknown, id: string) => {
+    const person = await mocks.getPerson(caps, id);
+    return person ? { person, recordingDown: mocks.recording.down } : null;
+  },
   getMembership: mocks.getMembership,
   listDirectory: mocks.listDirectory,
 }));
@@ -87,11 +94,26 @@ const formsIn = (markup: string) =>
 let records: Record<string, object>;
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.recording.down = false;
   records = { [personId]: person, [managerId]: manager };
   mocks.requireHrAccess.mockResolvedValue({ capabilities: manages });
   mocks.getPerson.mockImplementation(async (_caps, id: string) => records[id] ?? null);
   mocks.getMembership.mockResolvedValue(membership);
   mocks.listDirectory.mockResolvedValue({ people: [person, manager], next: null });
+});
+
+describe("the account and status pages while access recording is down", () => {
+  it.each([
+    ["account", () => accountPage],
+    ["status", () => statusPage],
+  ])("show the %s page with the notice, with and without people.manage", async (_name, pageOf) => {
+    const banner = "Access recording is down.";
+    expect(await html(pageOf())).not.toContain(banner);
+    mocks.recording.down = true;
+    expect(await html(pageOf())).toContain(banner);
+    mocks.requireHrAccess.mockResolvedValue({ capabilities: { ...manages, managesPeople: false } });
+    expect(await html(pageOf())).toContain(banner);
+  });
 });
 
 describe("the account page", () => {

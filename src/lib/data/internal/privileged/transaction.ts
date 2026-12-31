@@ -824,4 +824,23 @@ export async function collectionRules(
   return info ? ((info as { options?: Document }).options ?? {}) : null;
 }
 
+/** The access log's one write: an entry, inserted outside any transaction. */
+export type AccessLogHandles = { readonly accessEvents: Pick<Handle, "insertOne"> };
+
+/**
+ * The access log's handles. Recording an opening is a single insert that must not wait on, or
+ * fail with, the read it records, so it runs outside a transaction, and this frozen set is all the
+ * access log can reach: insert into accessEvents, nothing else. Nothing but access-log.ts may call
+ * it (scan in transaction.test.ts).
+ */
+export function accessLogHandles(client: MongoClient, database: string): AccessLogHandles {
+  const events = client.db(database).collection<StoredDocument>(collections.accessEvents);
+  return Object.freeze({
+    accessEvents: Object.freeze({
+      insertOne: (document: Document, options?: NoSession<InsertOneOptions>) =>
+        events.insertOne(document, { ...options }),
+    }),
+  });
+}
+
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

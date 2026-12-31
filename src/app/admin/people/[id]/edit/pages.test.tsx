@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => {
       throw new Error(`REDIRECT ${to}`);
     }),
     getPerson: vi.fn(),
+    /** Whether the access log refuses the opening, so the person pages fail open. */
+    recording: { down: false },
     listDirectory: vi.fn(),
     listDepartments: vi.fn(),
     listLocations: vi.fn(),
@@ -29,6 +31,11 @@ vi.mock("@/lib/auth/session", () => ({ requireHrAccess: mocks.requireHrAccess })
 vi.mock("@/lib/data/access/people", () => ({
   PageLinkRefused: mocks.PageLinkRefused,
   getPerson: mocks.getPerson,
+  // The opening read is getPerson's, recorded; recording is stood in for by a flag.
+  openPersonRecord: async (caps: unknown, id: string) => {
+    const person = await mocks.getPerson(caps, id);
+    return person ? { person, recordingDown: mocks.recording.down } : null;
+  },
   listDirectory: mocks.listDirectory,
 }));
 vi.mock("@/lib/data/access/org", () => ({
@@ -88,6 +95,7 @@ let records: Record<string, object>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.recording.down = false;
   records = { [personId]: person, [managerId]: manager };
   mocks.requireHrAccess.mockResolvedValue({ capabilities: manages });
   mocks.getPerson.mockImplementation(async (_caps, id: string) => records[id] ?? null);
@@ -110,6 +118,17 @@ describe("the edit pages", () => {
   it.each(editPages)("%s gives notFound for a missing person", async (_name, page) => {
     await expect(page(props("64b7f0c2a1b2c3d4e5f6ffff"))).rejects.toThrow("NOT_FOUND");
   });
+
+  it.each(editPages)(
+    "%s still shows its form while access recording is down, with the notice",
+    async (name, page) => {
+      expect(await html(page, props())).not.toContain("Access recording is down.");
+      mocks.recording.down = true;
+      const out = await html(page, props());
+      expect(out).toContain("Access recording is down.");
+      expect(out).toContain(`data-form="${name}"`);
+    },
+  );
 
   it.each(editPages)("%s shows a form with the record's id and version", async (name, page) => {
     const out = await html(page, props());

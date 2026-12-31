@@ -228,14 +228,14 @@ describe("privileged credential isolation", () => {
     );
   });
 
-  it("keeps the access log's connection string to setup until its service reads it", () => {
-    // run-setup.ts writes it into .env.local; it later gains exactly its one service file.
-    for (const name of ["MONGODB_ACCESS_LOG_URL"]) {
-      const readers = allFiles.filter((path) => readFileSync(path, "utf8").includes(name));
-      expect(readers.sort(), name).toEqual([
-        join("src", "lib", "data", "internal", "run-setup.ts"),
-      ]);
-    }
+  it("keeps the access log's connection string to setup and the access log", () => {
+    const readers = allFiles.filter((path) =>
+      readFileSync(path, "utf8").includes("MONGODB_ACCESS_LOG_URL"),
+    );
+    expect(readers.sort()).toEqual([
+      join("src", "lib", "data", "internal", "privileged", "access-log.ts"),
+      join("src", "lib", "data", "internal", "run-setup.ts"),
+    ]);
   });
 
   it("keeps the four new users' passwords to setup", () => {

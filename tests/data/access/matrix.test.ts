@@ -290,6 +290,11 @@ beforeAll(async () => {
   vi.stubEnv("EMBEDDING_MODEL_DIR", "");
   vi.stubEnv("ASK_LIMIT_PER_DAY", "");
   ({ db, root } = await useAppDatabase(import.meta.url));
+  // The access log's connection string, with a password known here, so HR's openings record.
+  const accessLogPassword = randomUUID();
+  await root.command({ updateUser: userNames.accessLog, pwd: accessLogPassword });
+  const appUrl = new URL(process.env.MONGODB_URL!);
+  process.env.MONGODB_ACCESS_LOG_URL = `mongodb://${userNames.accessLog}:${accessLogPassword}@${appUrl.host}/?directConnection=true&authSource=${db.name}`;
   org = await addOrg(root);
 
   const teamManager = await addMember(root, org, { role: "manager" });
