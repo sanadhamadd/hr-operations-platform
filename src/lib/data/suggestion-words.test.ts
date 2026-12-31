@@ -12,6 +12,7 @@ import {
 } from "@/lib/data/internal/privileged/suggestion-service";
 
 import { suggestWords } from "@/components/faq/suggestion-results";
+import { rejectNoteLimit } from "@/components/suggestions/reject-suggestion-results";
 
 /*
  * The suggestion form's words and field limits name the suggestion service's own limits. They run
@@ -32,6 +33,10 @@ describe("the suggestion refusal words", () => {
     const form = readFileSync(join(process.cwd(), "src/components/faq/suggest-change.tsx"), "utf8");
     expect(form).toContain(`maxLength={${suggestionLimits.reason}}`);
     expect(form).toContain(`maxLength={${suggestionLimits.wording}}`);
+  });
+
+  it("hold HR's reject note to the note limit the database enforces", () => {
+    expect(rejectNoteLimit).toBe(suggestionLimits.decisionNote);
   });
 
   it("name the daily and waiting limits the service counts", () => {

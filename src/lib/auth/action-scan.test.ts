@@ -76,6 +76,8 @@ export const freshActionPrefixes = [
   "split",
   // Answering a question group writes an FAQ members read at once and tells the people who asked.
   "answerGroup",
+  // Rejecting an FAQ suggestion is read by the employee who sent it.
+  "rejectSuggestion",
   // HR's request changes: a decision, skip or close is read by the requester and ends or moves on
   // their request, so each asks for a recent code, as other sensitive changes do.
   "decideHrStep",
