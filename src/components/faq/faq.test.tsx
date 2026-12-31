@@ -11,6 +11,7 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 vi.mock("@/app/admin/faq/actions", () => ({
+  answerGroupAction: vi.fn(),
   createFaqAction: vi.fn(),
   editFaqAction: vi.fn(),
   restoreFaqAction: vi.fn(),
@@ -25,6 +26,7 @@ const {
   formChoices,
   listFields,
   MergeForm,
+  reachWords,
   RestoreForm,
   SplitForm,
   toggled,
@@ -452,6 +454,88 @@ describe("the merge and split forms", () => {
       <MergeForm id={id} version={4} into={other} intoVersion={7} />,
     );
     expect(html).toContain("Merged, the FAQ would have too many phrasings.");
+  });
+});
+
+describe("the editor answering a question group", () => {
+  const group = {
+    id: "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+    open: true,
+    fresh: true,
+    codeLink: "/c",
+  };
+  const groupEditor = (fields: { id?: string; version?: number } = {}) =>
+    renderToStaticMarkup(
+      <FaqEditor
+        {...fields}
+        group={group}
+        initial={initial}
+        departments={departments}
+        sections={sections}
+        forms={forms}
+      />,
+    );
+
+  beforeEach(() => {
+    state.result = null;
+    state.pending = false;
+  });
+
+  it("posts the group and the content for a new FAQ, and adds the FAQ, version and reason for an edit", () => {
+    const fresh = groupEditor();
+    expect(fresh).toContain('data-action="answerGroup"');
+    expect(namesIn(fresh)).toEqual(
+      [
+        "answer",
+        "audiences",
+        "groupId",
+        "linkedForm",
+        "linkedSections",
+        "phrasings",
+        "question",
+      ].sort(),
+    );
+    expect(fresh).toContain(`name="groupId" value="${group.id}"`);
+    expect(fresh).toContain("Save and answer the group");
+    expect(fresh).toContain('href="/admin/inbox"');
+
+    const edit = groupEditor({ id, version: 4 });
+    expect(namesIn(edit)).toEqual(
+      [
+        "answer",
+        "audiences",
+        "groupId",
+        "id",
+        "linkedForm",
+        "linkedSections",
+        "phrasings",
+        "question",
+        "reason",
+        "version",
+      ].sort(),
+    );
+    expect(edit).toContain('name="version" value="4"');
+  });
+
+  it("words who was told without a count of one to four", () => {
+    expect(reachWords({ told: 0, notTold: 0 })).toBe("Nobody who asked can be told now.");
+    expect(reachWords({ told: 6, notTold: 0 })).toBe("6 people who asked will be told.");
+    expect(reachWords({ told: 6, notTold: 7 })).toBe(
+      "6 people who asked will be told. 7 can't open this FAQ, so they weren't told.",
+    );
+    expect(reachWords({ someNotTold: true })).toBe(
+      "Some of the people who asked can't open this FAQ, so they weren't told.",
+    );
+    expect(reachWords({ someNotTold: false })).not.toMatch(/\d/);
+  });
+
+  it("leaves the short forms' code link in the same tab", () => {
+    state.result = { kind: "reauthenticate", to: "/auth/two-factor?reason=fresh" };
+    const short = renderToStaticMarkup(
+      <FaqResult result={state.result as FaqActionResult} page="/admin/faq/new" />,
+    );
+    expect(short).not.toContain("_blank");
+    expect(short).toContain("Confirm with a code to change this FAQ, then submit it again.");
   });
 });
 

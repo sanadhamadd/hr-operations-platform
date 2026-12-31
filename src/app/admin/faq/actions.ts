@@ -8,15 +8,19 @@ import { noForm } from "@/components/faq/labels";
 import { safeReturnTo } from "@/lib/auth/redirect";
 import { requireHrAction } from "@/lib/auth/session";
 import {
+  answerGroup,
   confirmFaq,
   createFaq,
   editFaq,
   FaqChangeRefused,
   freshFaqChanges,
+  freshGroupAnswer,
   mergeFaq,
   restoreFaq,
   splitFaq,
+  type GroupReach,
 } from "@/lib/data/access/faq-changes";
+import { getFaqForEdit } from "@/lib/data/access/faqs";
 
 import {
   expiredCodeResult,
@@ -34,10 +38,23 @@ import { readFields, type ActionResult } from "../people/action-results";
  * actor and the content again.
  */
 
-/** The people actions' results, except that success names the FAQ rather than a person. */
+/**
+ * The people actions' results, except that success names the FAQ rather than a person. Answering
+ * a question group adds who was told, as HR may see it; a group resolved first by someone else;
+ * and, when the FAQ it edits changed meanwhile, the FAQ's current version, for HR to choose.
+ */
 export type FaqActionResult =
-  | Exclude<ActionResult, { kind: "ok" }>
-  | { kind: "ok"; requestId: string; version?: number; number?: number; faqId?: string };
+  | Exclude<ActionResult, { kind: "ok" } | { kind: "conflict" }>
+  | { kind: "conflict"; message: string; latestVersion?: number }
+  | { kind: "group_resolved" }
+  | {
+      kind: "ok";
+      requestId: string;
+      version?: number;
+      number?: number;
+      faqId?: string;
+      reach?: GroupReach;
+    };
 
 type Previous = FaqActionResult | null;
 type Form = Record<string, string | undefined>;
@@ -53,7 +70,11 @@ const fields = {
   confirmFaq: ["id", "version"],
   mergeFaq: ["id", "version", "into", "intoVersion", "reason"],
   splitFaq: ["id", "version", ...content, linkField, "reason"],
+  // A new FAQ has no id, version or reason; an edit of an existing one has all three.
+  answerGroup: ["groupId", "id?", "version?", ...content, linkField, "reason?"],
 } as const;
+
+const groupIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const objectIdPattern = /^[0-9a-f]{24}$/;
 /** Far above what the service accepts for any list, so only nonsense is cut off here. */
@@ -154,6 +175,8 @@ function refusal(error: FaqChangeRefused): FaqActionResult {
       return { kind: "invalid", message: error.message };
     case "conflict":
       return { kind: "conflict", message: error.message };
+    case "group_resolved":
+      return { kind: "group_resolved" };
     case "not_found":
     case "busy":
     case "unavailable":
@@ -170,7 +193,7 @@ async function run<T>(
   makeChange: (
     input: T,
     requestId: string,
-  ) => Promise<{ version?: number; number?: number; faqId?: string }>,
+  ) => Promise<{ version?: number; number?: number; faqId?: string; reach?: GroupReach }>,
 ): Promise<FaqActionResult> {
   const values = readFields(form, fields[action]);
   if (isInvalid(values)) return values;
@@ -193,6 +216,7 @@ async function run<T>(
       version: done.version,
       number: done.number,
       faqId: done.faqId,
+      ...(done.reach ? { reach: done.reach } : {}),
     };
   } catch (error) {
     if (error instanceof FaqChangeRefused) {
@@ -387,6 +411,68 @@ export async function splitFaqAction(_previous: Previous, form: FormData) {
       return { version: done.version, number: done.number, faqId: done.faqId };
     },
   );
+}
+
+/** The group's answer page from the form's group id, or the inbox; nothing is said about the id. */
+function groupPage(form: FormData): string {
+  const id = form.get("groupId");
+  return safeReturnTo(
+    typeof id === "string" && groupIdPattern.test(id)
+      ? `/admin/questions/${id}/answer`
+      : "/admin/inbox",
+    "/admin/inbox",
+  );
+}
+
+/**
+ * Answers an open question group with a new FAQ, or with a new version of an existing one at the
+ * version the editor opened, in one step: the group is resolved and the askers who can open the
+ * FAQ are told. When the FAQ changed meanwhile, the refusal says which version is current; the
+ * editor moves to it only when HR asks, so another member's edit is never overwritten unseen.
+ */
+export async function answerGroupAction(_previous: Previous, form: FormData) {
+  if (!(await sameOriginAction())) return crossSite("answerGroup");
+  const gate = await requireHrAction({ freshWithin: freshGroupAnswer, returnTo: groupPage(form) });
+  if (gate.response) {
+    return refused("answerGroup", toGateResult(gate.response, groupPage(form)));
+  }
+  let editing: string | null = null;
+  const result = await run(
+    "answerGroup",
+    form,
+    (values) => {
+      const groupId = values.groupId ?? "";
+      if (!groupIdPattern.test(groupId)) {
+        throw new FieldError("groupId", "This is not a question group.");
+      }
+      const faq = contentOf(values);
+      if (values.id === undefined) return { groupId, answer: { faq } };
+      editing = recordId(values);
+      return {
+        groupId,
+        answer: {
+          faqId: editing,
+          version: positive(values, "version", "This is not a record version."),
+          faq,
+          reason: values.reason ?? "",
+        },
+      };
+    },
+    async (input, requestId) => {
+      const done = await answerGroup(gate.proof!, gate.capabilities, input.groupId, input.answer, {
+        requestId,
+      });
+      revalidatePath("/admin/inbox");
+      return { version: done.version, number: done.number, faqId: done.faqId, reach: done.reach };
+    },
+  );
+  if (result.kind === "conflict" && editing !== null) {
+    const current = await getFaqForEdit(gate.capabilities, editing).catch(() => null);
+    if (current && current.status !== "merged") {
+      return { ...result, latestVersion: current.version };
+    }
+  }
+  return result;
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

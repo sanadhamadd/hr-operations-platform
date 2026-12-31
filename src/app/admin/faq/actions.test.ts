@@ -33,6 +33,7 @@ const changes = vi.hoisted(() => {
     "confirmFaq",
     "mergeFaq",
     "splitFaq",
+    "answerGroup",
   ] as const;
   const fns = Object.fromEntries(names.map((name) => [name, vi.fn()])) as Record<
     (typeof names)[number],
@@ -48,12 +49,19 @@ const windows = vi.hoisted(() => ({
   confirmFaq: 304,
   mergeFaq: 305,
   splitFaq: 306,
+  answerGroup: 307,
 }));
 
 vi.mock("@/lib/data/access/faq-changes", () => ({
   FaqChangeRefused: changes.FaqChangeRefused,
   freshFaqChanges: windows,
+  freshGroupAnswer: windows.answerGroup,
   ...changes.fns,
+}));
+
+const getFaqForEdit = vi.fn();
+vi.mock("@/lib/data/access/faqs", () => ({
+  getFaqForEdit: (...a: unknown[]) => getFaqForEdit(...a),
 }));
 
 const actions = await import("./actions");
@@ -334,6 +342,89 @@ describe("a refused change", () => {
     const result = await action("restoreFaqAction")(null, form(valid.restoreFaqAction!));
     expect(result).toEqual({ kind: "unavailable" });
     expect(logged.join("")).not.toContain("leaked");
+  });
+});
+
+describe("answering a question group", () => {
+  const groupId = "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c";
+  const groupPage = `/admin/questions/${groupId}/answer`;
+  const answer = (fields: Record<string, string>) =>
+    action("answerGroupAction")(null, form({ groupId, ...fields }));
+  const reach = { told: 6, notTold: 0 };
+
+  beforeEach(() => {
+    fns.answerGroup.mockResolvedValue({ faqId, version: 1, number: 1, reach });
+    getFaqForEdit.mockReset();
+  });
+
+  it("answers with a new FAQ, passing the proof, the content and the request id", async () => {
+    const result = await answer(posted);
+    expect(fns.answerGroup).toHaveBeenCalledWith(
+      proof,
+      caps,
+      groupId,
+      { faq: content },
+      {
+        requestId: result.requestId,
+      },
+    );
+    expect(result).toMatchObject({ kind: "ok", faqId, version: 1, number: 1, reach });
+    expect(requireHrAction.mock.calls[0]![0]).toEqual({ freshWithin: 307, returnTo: groupPage });
+    expect(revalidatePath).toHaveBeenCalledWith("/admin/inbox");
+  });
+
+  it("answers with a new version of an existing FAQ at the version it was opened at", async () => {
+    const result = await answer({ id: faqId, version: "4", ...posted, reason: "Covers the group" });
+    expect(fns.answerGroup).toHaveBeenCalledWith(
+      proof,
+      caps,
+      groupId,
+      { faqId, version: 4, faq: content, reason: "Covers the group" },
+      { requestId: result.requestId },
+    );
+  });
+
+  it("refuses a group id that isn't one, and returns to the inbox for a code", async () => {
+    const bad = await action("answerGroupAction")(null, form({ groupId: "nope", ...posted }));
+    expect(bad).toMatchObject({ kind: "invalid", field: "groupId" });
+    expect(requireHrAction.mock.calls.at(-1)![0]).toEqual({
+      freshWithin: 307,
+      returnTo: "/admin/inbox",
+    });
+    expect(fns.answerGroup).not.toHaveBeenCalled();
+  });
+
+  it("says when the group was resolved first, apart from an FAQ that changed", async () => {
+    fns.answerGroup.mockRejectedValueOnce(new FaqChangeRefused("group_resolved", "Resolved."));
+    expect(await answer(posted)).toEqual({ kind: "group_resolved" });
+    expect(getFaqForEdit).not.toHaveBeenCalled();
+  });
+
+  it("gives the FAQ's current version when the FAQ it edits changed, and never moves to it", async () => {
+    fns.answerGroup.mockRejectedValueOnce(new FaqChangeRefused("conflict", "Changed."));
+    getFaqForEdit.mockResolvedValueOnce({ id: faqId, version: 6, status: "active" });
+    const edited = { id: faqId, version: "4", ...posted, reason: "Covers it" };
+    expect(await answer(edited)).toEqual({
+      kind: "conflict",
+      message: "Changed.",
+      latestVersion: 6,
+    });
+    expect(getFaqForEdit).toHaveBeenCalledWith(caps, faqId);
+    expect(fns.answerGroup).toHaveBeenCalledTimes(1);
+
+    // A merged FAQ can't be saved against, and a failed read says nothing more.
+    fns.answerGroup.mockRejectedValueOnce(new FaqChangeRefused("conflict", "Changed."));
+    getFaqForEdit.mockResolvedValueOnce({ id: faqId, version: 7, status: "merged" });
+    expect(await answer(edited)).toEqual({ kind: "conflict", message: "Changed." });
+    fns.answerGroup.mockRejectedValueOnce(new FaqChangeRefused("conflict", "Changed."));
+    getFaqForEdit.mockRejectedValueOnce(new Error("down"));
+    expect(await answer(edited)).toEqual({ kind: "conflict", message: "Changed." });
+  });
+
+  it("refuses a post from another site before asking the session", async () => {
+    requestHeaders = new Headers({ origin: "https://elsewhere.example", host: "127.0.0.1:3100" });
+    expect(await answer(posted)).toEqual({ kind: "forbidden" });
+    expect(requireHrAction).not.toHaveBeenCalled();
   });
 });
 
