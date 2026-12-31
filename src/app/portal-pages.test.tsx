@@ -139,6 +139,7 @@ describe("portal pages", () => {
         "admin/questions/[id]/answer/page.tsx",
         "admin/requests/page.tsx",
         "admin/requests/[id]/page.tsx",
+        "admin/suggestions/[id]/page.tsx",
       ].sort(),
     );
   });
