@@ -13,6 +13,7 @@ import {
   provisionerContext,
   questionContext,
   requestContext,
+  suggestionContext,
   transactionContext,
 } from "./transaction";
 
@@ -211,6 +212,53 @@ describe("the transaction context", () => {
       .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
       .filter((file) => readFileSync(join(root, file), "utf8").includes("inQuestionTransaction"));
     expect(callers).toEqual(["src/lib/data/internal/privileged/question-service.ts"]);
+  });
+
+  it("gives the suggestion service outlines and withdrawals to append, words to insert unread, and no update or removal", async () => {
+    const { db, calls } = fakeDatabase();
+    const tx = suggestionContext(db, session);
+    expect(Object.keys(tx).sort()).toEqual(
+      [
+        "auditEvents",
+        "faqSuggestionTexts",
+        "faqSuggestionWithdrawals",
+        "faqSuggestions",
+        "faqs",
+        "memberships",
+        "people",
+        "suggestionCounts",
+      ].sort(),
+    );
+    // No update on an outline, so the service can't record a decision.
+    expect(Object.keys(tx.faqSuggestions).sort()).toEqual(["findMany", "findOne", "insertOne"]);
+    expect(Object.keys(tx.faqSuggestionWithdrawals).sort()).toEqual([
+      "findMany",
+      "findOne",
+      "insertOne",
+    ]);
+    // The words are written once and never read back here.
+    expect(Object.keys(tx.faqSuggestionTexts)).toEqual(["insertOne"]);
+    expect(Object.keys(tx.suggestionCounts).sort()).toEqual(["findOne", "updateOne"]);
+    expect(Object.keys(tx.faqs)).toEqual(["findOne"]);
+    expect(Object.keys(tx.auditEvents)).toEqual(["insertOne"]);
+    expect(Object.keys(tx.memberships).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
+    expect(Object.keys(tx.people).sort()).toEqual(["countDocuments", "findMany", "findOne"]);
+    for (const handle of Object.values(tx)) expect(Object.isFrozen(handle)).toBe(true);
+    await tx.faqSuggestionTexts.insertOne({ reason: "r" }, { session: { id: "other" } } as never);
+    expect(calls).toEqual([
+      {
+        collection: "faqSuggestionTexts",
+        method: "insertOne",
+        options: expect.objectContaining({ session }),
+      },
+    ]);
+  });
+
+  it("lets only the suggestion service open a suggestion transaction", () => {
+    const callers = applicationFiles
+      .filter((file) => file !== "src/lib/data/internal/privileged/transaction.ts")
+      .filter((file) => readFileSync(join(root, file), "utf8").includes("inSuggestionTransaction"));
+    expect(callers).toEqual(["src/lib/data/internal/privileged/suggestion-service.ts"]);
   });
 
   it("gives the form publisher forms to read, insert and update, and versions and audit to append", async () => {
