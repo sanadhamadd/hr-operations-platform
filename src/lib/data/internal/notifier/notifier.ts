@@ -211,6 +211,11 @@ export function ignoredFlagLine(mode: Exclude<StartMode, "default">, outbox: Out
   return `notifier: --${mode} ignored for ${outbox}: a saved place exists`;
 }
 
+/** The line a replay of `outbox` starts with: the outbox's name only, nothing from an event. */
+export function replayingLine(outbox: Outbox): string {
+  return `notifier: replaying ${outbox}`;
+}
+
 /** Thrown out of a wait when the notifier is told to stop; it ends following, not as a failure. */
 class Stopped extends Error {}
 /** The server no longer holds the place asked for (ChangeStreamHistoryLost). */
@@ -600,6 +605,8 @@ export function createNotifier({
 
   /** Outboxes already told that their start flag was ignored, so a retry does not repeat it. */
   const flagNoted = new Set<Outbox>();
+  /** Outboxes whose replay has been announced and not yet ended, so a retry does not repeat it. */
+  const replayNoted = new Set<Outbox>();
 
   /** Where to follow from, after any first start or replay the stored state calls for. */
   async function startingPoint(
@@ -646,15 +653,21 @@ export function createNotifier({
   /**
    * The time is noted and stored as startAt first, so an event committed during the replay is
    * still in the stream. passedAt keeps its old value, or stays absent, until the replay ends, so
-   * a restart after a crash in the middle sees an unfinished replay and replays again.
+   * a restart after a crash in the middle sees an unfinished replay and replays again. Each replay
+   * is announced once, with the outbox's name; a retry of the same replay is not announced again.
    */
   async function replayThenFollow(outbox: Outbox) {
     // From the margin before the noted time: a write in flight during the scan is then still in
     // the stream, and the events replayed twice are absorbed by the notice ids.
+    if (!replayNoted.has(outbox)) {
+      replayNoted.add(outbox);
+      say(replayingLine(outbox));
+    }
     const since = before(await clusterTime(outbox));
     await store(outbox, { resumeToken: null, startAt: dateOf(since) });
     await replay(outbox);
     await store(outbox, { passedAt: dateOf(since) });
+    replayNoted.delete(outbox);
     return { startAtOperationTime: since };
   }
 
@@ -663,6 +676,7 @@ export function createNotifier({
     stream: ChangeStream,
     signal: AbortSignal,
     onIdle?: () => void,
+    onOpen?: () => void,
   ) {
     let maxEventAt = (await storedState(outbox))?.maxEventAt;
     let storedAt = now().getTime();
@@ -678,6 +692,8 @@ export function createNotifier({
         clusterTime: Timestamp;
         fullDocument: Document;
       } | null;
+      // The stream answered, so the place it was opened from is held and stored.
+      onOpen?.();
       if (!change) {
         if (noted && stream.resumeToken) {
           await store(outbox, { resumeToken: stream.resumeToken, passedAt: dateOf(noted) });
@@ -714,6 +730,7 @@ export function createNotifier({
     mode: StartMode,
     signal: AbortSignal,
     onIdle?: () => void,
+    onOpen?: () => void,
   ) {
     let historyGone = false;
     while (!signal.aborted) {
@@ -724,7 +741,7 @@ export function createNotifier({
         historyGone = false;
         stream = watch(outbox, from);
         await hooks.afterWatch?.(outbox);
-        await drain(outbox, stream, signal, onIdle);
+        await drain(outbox, stream, signal, onIdle, onOpen);
       } catch (error) {
         failure = error;
       } finally {
@@ -768,16 +785,22 @@ export function createNotifier({
 
   /**
    * Follows every outbox that has a rule until `signal` aborts. A missing state refuses before any
-   * outbox is followed, so nothing starts half-way.
+   * outbox is followed, so nothing starts half-way. `onFollowing` is told once, when every outbox's
+   * stream has first answered: its starting point is stored by then, on any path, a replay ended,
+   * and a lost place replayed, so every event committed after it makes its notices. An outbox still
+   * retrying holds it back; a refused start, or a stop before then, never tells it, and a later
+   * reconnect doesn't again.
    */
   async function follow({
     signal,
     mode = "default",
     onIdle,
+    onFollowing,
   }: {
     signal: AbortSignal;
     mode?: StartMode;
     onIdle?: (outbox: Outbox) => void;
+    onFollowing?: () => void;
   }): Promise<void> {
     if (outboxes.length < notifierOutboxes.length) throw new NoRulesError();
     if (mode === "default") {
@@ -800,10 +823,22 @@ export function createNotifier({
     stopping = stopAll.signal;
     // A stop that came before the listener, during the checks above, would otherwise be lost.
     if (signal.aborted) forward();
+    const open = new Set<Outbox>();
+    const opened = (outbox: Outbox) => {
+      if (open.size === outboxes.length || stopAll.signal.aborted) return;
+      open.add(outbox);
+      if (open.size === outboxes.length) onFollowing?.();
+    };
     try {
       const results = await Promise.allSettled([
         ...outboxes.map((outbox) =>
-          followOne(outbox, mode, stopAll.signal, () => onIdle?.(outbox)).catch((error) => {
+          followOne(
+            outbox,
+            mode,
+            stopAll.signal,
+            () => onIdle?.(outbox),
+            () => opened(outbox),
+          ).catch((error) => {
             stopAll.abort();
             throw error;
           }),
@@ -919,8 +954,11 @@ async function main(args: string[]): Promise<void> {
       console.log(`notifier: ${redriven} dead letters redriven, ${left} left`);
       return;
     }
-    console.log("notifier: following");
-    await notifier.follow({ signal: controller.signal, mode });
+    await notifier.follow({
+      signal: controller.signal,
+      mode,
+      onFollowing: () => console.log("notifier: following"),
+    });
     console.log("notifier: stopped");
   } finally {
     await client.close();
