@@ -23,6 +23,7 @@ import * as matchingModule from "@/lib/data/access/matching";
 import * as inboxModule from "@/lib/data/access/inbox";
 import * as notificationsModule from "@/lib/data/access/notifications";
 import * as retrievalModule from "@/lib/data/access/retrieval";
+import * as suggestionsModule from "@/lib/data/access/suggestions";
 import { createIndexer } from "@/lib/data/internal/indexer/indexer";
 import { chunkSearchIndexName } from "@/lib/data/internal/migrations/0015-chunk-search-index";
 import { chunkVectorIndexName } from "@/lib/data/internal/migrations/0016-chunk-vector-index";
@@ -73,6 +74,7 @@ const modules: Record<string, Record<string, unknown>> = {
   approvals: approvalsModule,
   inbox: inboxModule,
   notifications: notificationsModule,
+  suggestions: suggestionsModule,
 };
 
 type Member = Awaited<ReturnType<typeof addMember>>;
@@ -453,6 +455,35 @@ beforeAll(async () => {
     { timeout: 60_000, interval: 250 },
   );
 
+  // A suggestion of the employee's for the FAQ for everyone, rejected with HR's note; every other
+  // viewer, HR included, must see none of it.
+  const employeeSuggestionId = randomUUID();
+  const suggestedAt = new Date();
+  await root.collection(collections.faqSuggestions).insertOne({
+    _id: employeeSuggestionId as never,
+    faqId: (
+      await root
+        .collection(collections.faqs)
+        .findOne({ $expr: { $eq: [{ $toString: "$_id" }, faqForAllId] } })
+    )?._id,
+    faqVersionNumber: 1,
+    authUserId: employee.authUserId,
+    personId: employee.person._id,
+    attempt: 0,
+    state: "rejected",
+    createdAt: suggestedAt,
+    expiresAt: new Date(suggestedAt.getTime() + 90 * 86_400_000),
+    decidedAt: suggestedAt,
+    decidedBy: { personId: hr.person._id, authUserId: hr.authUserId },
+  });
+  await root.collection(collections.faqSuggestionTexts).insertOne({
+    _id: employeeSuggestionId as never,
+    reason: "The suggester's own reason",
+    wording: null,
+    decisionNote: "The answer is already right.",
+    expiresAt: new Date(suggestedAt.getTime() + 90 * 86_400_000),
+  });
+
   // A notice for the employee and one for a colleague, marked through the notification service's
   // own login; every other viewer must see neither.
   const noticesPassword = randomBytes(18).toString("base64url");
@@ -490,6 +521,7 @@ beforeAll(async () => {
     faqForOtherDepartmentId,
     employeeQuestionId,
     questionGroupId,
+    employeeSuggestionId,
     ...worldForms,
   };
   const members = { employee, colleague, teamManager, otherManager, lonelyManager, hr, peopleHr };
