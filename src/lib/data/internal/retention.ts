@@ -12,12 +12,15 @@ import {
   type DataConfig,
 } from "./config";
 import { createMongoClient } from "./connection";
+import { notifierOutboxes } from "./migrations/0027-notifications";
 
 /*
  * The retention command, and the only module that reads MONGODB_RETENTION_URL. It dates the
- * answers and notes of ended requests so the TTL index removes them, and removes leftover drafts.
- * It writes nothing else: an answers or notes document gets only `expiresAt`, never a later date
- * than the one already there, and drafts are only removed. A dry run, the default, writes nothing.
+ * answers and notes of ended requests so the TTL index removes them, removes leftover drafts, and
+ * removes outbox events the notifier has passed or that are past their ceiling. It writes nothing
+ * else: an answers or notes document gets only `expiresAt`, never a later date than the one
+ * already there; drafts and outbox events are only removed; and retentionState gets only the
+ * newest event time removed, never an earlier one. A dry run, the default, writes nothing.
  *
  * When a request ended comes from its decisions, which nothing updates once written, never from
  * requests.finalAt. The request's state is believed only when its decisions show the same ending;
@@ -90,7 +93,42 @@ export type RetentionReport = {
   disagreeing: number;
   /** Drafts removed: expired ones the TTL hasn't reached, and leavers'. */
   draftsRemoved: number;
+  /** Outbox events removed: passed and past their period, or past their ceiling. */
+  eventsRemoved: number;
+  /** Outboxes whose notifier place is newer than its last check-in; only the ceiling applied. */
+  refusedPlaces: number;
+  /**
+   * The database server's time couldn't be read, or was more than a minute from `now`: the run
+   * did nothing, and every count is 0. Absent on a run that went ahead.
+   */
+  clockRefused?: true;
 };
+
+/**
+ * A run's options. `serverTime` is a test seam only, never set outside tests: it stands for the
+ * database server's clock in tests that pass a made-up `now`. The command's entry never sets it,
+ * so a real run always compares `now` with the server's own time.
+ */
+export type RetentionOptions = {
+  apply: boolean;
+  now: Date;
+  serverTime?: () => Promise<Date | null>;
+};
+
+const dayMs = 86_400_000;
+
+/**
+ * How long outbox events are kept, in days. The period rule removes an event older than both its
+ * period and the notifier's place less a day (the day covers the 10 seconds an event's `at` may
+ * precede its commit), so nothing goes before the notifier has passed it. Past the ceiling an
+ * event goes whatever the notifier's state; the notifier's gap check then sees `removedUpTo` ahead
+ * of its place and shows the banner. Question events also expire on their own at 90 days.
+ */
+export const outboxKeeping = {
+  requestEvents: { periodDays: 90, ceilingDays: 365 },
+  questionEvents: { periodDays: 14, ceilingDays: 90 },
+  suggestionEvents: { periodDays: 90, ceilingDays: 365 },
+} as const satisfies Record<(typeof notifierOutboxes)[number], object>;
 
 /** A batch of requests read at once; the command pages through them by id. */
 const pageSize = 500;
@@ -100,12 +138,28 @@ const pageSize = 500;
  * plus the period. A leaver is a person whose record has been anonymised (decision 6: answers
  * "are removed earlier when a leaver's record is anonymised"). A leaver's pending requests are
  * left alone until they end.
+ *
+ * Every step counts from `now`: a host clock ahead of the server's would date answers, remove
+ * drafts and remove outbox events early, none of which can be undone. So the server's own time is
+ * read first, and unless it is within a minute of `now`, either way, nothing is read or written at
+ * all; the command exits non-zero, and a run once the clock is right does the whole job.
  */
 export async function runRetention(
   db: Db,
-  { apply, now }: { apply: boolean; now: Date },
+  { apply, now, serverTime }: RetentionOptions,
 ): Promise<RetentionReport> {
-  const report: RetentionReport = { dated: 0, disagreeing: 0, draftsRemoved: 0 };
+  const report: RetentionReport = {
+    dated: 0,
+    disagreeing: 0,
+    draftsRemoved: 0,
+    eventsRemoved: 0,
+    refusedPlaces: 0,
+  };
+  const serverNow = await (serverTime ? serverTime() : readServerTime(db));
+  if (!serverNow || Math.abs(serverNow.getTime() - now.getTime()) > clockMarginMs) {
+    report.clockRefused = true;
+    return report;
+  }
   const leavers = new Set(
     (
       await db
@@ -205,7 +259,109 @@ export async function runRetention(
     : await db
         .collection(collections.requestDrafts)
         .countDocuments(leftover, { maxTimeMS: commandReadTimeLimitMs });
+
+  await removePassedEvents(db, { apply, now }, report);
   return report;
+}
+
+/**
+ * How far two clocks may differ before one is not believed: the cluster's ahead of the notifier
+ * worker's, for a place; and the database server's from this host's, either way, for a run.
+ */
+export const clockMarginMs = 60_000;
+
+/**
+ * The database server's own time: an aggregation of one made-up document, which reads no
+ * collection and so needs no grant, asking for the server's `$$NOW`. Null when the reply carries
+ * no time. A failed read (a refused login, an outage) is thrown as it is: the run then stops
+ * before doing anything, with the failure line that names it.
+ */
+export async function readServerTime(db: Db): Promise<Date | null> {
+  const [reply] = await db
+    .aggregate([{ $documents: [{}] }, { $replaceWith: { now: "$$NOW" } }], {
+      maxTimeMS: commandReadTimeLimitMs,
+    })
+    .toArray();
+  return reply?.now instanceof Date ? reply.now : null;
+}
+
+/**
+ * The time before which an outbox's events go. A state without `passedAt` is no state (a first
+ * replay that hasn't ended), and a `passedAt` more than a minute newer than the notifier's own
+ * `checkedAt` can't be believed (a clock or a hand set it), so either leaves the ceiling alone; the
+ * latter is counted and the command exits non-zero. The minute allows for the two clocks:
+ * `passedAt` is the cluster's time, `checkedAt` the worker's.
+ */
+function removalCutoff(
+  outbox: (typeof notifierOutboxes)[number],
+  state: Document | undefined,
+  now: Date,
+  report: RetentionReport,
+): Date {
+  const { periodDays, ceilingDays } = outboxKeeping[outbox];
+  const ceiling = now.getTime() - ceilingDays * dayMs;
+  const passedAt = state?.passedAt instanceof Date ? state.passedAt : null;
+  if (!passedAt) return new Date(ceiling);
+  const checkedAt = state?.checkedAt instanceof Date ? state.checkedAt : null;
+  if (!checkedAt || passedAt.getTime() > checkedAt.getTime() + clockMarginMs) {
+    report.refusedPlaces += 1;
+    return new Date(ceiling);
+  }
+  const passed = Math.min(now.getTime() - periodDays * dayMs, passedAt.getTime() - dayMs);
+  return new Date(Math.max(ceiling, passed));
+}
+
+/**
+ * Removes each outbox's events before its cutoff, oldest first, a page of ids at a time, so every
+ * removal names at most a page of events. `removedUpTo` is raised to the page's newest time before
+ * the page is removed: a run that stops between the two leaves it ahead, which can only show the
+ * banner for nothing, never hide a gap.
+ */
+async function removePassedEvents(
+  db: Db,
+  { apply, now }: { apply: boolean; now: Date },
+  report: RetentionReport,
+): Promise<void> {
+  const states = await db
+    .collection(collections.notifierState)
+    .find({ _id: { $in: [...notifierOutboxes] } } as Document, {
+      projection: { _id: 1, passedAt: 1, checkedAt: 1 },
+      maxTimeMS: commandReadTimeLimitMs,
+    })
+    .toArray();
+  for (const outbox of notifierOutboxes) {
+    const state = states.find((one) => String(one._id) === outbox);
+    const before = { at: { $lt: removalCutoff(outbox, state, now, report) } };
+    const events = db.collection(collections[outbox]);
+    if (!apply) {
+      report.eventsRemoved += await events.countDocuments(before, {
+        hint: { at: 1 },
+        maxTimeMS: commandReadTimeLimitMs,
+      });
+      continue;
+    }
+    for (;;) {
+      const page = await events
+        .find(before, {
+          projection: { _id: 1, at: 1 },
+          sort: { at: 1 },
+          hint: { at: 1 },
+          limit: pageSize,
+          maxTimeMS: commandReadTimeLimitMs,
+        })
+        .toArray();
+      if (page.length === 0) break;
+      await db
+        .collection(collections.retentionState)
+        .updateOne(
+          { _id: outbox as never },
+          { $max: { removedUpTo: page.at(-1)!.at as Date } },
+          { upsert: true },
+        );
+      const removed = await events.deleteMany({ _id: { $in: page.map((event) => event._id) } });
+      report.eventsRemoved += removed.deletedCount;
+    }
+  }
 }
 
 /** Refuses a client that is not authenticated as the retention user of `database`. */
@@ -256,9 +412,16 @@ export function retentionReportLine(report: RetentionReport, apply: boolean): st
   return (
     `${apply ? "Dated" : "Would date"} ${report.dated} answer and note documents; ` +
     `${apply ? "removed" : "would remove"} ${report.draftsRemoved} leftover drafts; ` +
-    `${report.disagreeing} ended requests disagree with their decisions and were left alone.`
+    `${apply ? "removed" : "would remove"} ${report.eventsRemoved} outbox events; ` +
+    `${report.disagreeing} ended requests disagree with their decisions and were left alone; ` +
+    `${report.refusedPlaces} notifier places are newer than its check-in and were not believed.`
   );
 }
+
+/** The one fixed line a run prints, in place of its report, when the clock check refused it. */
+export const clockRefusedLine =
+  "Retention did nothing: the database server's time couldn't be read, or differs from this " +
+  "host's by more than a minute. Correct the clock and run it again.";
 
 /**
  * The line a failed run prints. The command's own refusals are fixed sentences; any other error,
@@ -278,12 +441,16 @@ export function retentionFailureLine(error: unknown): string {
 export async function runRetentionCommand(
   client: MongoClient,
   database: string,
-  { apply, now, print }: { apply: boolean; now: Date; print: (line: string) => void },
+  { apply, now, serverTime, print }: RetentionOptions & { print: (line: string) => void },
 ): Promise<boolean> {
   assertRetentionClient(client, database);
-  const report = await runRetention(client.db(database), { apply, now });
+  const report = await runRetention(client.db(database), { apply, now, serverTime });
+  if (report.clockRefused) {
+    print(clockRefusedLine);
+    return false;
+  }
   print(retentionReportLine(report, apply));
-  return report.disagreeing === 0;
+  return report.disagreeing === 0 && report.refusedPlaces === 0;
 }
 
 /** The settings reader's own sentences: fixed, naming a setting and never its value. */

@@ -127,6 +127,7 @@ describe("a retention run whose read runs out of time", () => {
       const failure = await runRetentionCommand(retention.client, db.name, {
         apply: true,
         now,
+        serverTime: async () => now,
         print,
       }).then(
         () => null,
@@ -147,6 +148,7 @@ describe("a retention run whose read runs out of time", () => {
       const clean = await runRetentionCommand(retention.client, db.name, {
         apply: true,
         now,
+        serverTime: async () => now,
         print,
       });
       expect(clean).toBe(true);

@@ -179,7 +179,6 @@ describe("a submitted request's parts", () => {
       collections.requestRecords,
       collections.requestDecisions,
       collections.requests,
-      collections.requestEvents,
       collections.forms,
     ]) {
       const probe = probes(() => retention, name);
@@ -187,6 +186,13 @@ describe("a submitted request's parts", () => {
       await expect(probe.update()).rejects.toMatchObject(unauthorized);
       await expect(probe.remove()).rejects.toMatchObject(unauthorized);
     }
+  });
+
+  it("let the retention user remove an outbox event, and never add or change one", async () => {
+    const probe = probes(() => retention, collections.requestEvents);
+    await expect(probe.insert()).rejects.toMatchObject(unauthorized);
+    await expect(probe.update()).rejects.toMatchObject(unauthorized);
+    await expect(probe.remove()).resolves.toMatchObject({ deletedCount: 1 });
   });
 
   it("let the retention user remove a draft, and the request user remove one, but no one else", async () => {
