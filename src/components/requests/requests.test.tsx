@@ -106,6 +106,7 @@ describe("the decision forms", () => {
     expect(resultWords.reauthenticate).toMatch(/type the note or reason again/);
     expect([...refreshAfter].sort()).toEqual([
       "already_decided",
+      "answers_hidden",
       "changed",
       "not_found",
       "requester_left",

@@ -22,7 +22,7 @@ vi.mock("../internal/policy", async (importOriginal) => ({
   assertCapabilities: () => {},
 }));
 
-const { requestForDecision } = await import("./approvals");
+const { openRequestAnswers } = await import("./approvals");
 const { getMyRequest } = await import("./requests");
 
 const viewer = {
@@ -54,7 +54,7 @@ afterEach(() => {
 
 describe("a request id that is not a UUID", () => {
   it.each(notIds)("is no request for HR or a manager, read nowhere (%j)", async (id) => {
-    await expect(requestForDecision(viewer, id)).resolves.toBeNull();
+    await expect(openRequestAnswers(viewer, id)).resolves.toBeNull();
     expect(used.count).toBe(0);
   });
 
@@ -65,7 +65,7 @@ describe("a request id that is not a UUID", () => {
 
   it("is told apart from a UUID, which is read (the check above is the id's, not a dead end)", async () => {
     await expect(
-      requestForDecision(viewer, "6f1c2a8e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"),
+      openRequestAnswers(viewer, "6f1c2a8e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"),
     ).rejects.toThrow();
     expect(used.count).toBeGreaterThan(0);
   });

@@ -35,6 +35,7 @@ export type DecisionResult =
   | { kind: "rate_limited" }
   | { kind: "busy" }
   | { kind: "requester_left" }
+  | { kind: "answers_hidden" }
   | { kind: "unavailable" };
 
 type StepKind = "manager" | "hr";
@@ -102,6 +103,7 @@ export function refusalOf(code: string, message: string, field: "note" | "reason
     case "rate_limited":
     case "busy":
     case "requester_left":
+    case "answers_hidden":
       return { kind: code };
     default:
       return { kind: "unavailable" };

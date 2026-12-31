@@ -220,6 +220,7 @@ const queuedKeys = [
 ].sort();
 const forDecisionKeys = [
   "answers",
+  "answersHidden",
   "decisions",
   "fields",
   "finalAt",
@@ -237,6 +238,7 @@ const forDecisionKeys = [
   "steps",
   "submittedAt",
   "version",
+  "waitingOnViewer",
 ].sort();
 
 const forged: Outcome = { deny: "TypeError" };
@@ -1207,7 +1209,7 @@ export const matrix: Entry[] = [
   },
   {
     module: "approvals",
-    fn: "requestForDecision",
+    fn: "openRequestAnswers",
     case: "a request at the manager step: its manager decides, HR may only close",
     call: (fn, caps, world) => fn(caps as never, world.pendingAtManagerId as never),
     expect: (() => {
@@ -1236,7 +1238,7 @@ export const matrix: Entry[] = [
   },
   {
     module: "approvals",
-    fn: "requestForDecision",
+    fn: "openRequestAnswers",
     case: "a request at the HR step: HR decides; the manager who approved sees it, by step only",
     call: (fn, caps, world) => fn(caps as never, world.pendingAtHrId as never),
     expect: (() => {
@@ -1274,7 +1276,7 @@ export const matrix: Entry[] = [
   },
   {
     module: "approvals",
-    fn: "requestForDecision",
+    fn: "openRequestAnswers",
     case: "a request waiting on a manager who has left: HR may move it on",
     call: (fn, caps, world) => fn(caps as never, world.strandedRequestId as never),
     expect: (() => {
@@ -1291,7 +1293,7 @@ export const matrix: Entry[] = [
   },
   {
     module: "approvals",
-    fn: "requestForDecision",
+    fn: "openRequestAnswers",
     case: "a leaver's request at the manager step: HR may close it, never move it on; their manager is not shown it",
     call: (fn, caps, world) => fn(caps as never, world.leftRequestId as never),
     expect: (() => {
@@ -1309,7 +1311,7 @@ export const matrix: Entry[] = [
   },
   {
     module: "approvals",
-    fn: "requestForDecision",
+    fn: "openRequestAnswers",
     case: "an ended request: the manager who decided it and HR read it; nobody may act",
     call: (fn, caps, world) => fn(caps as never, world.employeeRequestId as never),
     expect: (() => {
@@ -1327,7 +1329,7 @@ export const matrix: Entry[] = [
   },
   {
     module: "approvals",
-    fn: "requestForDecision",
+    fn: "openRequestAnswers",
     case: "an id that is not a UUID, and a missing one",
     call: async (fn, caps) =>
       (await fn(caps as never, "../requests" as never)) ??
@@ -1427,6 +1429,50 @@ export const matrix: Entry[] = [
     case: "a person with no record",
     call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never),
     expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
+  },
+  // A decision's own reading of the answers: recorded only for a viewer who may read the
+  // request, as the decision pages decide; anyone else learns nothing and nothing is recorded.
+  {
+    module: "approvals",
+    fn: "recordDecisionRead",
+    case: "a request at the manager step: recorded for its manager and HR, for nobody else",
+    call: (fn, caps, world) =>
+      fn(caps as never, world.pendingAtManagerId as never, { requestId: "req-matrix" } as never),
+    expect: (() => {
+      const opening = (value: string) =>
+        allow(["opening"], (result) => (result as { opening: unknown }).opening === value);
+      return {
+        ...everyone(opening("not_visible")),
+        teamManager: opening("recorded"),
+        hr: opening("recorded"),
+        peopleHr: opening("recorded"),
+      };
+    })(),
+  },
+  {
+    module: "approvals",
+    fn: "recordDecisionRead",
+    case: "an id that is not a UUID, and a missing one: not visible to anyone",
+    call: async (fn, caps) => {
+      const malformed = (await fn(
+        caps as never,
+        "../requests" as never,
+        {
+          requestId: "req-matrix",
+        } as never,
+      )) as { opening: string };
+      const missing = (await fn(
+        caps as never,
+        "00000000-0000-4000-8000-00000000dead" as never,
+        {
+          requestId: "req-matrix",
+        } as never,
+      )) as { opening: string };
+      return malformed.opening === missing.opening ? missing : { opening: "differs" };
+    },
+    expect: everyone(
+      allow(["opening"], (result) => (result as { opening: unknown }).opening === "not_visible"),
+    ),
   },
 ];
 

@@ -18,7 +18,9 @@ import {
 /**
  * A test database whose application user the code under test reaches through its own
  * configuration: MONGODB_URL and MONGODB_DATABASE point at the hr-app user of this database, so
- * getDatabase() runs exactly as in the application, as the least-privileged user.
+ * getDatabase() runs exactly as in the application, as the least-privileged user. The access log's
+ * connection string points at its insert-only user, so the dedicated reads record as they do in
+ * the application.
  */
 export async function useAppDatabase(fileUrl: string): Promise<{ db: TestDatabase; root: Db }> {
   const db = await createTestDatabase(fileUrl);
@@ -29,6 +31,9 @@ export async function useAppDatabase(fileUrl: string): Promise<{ db: TestDatabas
   const server = new URL(inject("mongoRootUrl"));
   process.env.MONGODB_URL = `mongodb://${userNames.app}:${password}@${server.host}/?directConnection=true&authSource=${db.name}`;
   process.env.MONGODB_DATABASE = db.name;
+  const accessLogPassword = randomBytes(18).toString("base64url");
+  await root.command({ updateUser: userNames.accessLog, pwd: accessLogPassword });
+  process.env.MONGODB_ACCESS_LOG_URL = `mongodb://${userNames.accessLog}:${accessLogPassword}@${server.host}/?directConnection=true&authSource=${db.name}`;
   return { db, root };
 }
 

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { RequestForDecision } from "@/lib/data/access/approvals";
+import type { OpenedRequest } from "@/lib/data/access/approvals";
 
 vi.mock("server-only", () => ({}));
 // The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
@@ -11,7 +11,7 @@ vi.mock("@/lib/data/internal/policy", () => outage);
 const mocks = vi.hoisted(() => ({
   requireEmployeeAccess: vi.fn(),
   managerQueue: vi.fn(),
-  requestForDecision: vi.fn(),
+  openRequestAnswers: vi.fn(),
 }));
 
 class NotFound extends Error {}
@@ -24,7 +24,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
 vi.mock("@/lib/data/access/approvals", () => ({
   managerQueue: mocks.managerQueue,
-  requestForDecision: mocks.requestForDecision,
+  openRequestAnswers: mocks.openRequestAnswers,
 }));
 vi.mock("@/lib/data/access/request-changes", () => ({
   requestFreshChanges: { decideManagerStep: 300 },
@@ -44,7 +44,7 @@ const { default: ApprovalNotFound } = await import("./[id]/not-found");
 const id = "6f1c2a8e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
 const manager = { authUserId: "manager", role: "manager", isHr: false };
 
-const request = (overrides: Partial<RequestForDecision> = {}): RequestForDecision => ({
+const request = (overrides: Partial<OpenedRequest> = {}): OpenedRequest => ({
   id,
   formTitle: "Leave request",
   form: { slug: "leave-request", number: 1 },
@@ -66,12 +66,14 @@ const request = (overrides: Partial<RequestForDecision> = {}): RequestForDecisio
   needsManager: false,
   requesterLeft: false,
   may: { approve: true, reject: true, skip: false, close: false },
+  answersHidden: null,
+  waitingOnViewer: true,
   ...overrides,
 });
 
-const open = async (caps: object, value: RequestForDecision | null, assurance?: object) => {
+const open = async (caps: object, value: OpenedRequest | null, assurance?: object) => {
   mocks.requireEmployeeAccess.mockResolvedValue({ capabilities: caps, assurance });
-  mocks.requestForDecision.mockResolvedValue(value);
+  mocks.openRequestAnswers.mockResolvedValue(value);
   return renderToStaticMarkup(await ApprovalPage({ params: Promise.resolve({ id }) } as never));
 };
 const queuePage = async (caps: object) => {
@@ -87,7 +89,7 @@ describe("Approvals", () => {
     await expect(open({ role: "employee", isHr: false }, request())).rejects.toBeInstanceOf(
       NotFound,
     );
-    expect(mocks.requestForDecision).not.toHaveBeenCalled();
+    expect(mocks.openRequestAnswers).not.toHaveBeenCalled();
   });
 
   it("lists a manager's queue by id, and says when it is empty or unreadable", async () => {
@@ -119,7 +121,7 @@ describe("Approvals", () => {
 describe("a request opened by its manager", () => {
   it("says the records can't be reached in an outage; not found only when the read finds none", async () => {
     mocks.requireEmployeeAccess.mockResolvedValue({ capabilities: manager });
-    mocks.requestForDecision.mockRejectedValue(new outage.DataUnavailable());
+    mocks.openRequestAnswers.mockRejectedValue(new outage.DataUnavailable());
     const html = renderToStaticMarkup(
       await ApprovalPage({ params: Promise.resolve({ id }) } as never),
     );
@@ -127,7 +129,7 @@ describe("a request opened by its manager", () => {
     expect(html).not.toContain("<form");
     await expect(open(manager, null)).rejects.toBeInstanceOf(NotFound);
     const bug = new TypeError("x is undefined");
-    mocks.requestForDecision.mockRejectedValue(bug);
+    mocks.openRequestAnswers.mockRejectedValue(bug);
     await expect(ApprovalPage({ params: Promise.resolve({ id }) } as never)).rejects.toBe(bug);
   });
 
@@ -244,6 +246,79 @@ describe("a request opened by its manager", () => {
 
 /** A session whose last code was entered `ago` seconds ago. */
 const codeFrom = (ago: number) => ({ aal: "aal2", freshTotpAt: Date.now() / 1000 - ago });
+
+describe("a request opened by its manager while access recording is down", () => {
+  it("says the answers are hidden and why, and offers no decision", async () => {
+    expect(await open(manager, request())).not.toContain(
+      "The answers and notes are hidden because access recording is down",
+    );
+    const html = await open(
+      manager,
+      request({
+        answers: null,
+        answersHidden: "recording_down",
+        may: { approve: false, reject: false, skip: false, close: false },
+      }),
+    );
+    expect(html).toContain("The answers and notes are hidden because access recording is down");
+    expect(html).toContain("The answers are hidden while access recording is down.");
+    expect(html).not.toContain("no longer kept");
+    expect(html).not.toContain("Family visit");
+    expect(html).not.toContain('data-action="decide"');
+    // The manager's own words: they can't decide; skip and close are HR's, so never mentioned.
+    expect(html).toContain(
+      "You can&#x27;t approve or reject this request until recording is back.",
+    );
+    expect(html).not.toContain("skip and close");
+  });
+
+  it("says nothing of deciding on a request that has ended", async () => {
+    const html = await open(
+      manager,
+      request({
+        state: "approved",
+        stepIndex: null,
+        stepKind: null,
+        answers: null,
+        answersHidden: "recording_down",
+        may: { approve: false, reject: false, skip: false, close: false },
+      }),
+    );
+    expect(html).toContain("The answers and notes are hidden because access recording is down");
+    expect(html).not.toContain("approve or reject");
+  });
+
+  it("is not found for an HR member at someone else's manager step, the answers shown or hidden", async () => {
+    const hr = { authUserId: "hr", role: "hr", isHr: true };
+    const elsewhere = {
+      waitingOnViewer: false,
+      may: { approve: false, reject: false, skip: false, close: true },
+    };
+    await expect(open(hr, request(elsewhere), codeFrom(10))).rejects.toBeInstanceOf(NotFound);
+    await expect(
+      open(
+        hr,
+        request({ ...elsewhere, answers: null, answersHidden: "recording_down" }),
+        codeFrom(10),
+      ),
+    ).rejects.toBeInstanceOf(NotFound);
+  });
+
+  it("shows an HR member the notice on the manager step that waits on them, not a not-found", async () => {
+    const hr = { authUserId: "hr", role: "hr", isHr: true };
+    const html = await open(
+      hr,
+      request({
+        answers: null,
+        answersHidden: "recording_down",
+        may: { approve: false, reject: false, skip: false, close: false },
+      }),
+      codeFrom(10),
+    );
+    expect(html).toContain("The answers and notes are hidden because access recording is down");
+    expect(html).not.toContain('data-action="decide"');
+  });
+});
 
 describe("a request opened by an HR member as the requester's manager", () => {
   const hr = { authUserId: "hr", role: "hr", isHr: true };
