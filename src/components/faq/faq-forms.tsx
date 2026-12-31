@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import {
+  answerGroupAction,
   confirmFaqAction,
   createFaqAction,
   editFaqAction,
@@ -15,7 +16,7 @@ import {
 } from "@/app/admin/faq/actions";
 
 import styles from "./faq.module.css";
-import { FaqResult } from "./faq-result";
+import { FaqResult, faqMessages, longFormCodeWords } from "./faq-result";
 import {
   inactiveForm,
   linkKey,
@@ -39,7 +40,7 @@ type Action = (previous: FaqActionResult | null, form: FormData) => Promise<FaqA
 
 const faqPage = (id: string) => `/admin/faq/${id}`;
 
-/** Goes to `to` once the action reports success. */
+/** Goes to `to` once the action reports success; never for a null result. */
 function useDone(result: FaqActionResult | null, to: (result: FaqActionResult) => string) {
   const router = useRouter();
   useEffect(() => {
@@ -100,9 +101,42 @@ export function listFields(
   };
 }
 
+/** Who was told after answering a group, as the action reports it. */
+type GroupReach = NonNullable<Extract<FaqActionResult, { kind: "ok" }>["reach"]>;
+
+/** What HR is told after answering a group: never a count of one to four, on either side. */
+export function reachWords(reach: GroupReach | undefined): string {
+  if (!reach) return "";
+  if ("someNotTold" in reach) {
+    return reach.someNotTold
+      ? "Some of the people who asked can't open this FAQ, so they weren't told."
+      : "Everyone who asked and can open this FAQ will be told.";
+  }
+  const told =
+    reach.told === 0
+      ? "Nobody who asked can be told now."
+      : `${reach.told} people who asked will be told.`;
+  return reach.notTold === 0
+    ? told
+    : `${told} ${reach.notTold} can't open this FAQ, so they weren't told.`;
+}
+
 /**
  * Creates an FAQ, or edits one when `id` and `version` are given; an edit also asks why. Every
  * change asks for a recent code, as publishing does, since members read it at once.
+ *
+ * With `group`, the FAQ answers that question group: saving writes it, resolves the group and
+ * tells the askers who can open it, in one step, and the page then says so. The form is long, so
+ * a code that runs out is confirmed in a new tab and the entries stay. If the FAQ changed
+ * meanwhile, HR may open it in a new tab and then choose to save against its latest version; the
+ * form never moves to it by itself. If the group was resolved first, the entries can still be
+ * saved as a new FAQ.
+ *
+ * The page keeps this editor mounted in one place whatever the group's state, as the request
+ * decision forms are kept, and says through `group` whether the group is open and the code is
+ * recent. Opened on a resolved group it shows nothing, and opened without a recent code it asks
+ * for one first, as nothing has been typed. Once open, it keeps its entries through any reload:
+ * if the group is resolved or the code runs out meanwhile, it hides its save and says what to do.
  */
 export function FaqEditor({
   id,
@@ -111,6 +145,7 @@ export function FaqEditor({
   departments,
   sections,
   forms,
+  group,
 }: {
   id?: string;
   version?: number;
@@ -119,12 +154,33 @@ export function FaqEditor({
   sections: readonly SectionOption[];
   /** The active forms HR may link, as id and title, with a short name where titles clash. */
   forms: readonly FormOption[];
+  /**
+   * The question group this FAQ answers: whether it is still open, whether HR's code is recent
+   * enough to answer it, and where to enter a code that returns to this page.
+   */
+  group?: { id: string; open: boolean; fresh: boolean; codeLink: string };
 }) {
-  const editing = id !== undefined && version !== undefined;
-  const [result, submit, pending] = useActionState(
-    (editing ? editFaqAction : createFaqAction) as Action,
-    null,
+  const [answered, answerSubmit, answering] = useActionState(answerGroupAction as Action, null);
+  const [created, createSubmit, creating] = useActionState(createFaqAction as Action, null);
+  const [edited, editSubmit, saving] = useActionState(editFaqAction as Action, null);
+  // After a group was resolved first, HR may save the same entries as a new FAQ instead.
+  const [asNew, setAsNew] = useState(false);
+  // How the editor was first shown; later reloads change what it says, never what was typed.
+  const [opened] = useState(
+    group === undefined ? "form" : !group.open ? "resolved" : !group.fresh ? "no-code" : "form",
   );
+  const router = useRouter();
+  // The version an edit is saved against: the one opened, until HR chooses the latest.
+  const [savedAgainst, setSavedAgainst] = useState(version);
+  const mode: "group" | "create" | "edit" =
+    group !== undefined && !asNew ? "group" : asNew || version === undefined ? "create" : "edit";
+  const editing = mode !== "create" && id !== undefined && savedAgainst !== undefined;
+  const [result, submit, pending] =
+    mode === "group"
+      ? [answered, answerSubmit, answering]
+      : mode === "create"
+        ? [created, createSubmit, creating]
+        : [edited, editSubmit, saving];
   const [question, setQuestion] = useState(initial.question);
   const [answer, setAnswer] = useState(initial.answer);
   const [audiences, setAudiences] = useState<string[]>([...initial.audiences]);
@@ -137,8 +193,14 @@ export function FaqEditor({
   // its title reads like another's, is said below it too.
   const chosenShortName = choices.find((option) => option.value === linkedForm)?.shortName;
   const [reason, setReason] = useState("");
-  const page = editing ? faqPage(id) : "/admin/faq/new";
-  useDone(result, (done) =>
+  const page =
+    group !== undefined
+      ? `/admin/questions/${group.id}/answer`
+      : editing
+        ? faqPage(id)
+        : "/admin/faq/new";
+  // A group's answer stays on its page, which says who was told; other saves open the FAQ.
+  useDone(mode === "group" ? null : result, (done) =>
     editing
       ? `${faqPage(id)}?saved=1`
       : done.kind === "ok" && done.faqId
@@ -148,13 +210,109 @@ export function FaqEditor({
   const lists = listFields({ audiences, phrasings, linkedSections: links });
   const audienceOptions = [...namedAudiences, ...departments];
 
+  if (group !== undefined && opened === "resolved") return null;
+  if (group !== undefined && opened === "no-code") {
+    return (
+      <section aria-labelledby="code">
+        <h2 id="code">Enter a code to answer this group</h2>
+        <p>
+          Answering needs a code from the last five minutes. Enter one first, then write the FAQ
+          here: if your code runs out while you write, you can confirm a new one in another tab
+          without losing what you typed.
+        </p>
+        <p>
+          <Link href={group.codeLink} prefetch={false}>
+            Enter a code
+          </Link>
+        </p>
+      </section>
+    );
+  }
+  if (mode === "group" && result?.kind === "ok" && result.faqId) {
+    return (
+      <section role="status" className={styles.saved} aria-labelledby="answered">
+        <h2 id="answered">Answered</h2>
+        <p>The FAQ is saved and the question group is resolved.</p>
+        {reachWords(result.reach) ? <p>{reachWords(result.reach)}</p> : null}
+        <p>
+          <Link href={faqPage(result.faqId)} prefetch={false}>
+            Open the FAQ
+          </Link>
+          {" · "}
+          <Link href="/admin/inbox" prefetch={false}>
+            Back to the inbox
+          </Link>
+        </p>
+      </section>
+    );
+  }
+  const latest = mode === "group" && result?.kind === "conflict" ? result.latestVersion : undefined;
+  // While the editor is open: the group resolved by someone else, or the code no longer recent.
+  const groupGone = mode === "group" && (result?.kind === "group_resolved" || !group!.open);
+  const codeStale = mode === "group" && !groupGone && !group!.fresh;
+
   return (
-    <form action={submit} className={styles.form} data-action={editing ? "editFaq" : "createFaq"}>
-      <FaqResult result={result} page={page} />
+    <form
+      action={submit}
+      className={styles.form}
+      data-action={mode === "group" ? "answerGroup" : editing ? "editFaq" : "createFaq"}
+    >
+      <FaqResult result={result} page={page} longForm={group !== undefined} />
+      {groupGone ? (
+        <div role={result?.kind === "group_resolved" ? undefined : "alert"}>
+          {result?.kind === "group_resolved" ? null : <p>{faqMessages.group_resolved}</p>}
+          <p>
+            <button type="button" onClick={() => setAsNew(true)}>
+              Save it as a new FAQ instead
+            </button>
+          </p>
+        </div>
+      ) : null}
+      {codeStale ? (
+        <div role="alert" className={styles.message}>
+          <p>{longFormCodeWords}</p>
+          <p>
+            <a href={group!.codeLink} target="_blank" rel="noopener">
+              Confirm with a code (opens a new tab)
+            </a>
+          </p>
+          <p>
+            <button type="button" onClick={() => router.refresh()}>
+              I&apos;ve entered a code
+            </button>
+          </p>
+        </div>
+      ) : null}
+      {editing && mode === "group" && result?.kind === "conflict" ? (
+        <div className={styles.message}>
+          <p>
+            <a href={faqPage(id)} target="_blank" rel="noopener">
+              Open the latest version in a new tab
+            </a>
+          </p>
+          {latest !== undefined && latest !== savedAgainst ? (
+            <>
+              <p>
+                Compare it with your entries, then save against it. Saving replaces what changed
+                there with what is here.
+              </p>
+              <p>
+                <button type="button" onClick={() => setSavedAgainst(latest)}>
+                  Use the latest version
+                </button>
+              </p>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {editing && version !== undefined && savedAgainst !== version ? (
+        <p role="status">Saving against the latest version; your entries are unchanged.</p>
+      ) : null}
+      {mode === "group" ? <input type="hidden" name="groupId" value={group!.id} /> : null}
       {editing ? (
         <>
           <input type="hidden" name="id" value={id} />
-          <input type="hidden" name="version" value={String(version)} />
+          <input type="hidden" name="version" value={String(savedAgainst)} />
         </>
       ) : null}
       <input type="hidden" name="audiences" value={lists.audiences} />
@@ -319,12 +477,27 @@ export function FaqEditor({
           />
         </div>
       ) : null}
-      <p>Saving changes what members read at once, so it asks for a recent code.</p>
+      <p>
+        {mode === "group"
+          ? "Saving changes what members read at once and tells the people who asked, so it asks for a recent code."
+          : "Saving changes what members read at once, so it asks for a recent code."}
+      </p>
       <div className={styles.actions}>
-        <button type="submit" disabled={pending}>
-          {pending ? "Saving…" : editing ? "Save changes" : "Create FAQ"}
-        </button>
-        <Link href={editing ? faqPage(id) : "/admin/faq"} prefetch={false}>
+        {groupGone || codeStale ? null : (
+          <button type="submit" disabled={pending}>
+            {pending
+              ? "Saving…"
+              : mode === "group"
+                ? "Save and answer the group"
+                : editing
+                  ? "Save changes"
+                  : "Create FAQ"}
+          </button>
+        )}
+        <Link
+          href={group !== undefined ? "/admin/inbox" : editing ? faqPage(id) : "/admin/faq"}
+          prefetch={false}
+        >
           Cancel
         </Link>
       </div>

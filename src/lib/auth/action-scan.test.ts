@@ -72,6 +72,8 @@ export const freshActionPrefixes = [
   "confirmFaq",
   "merge",
   "split",
+  // Answering a question group writes an FAQ members read at once and tells the people who asked.
+  "answerGroup",
   // HR's request changes: a decision, skip or close is read by the requester and ends or moves on
   // their request, so each asks for a recent code, as other sensitive changes do.
   "decideHrStep",
