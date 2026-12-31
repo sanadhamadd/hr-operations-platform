@@ -395,7 +395,8 @@ export function assertFreshProof(
  * return, changeManager, setRole, invite, disable, enable, transferRoot, grant and revoke; and to
  * publish content every member reads, which includes every FAQ change (createFaq, editFaq,
  * restore, confirmFaq, merge and split, and answerGroup, which answers a question group with an
- * FAQ), since an FAQ has no draft; and for HR's request changes
+ * FAQ), since an FAQ has no draft; rejectSuggestion, which the employee who suggested reads; and
+ * for HR's request changes
  * (decideHrStep, skipManagerStep and closeRequest). When it is met, the result carries a
  * FreshProof, which the data layer's sensitive changes require and check against their own
  * windows. A scan
