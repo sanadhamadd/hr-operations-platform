@@ -1,11 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { MySuggestions } from "@/components/questions/my-suggestions";
 import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireEmployeeAccess } from "@/lib/auth/session";
 import { myQuestions, type MyQuestion } from "@/lib/data/access/questions";
+import { mySuggestions } from "@/lib/data/access/suggestions";
 import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
+
+import { withdrawSuggestionAction } from "./actions";
 
 export const metadata: Metadata = { title: "My questions" };
 // Read on every request, so an answer that may have changed since is shown so now.
@@ -43,8 +47,12 @@ function answerNote(question: MyQuestion) {
 
 export default async function MyQuestionsPage() {
   const { capabilities } = await requireEmployeeAccess();
-  // An outage shows as unavailable, never as "no questions in the last 90 days".
-  const questions = await orUnavailable(myQuestions(capabilities));
+  // An outage shows as unavailable, never as "no questions in the last 90 days". The suggestions
+  // are read beside them, and an outage of theirs is said in their own section alone.
+  const [questions, suggestions] = await Promise.all([
+    orUnavailable(myQuestions(capabilities)),
+    orUnavailable(mySuggestions(capabilities), null),
+  ]);
   if (questions === unavailable) return <ReadUnavailable title="My questions" />;
 
   return (
@@ -68,6 +76,7 @@ export default async function MyQuestionsPage() {
           ))}
         </ul>
       )}
+      <MySuggestions suggestions={suggestions} withdraw={withdrawSuggestionAction} />
     </>
   );
 }

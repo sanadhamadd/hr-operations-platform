@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   requireEmployeeAccess: vi.fn(),
   myQuestions: vi.fn(),
+  mySuggestions: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -14,6 +15,8 @@ const outage = vi.hoisted(() => ({ DataUnavailable: class DataUnavailable extend
 vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
 vi.mock("@/lib/data/access/questions", () => ({ myQuestions: mocks.myQuestions }));
+vi.mock("@/lib/data/access/suggestions", () => ({ mySuggestions: mocks.mySuggestions }));
+vi.mock("./actions", () => ({ withdrawSuggestionAction: vi.fn() }));
 
 const page = (await import("./page")).default as () => Promise<ReactElement>;
 const html = async () => renderToStaticMarkup(await page());
@@ -33,6 +36,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.requireEmployeeAccess.mockResolvedValue({ capabilities });
   mocks.myQuestions.mockResolvedValue([]);
+  mocks.mySuggestions.mockResolvedValue([]);
 });
 
 describe("my questions", () => {
@@ -86,6 +90,34 @@ describe("an outage", () => {
     const bug = new TypeError("x is undefined");
     mocks.myQuestions.mockRejectedValueOnce(bug);
     await expect(html()).rejects.toBe(bug);
+  });
+
+  it("shows the member's suggestions after their questions, read with the same capabilities", async () => {
+    mocks.mySuggestions.mockResolvedValue([
+      {
+        id: "00000000-0000-4000-8000-000000000009",
+        faqId: "64b7f0c2a1b2c3d4e5f60710",
+        faqTitle: "How many days of leave?",
+        state: "pending",
+        createdAt: new Date("2026-12-17T10:00:00Z"),
+        decisionNote: null,
+        noteGone: false,
+      },
+    ]);
+    const markup = await html();
+    expect(mocks.mySuggestions).toHaveBeenCalledWith(capabilities);
+    expect(markup.indexOf('id="my-suggestions"')).toBeGreaterThan(
+      markup.indexOf("You have not asked any questions"),
+    );
+    expect(markup).toContain("How many days of leave?");
+  });
+
+  it("says the suggestions can't be reached in their own section, the questions still shown", async () => {
+    mocks.myQuestions.mockResolvedValue([question()]);
+    mocks.mySuggestions.mockRejectedValue(new outage.DataUnavailable());
+    const markup = await html();
+    expect(markup).toContain("Your suggestions can&#x27;t be reached just now.");
+    expect(markup).toContain("How do I &lt;b&gt;book&lt;/b&gt; leave?");
   });
 });
 
