@@ -2,11 +2,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 
 import { ObjectId, type MongoClient } from "mongodb";
 
+import { textProblem } from "@/lib/forms/fields";
+
 import { readDataConfig } from "../config";
 import { createMongoClient, errorCodes, isServerError } from "../connection";
 import { policyLimits, sectionIdPattern, slugPattern } from "../migrations/0010-policies";
 import { audienceKinds, faqLimits } from "../migrations/0011-faqs";
 import { maxAskersPerEvent } from "../migrations/0027-notifications";
+import { suggestionLimits } from "../migrations/0029-suggestions-and-access-events";
 import {
   flaggableFilter,
   noneStale,
@@ -177,7 +180,52 @@ export type ContentService = {
     answer: GroupAnswer,
     options: { requestId: string },
   ): Promise<{ faqId: string; version: number; number: number; told: number; notTold: number }>;
+  /**
+   * Approves a waiting FAQ suggestion by HR's own edit of the FAQ, through the same write as
+   * editFaq, at the version the editor opened; the suggester is told. The edit is of the
+   * suggestion's FAQ, or of the FAQ it was merged into. Refused with SuggestionNotPending when the
+   * suggestion was decided, withdrawn or has expired, and with "self_change" for the HR member's
+   * own suggestion, by account or by person.
+   */
+  approveSuggestion(
+    user: ActingUser,
+    suggestionId: string,
+    edit: SuggestionEdit,
+    options: { requestId: string },
+  ): Promise<{ faqId: string; version: number; number: number }>;
+  /**
+   * Rejects a waiting FAQ suggestion with HR's note, which the suggester reads while the words are
+   * kept: until 90 days after they sent it, however late HR replies. Refused as approveSuggestion.
+   */
+  rejectSuggestion(
+    user: ActingUser,
+    suggestionId: string,
+    note: string,
+    options: { requestId: string },
+  ): Promise<void>;
 };
+
+/** HR's edit approving a suggestion: the FAQ at the version the editor opened, and its reason. */
+export type SuggestionEdit = { faqId: string; version: number; faq: FaqInput; reason: string };
+
+/**
+ * The suggestion no longer waits, so nothing was written: another HR member decided it, the
+ * suggester withdrew it, or it passed its 90 days. A conflict, told apart by `state`, as each
+ * page says something different.
+ */
+export class SuggestionNotPending extends PeopleServiceError {
+  constructor(readonly state: "decided" | "withdrawn" | "expired") {
+    super(
+      "conflict",
+      state === "decided"
+        ? "Another HR member already decided this suggestion."
+        : state === "withdrawn"
+          ? "The employee withdrew this suggestion."
+          : "This suggestion is past 90 days.",
+    );
+    this.name = "SuggestionNotPending";
+  }
+}
 
 /**
  * The group was already resolved, by another answer or a close, so nothing was written. A
@@ -298,6 +346,28 @@ function checkVersion(value: unknown): number {
     return fail("invalid_input", "expectedVersion must be a positive integer.");
   }
   return value as number;
+}
+
+const suggestionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function parseSuggestionId(value: unknown): string {
+  if (typeof value !== "string" || !suggestionIdPattern.test(value)) {
+    return fail("invalid_input", "The suggestion id is not a valid id.");
+  }
+  return value;
+}
+
+/** HR's note on a rejection: 1 to 1,000 characters by the shared text rule, line breaks allowed. */
+function decisionNote(value: unknown): string {
+  const note = text(
+    typeof value === "string" ? value.replace(/\r\n?/g, "\n") : value,
+    "note",
+    suggestionLimits.decisionNote,
+  );
+  if (textProblem(note, true) !== null) {
+    return fail("invalid_input", "The note has characters that aren't allowed.");
+  }
+  return note;
 }
 
 /**
@@ -705,6 +775,74 @@ export function createContentService({
   }
 
   /**
+   * The suggestion, if it still waits for a decision and isn't the acting HR member's own: by
+   * account, or by person, for someone who suggested as an employee and joined HR later or
+   * holds a second account. Only the fields a decision needs are read.
+   */
+  async function waitingSuggestion(tx: ContentTx, actor: Actor, id: string, at: Date) {
+    const outline = await tx.faqSuggestions.findOne(
+      { _id: id },
+      { projection: { faqId: 1, authUserId: 1, personId: 1, state: 1, expiresAt: 1 } },
+    );
+    if (!outline) return fail("not_found", "There is no such suggestion.");
+    if (
+      outline.authUserId === actor.authUserId ||
+      String(outline.personId) === String(actor.personId)
+    ) {
+      return fail("self_change", "HR members can't decide their own suggestions.");
+    }
+    if (outline.state !== "pending") throw new SuggestionNotPending("decided");
+    if (await tx.faqSuggestionWithdrawals.findOne({ _id: id }, { projection: { _id: 1 } })) {
+      throw new SuggestionNotPending("withdrawn");
+    }
+    if (!(outline.expiresAt instanceof Date) || outline.expiresAt <= at) {
+      throw new SuggestionNotPending("expired");
+    }
+    return outline;
+  }
+
+  /**
+   * Records the decision on a waiting suggestion, only while it still waits, with its audit event
+   * and the suggester's outbox event. Neither event carries the suggestion's words or HR's note.
+   */
+  async function decide(
+    tx: ContentTx,
+    actor: Actor,
+    outline: Awaited<ReturnType<typeof waitingSuggestion>>,
+    at: Date,
+    requestId: string,
+    decision: { state: "approved"; faqVersionAfter: number } | { state: "rejected" },
+  ) {
+    const decided = await tx.faqSuggestions.updateOne(
+      { _id: outline._id, state: "pending", expiresAt: { $gt: at } },
+      {
+        $set: {
+          ...decision,
+          decidedAt: at,
+          decidedBy: { personId: actor.personId, authUserId: actor.authUserId },
+        },
+      },
+    );
+    if (decided.matchedCount === 0) throw new SuggestionNotPending("decided");
+    await tx.auditEvents.insertOne({
+      at,
+      actor: auditActor(actor),
+      action: "suggestions.decided",
+      target: { type: "faq_suggestion", id: outline._id },
+      before: { state: "pending" },
+      after: decision,
+      requestId,
+    });
+    await tx.suggestionEvents.insertOne({
+      _id: new ObjectId(),
+      suggestionRef: outline._id,
+      suggesterId: outline.authUserId,
+      kind: decision.state,
+      at,
+    });
+  }
+
+  /**
    * The accounts that asked in group `groupId` and whose words are still kept at `at`, each once.
    * The group's questions and their words are read in batches by id, never one read per asker.
    * Of a question's words only the asker and the expiry are read. Each batch sorts the group's
@@ -1021,6 +1159,62 @@ export function createContentService({
           told: told.length,
           notTold: askers.length - told.length,
         };
+      });
+    },
+
+    async approveSuggestion(user, suggestionIdInput, edit, options) {
+      const suggestionId = parseSuggestionId(suggestionIdInput);
+      const requestId = parseRequestId(options?.requestId);
+      if (typeof edit !== "object" || edit === null) {
+        return fail("invalid_input", "An approval needs the FAQ's edit.");
+      }
+      const faqId = parseFaqId(edit.faqId);
+      const expectedVersion = checkVersion(edit.version);
+      const parsed = parseFaqInput(edit.faq);
+      const reason = text(edit.reason, "reason", faqLimits.reason);
+      return transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        const at = new Date();
+        const outline = await waitingSuggestion(tx, actor, suggestionId, at);
+        // The edit is of the suggestion's FAQ, or of the one it was merged into: one hop.
+        if (!faqId.equals(outline.faqId as ObjectId)) {
+          const suggested = await tx.faqs.findOne(
+            { _id: outline.faqId },
+            { projection: { status: 1, mergedInto: 1 } },
+          );
+          const target = suggested?.status === "merged" ? (suggested.mergedInto as ObjectId) : null;
+          if (!target?.equals(faqId)) {
+            return fail("invalid_input", "The edit is not of this suggestion's FAQ.");
+          }
+        }
+        const written = await updateFaq(tx, actor, faqId, expectedVersion, parsed, {
+          reason,
+          requestId,
+        });
+        await decide(tx, actor, outline, at, requestId, {
+          state: "approved",
+          faqVersionAfter: written.number,
+        });
+        return { faqId: String(faqId), version: written.version, number: written.number };
+      });
+    },
+
+    async rejectSuggestion(user, suggestionIdInput, noteInput, options) {
+      const suggestionId = parseSuggestionId(suggestionIdInput);
+      const requestId = parseRequestId(options?.requestId);
+      const note = decisionNote(noteInput);
+      await transact(async (tx) => {
+        const actor = await loadActor(tx, user);
+        const at = new Date();
+        const outline = await waitingSuggestion(tx, actor, suggestionId, at);
+        // The note is kept with the words, and the expiry is left as it is: it leaves 90 days after
+        // the suggestion was sent. Where the words are already gone the note has no reader, so the
+        // decision stands without it; an expired suggestion is refused by the decision itself.
+        await tx.faqSuggestionTexts.updateOne(
+          { _id: suggestionId, expiresAt: { $gt: at } },
+          { $set: { decisionNote: note } },
+        );
+        await decide(tx, actor, outline, at, requestId, { state: "rejected" });
       });
     },
 
