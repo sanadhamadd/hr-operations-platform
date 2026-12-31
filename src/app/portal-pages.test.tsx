@@ -136,6 +136,7 @@ describe("portal pages", () => {
         "admin/policies/[id]/history/page.tsx",
         "admin/policies/[id]/history/[number]/page.tsx",
         "admin/questions/page.tsx",
+        "admin/questions/[id]/answer/page.tsx",
         "admin/requests/page.tsx",
         "admin/requests/[id]/page.tsx",
       ].sort(),
