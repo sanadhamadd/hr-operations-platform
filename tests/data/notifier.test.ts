@@ -1,6 +1,7 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +13,7 @@ import {
   missingStateMessage,
   noRulesMessage,
   noticeId,
+  replayingLine,
   notifierEnvironment,
   ignoredFlagLine,
   isPassing,
@@ -277,6 +279,303 @@ describe("a stop", () => {
     const following = notifier.follow({ signal: soon.signal });
     soon.abort();
     await expect(following).resolves.toBeUndefined();
+  });
+});
+
+describe("the line that it follows", () => {
+  /**
+   * Starts a notifier that, when told it follows, notes what the database held at that moment:
+   * every outbox's stored place, and the notices made so far.
+   */
+  function startTold(
+    w: World,
+    mode: StartMode = "default",
+    hooks: NotifierHooks = {},
+    options: Partial<Parameters<typeof createNotifier>[0]> = {},
+  ) {
+    const notifier = w.notifier({ hooks, ...options });
+    const controller = new AbortController();
+    const tells: Promise<{ places: Document[]; notices: number }>[] = [];
+    const following = notifier.follow({
+      signal: controller.signal,
+      mode,
+      onFollowing: () =>
+        tells.push(
+          Promise.all([
+            w.root.collection(collections.notifierState).find({}).toArray(),
+            w.noticeCount(),
+          ]).then(([places, notices]) => ({ places, notices })),
+        ),
+    });
+    const failed = following.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    running.push({ controller, done: failed });
+    return {
+      tells,
+      failed,
+      controller,
+      async stop() {
+        controller.abort();
+        return failed;
+      },
+    };
+  }
+
+  /** Waits for the one tell, and gives what was stored by then. */
+  async function toldOnce(started: ReturnType<typeof startTold>) {
+    await until(async () => expect(started.tells.length).toBe(1));
+    const [seen] = await Promise.all(started.tells);
+    return seen;
+  }
+
+  /** Every outbox's starting point was stored: its start time and its place. */
+  const expectAllPlaced = (stored: Document[]) => {
+    // The state also holds the worker's check-in, which isn't a place.
+    const places = stored.filter((place) => Object.keys(rules).includes(String(place._id)));
+    expect(places.map((place) => place._id).sort()).toEqual(Object.keys(rules).sort());
+    for (const place of places) {
+      expect(place.startAt).toBeInstanceOf(Date);
+      expect(place.passedAt).toBeInstanceOf(Date);
+    }
+  };
+
+  it.each(["default", "from-now"] as const)(
+    "is told once, after every outbox stored its start, on a first run (%s)",
+    async (mode) => {
+      const w = await world(`told_first_${mode}`);
+      if (mode === "from-now") await w.writeRequests(3);
+      const started = startTold(w, mode);
+      const seen = await toldOnce(started);
+      expectAllPlaced(seen.places);
+      expect(seen.notices).toBe(0);
+      await w.writeRequests(1);
+      await until(async () => expect(await w.noticeCount()).toBe(1));
+      expect(await started.stop()).toBeNull();
+      expect(started.tells).toHaveLength(1);
+    },
+  );
+
+  it("is told once with --replay, only after the replay ended", async () => {
+    const w = await world("told_replay");
+    await w.writeRequests(20);
+    const started = startTold(w, "replay");
+    const seen = await toldOnce(started);
+    expectAllPlaced(seen.places);
+    expect(seen.notices).toBe(20);
+    expect(await started.stop()).toBeNull();
+    expect(started.tells).toHaveLength(1);
+  });
+
+  it("is told once on a restart, from a stored token and from a stored start time", async () => {
+    const w = await world("told_restart");
+    await firstRun(w);
+    // The request outbox now holds a token; the others keep only their start time.
+    const before = await w.start();
+    await w.writeRequests(2);
+    await until(async () => expect(await w.noticeCount()).toBe(2));
+    await before.stop();
+    expect((await w.state("requestEvents"))?.resumeToken).not.toBeNull();
+    expect((await w.state("questionEvents"))?.resumeToken).toBeNull();
+
+    const started = startTold(w);
+    expectAllPlaced((await toldOnce(started)).places);
+    expect(await started.stop()).toBeNull();
+    expect(started.tells).toHaveLength(1);
+  });
+
+  it("is told once after a lost place, only after its replay ended", async () => {
+    const w = await world("told_lost");
+    await firstRun(w);
+    await w.writeRequests(5);
+    let lost = false;
+    const started = startTold(w, "default", {
+      afterWatch: async (outbox) => {
+        if (outbox !== "requestEvents" || lost) return;
+        lost = true;
+        throw w.historyLost();
+      },
+    });
+    const seen = await toldOnce(started);
+    expect(lost).toBe(true);
+    expectAllPlaced(seen.places);
+    expect(seen.notices).toBe(5);
+    expect(await started.stop()).toBeNull();
+    expect(started.tells).toHaveLength(1);
+  });
+
+  it("waits for an outbox that is retrying, and isn't told again on a reconnect", async () => {
+    const w = await world("told_retry");
+    let startFailures = 0;
+    let readFailures = 0;
+    const started = startTold(
+      w,
+      "default",
+      {
+        beforeStep: async (step, outbox) => {
+          if (outbox !== "questionEvents") return;
+          if (step === "startingPoint" && startFailures < 3) {
+            startFailures += 1;
+            throw w.timedOut();
+          }
+          // Once told, the stream fails a read: the outbox closes it and opens another.
+          if (step === "tryNext" && started.tells.length === 1 && readFailures < 2) {
+            readFailures += 1;
+            throw w.timedOut();
+          }
+        },
+      },
+      { retryDelayMs: () => 0 },
+    );
+    const seen = await toldOnce(started);
+    expect(startFailures).toBe(3);
+    expectAllPlaced(seen.places);
+    await until(async () => expect(readFailures).toBe(2));
+    await w.writeQuestion([uuid()]);
+    await until(async () => expect(await w.noticeCount()).toBe(1));
+    expect(await started.stop()).toBeNull();
+    expect(started.tells).toHaveLength(1);
+  });
+
+  it("is never told on a refused start", async () => {
+    const w = await world("told_refused");
+    await w.writeRequests(3);
+    const started = startTold(w);
+    await expect(started.failed).resolves.toMatchObject({ message: missingStateMessage });
+    expect(started.tells).toHaveLength(0);
+  });
+
+  it("is never told on a stop before every outbox has started", async () => {
+    const w = await world("told_stopped");
+    const stoppedFirst = startTold(w);
+    stoppedFirst.controller.abort();
+    expect(await stoppedFirst.failed).toBeNull();
+    expect(stoppedFirst.tells).toHaveLength(0);
+
+    // Stopped while the last outbox is still finding where to start.
+    const started = startTold(w, "default", {
+      beforeStep: async (step, outbox) => {
+        if (step === "startingPoint" && outbox === "suggestionEvents") {
+          started.controller.abort();
+        }
+      },
+    });
+    expect(await started.failed).toBeNull();
+    expect(started.tells).toHaveLength(0);
+  });
+
+  it("is what the command prints, and only through the tell", () => {
+    const source = readFileSync(
+      fileURLToPath(new URL("../../src/lib/data/internal/notifier/notifier.ts", import.meta.url)),
+      "utf8",
+    );
+    const printed = source.match(/console\.log\("notifier: following"\)/g) ?? [];
+    expect(printed).toHaveLength(1);
+    expect(source).toContain('onFollowing: () => console.log("notifier: following")');
+  });
+});
+
+describe("the line a replay starts with", () => {
+  const replaying = (lines: string[]) =>
+    lines.filter((line) => line.startsWith("notifier: replaying"));
+
+  it("is printed once for each outbox replayed with --replay, with its name only", async () => {
+    const w = await world("replaying_flag");
+    await w.writeRequests(5);
+    const lines: string[] = [];
+    const running = await w.start("replay", {}, { say: (line) => lines.push(line) });
+    expect(await running.stop()).toBeNull();
+    // The other outboxes were empty, so only this one replayed.
+    expect(replaying(lines)).toEqual([replayingLine("requestEvents")]);
+    expect(replayingLine("requestEvents")).toBe("notifier: replaying requestEvents");
+  });
+
+  it("is printed once for a lost place's replay", async () => {
+    const w = await world("replaying_lost");
+    await firstRun(w);
+    await w.writeRequests(3);
+    let lost = false;
+    const lines: string[] = [];
+    const running = await w.start(
+      "default",
+      {
+        afterWatch: async (outbox) => {
+          if (outbox !== "requestEvents" || lost) return;
+          lost = true;
+          throw w.historyLost();
+        },
+      },
+      { say: (line) => lines.push(line) },
+    );
+    await until(async () => expect(await w.noticeCount()).toBe(3));
+    expect(await running.stop()).toBeNull();
+    expect(replaying(lines)).toEqual([replayingLine("requestEvents")]);
+  });
+
+  it("is printed again by a restart that finds a replay unfinished", async () => {
+    const w = await world("replaying_unfinished");
+    await w.writeRequests(10);
+    let replayed = 0;
+    const first: string[] = [];
+    const crashed = await w.start(
+      "replay",
+      {
+        duringReplay: async (outbox) => {
+          if (outbox === "requestEvents" && ++replayed === 5)
+            throw new Error("crash in the replay");
+        },
+      },
+      { say: (line) => first.push(line) },
+    );
+    await expect(crashed.failed).resolves.toMatchObject({ message: "crash in the replay" });
+    expect(replaying(first)).toEqual([replayingLine("requestEvents")]);
+
+    const again: string[] = [];
+    const restarted = await w.start("default", {}, { say: (line) => again.push(line) });
+    expect(await restarted.stop()).toBeNull();
+    expect(replaying(again)).toEqual([replayingLine("requestEvents")]);
+  });
+
+  it("isn't printed again when the same replay is retried after a passing failure", async () => {
+    const w = await world("replaying_retry");
+    await w.writeRequests(10);
+    let replayed = 0;
+    const lines: string[] = [];
+    const running = await w.start(
+      "replay",
+      {
+        duringReplay: async (outbox) => {
+          if (outbox === "requestEvents" && ++replayed === 5) throw w.timedOut();
+        },
+      },
+      { say: (line) => lines.push(line), retryDelayMs: () => 0 },
+    );
+    expect(replayed).toBeGreaterThan(5);
+    expect(await w.noticeCount()).toBe(10);
+    expect(await running.stop()).toBeNull();
+    expect(replaying(lines)).toEqual([replayingLine("requestEvents")]);
+  });
+
+  it("is never printed by a start without a replay", async () => {
+    const w = await world("replaying_none");
+    const lines: string[] = [];
+    const say = (line: string) => lines.push(line);
+    // A first run, then a restart from a stored start time and one from a stored token.
+    expect(await (await w.start("default", {}, { say })).stop()).toBeNull();
+    expect(await (await w.start("default", {}, { say })).stop()).toBeNull();
+    const running = await w.start("default", {}, { say });
+    await w.writeRequests(2);
+    await until(async () => expect(await w.noticeCount()).toBe(2));
+    expect(await running.stop()).toBeNull();
+    expect(await (await w.start("default", {}, { say })).stop()).toBeNull();
+    // --replay and --from-now ignored over a saved place, and --from-now over retained events.
+    expect(await (await w.start("replay", {}, { say })).stop()).toBeNull();
+    expect(await (await w.start("from-now", {}, { say })).stop()).toBeNull();
+    const fresh = await world("replaying_none_from_now");
+    await fresh.writeRequests(3);
+    expect(await (await fresh.start("from-now", {}, { say })).stop()).toBeNull();
+    expect(replaying(lines)).toEqual([]);
   });
 });
 
