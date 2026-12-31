@@ -11,7 +11,8 @@ import { deciderStateLine, nameOf, RequestSummary } from "@/components/requests/
 import { PageHeader } from "@/components/ui/page-header";
 import { requireHrAccess } from "@/lib/auth/session";
 import { freshProof } from "@/lib/auth/two-factor";
-import { requestForDecision } from "@/lib/data/access/approvals";
+import { openRequestAnswers } from "@/lib/data/access/approvals";
+import { AnswersHidden } from "@/components/requests/answers-hidden";
 import { requestFreshChanges } from "@/lib/data/access/request-changes";
 import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
@@ -34,7 +35,7 @@ const addressChange = "address-change";
 export default async function HrRequestPage({ params }: PageProps<"/admin/requests/[id]">) {
   const { capabilities, assurance } = await requireHrAccess();
   const { id } = await params;
-  const request = await orUnavailable(requestForDecision(capabilities, id));
+  const request = await orUnavailable(openRequestAnswers(capabilities, id));
   if (request === unavailable) return <ReadUnavailable title="Request" />;
   if (!request) notFound();
   const page = `/admin/requests/${request.id}`;
@@ -59,6 +60,11 @@ export default async function HrRequestPage({ params }: PageProps<"/admin/reques
       <PageHeader
         title={request.formTitle}
         description={`From ${nameOf(request.requesterName)}. Submitted ${dayFormat.format(request.submittedAt)}. ${deciderStateLine(request)}.`}
+      />
+      <AnswersHidden
+        shown={request.answersHidden !== null}
+        page="hr"
+        waiting={request.state === "pending"}
       />
       {request.requesterPersonId ? (
         <p>

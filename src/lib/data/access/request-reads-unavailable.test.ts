@@ -24,7 +24,7 @@ vi.mock("../internal/policy", async (importOriginal) => ({
 const { DataUnavailable } = await import("../internal/policy");
 const { formLinkFor, getForm, listForms } = await import("./forms");
 const { getMyRequest, listMyRequests } = await import("./requests");
-const { hrQueue, managerQueue, requestForDecision } = await import("./approvals");
+const { hrQueue, managerQueue, openRequestAnswers } = await import("./approvals");
 const { myDraft, myDrafts } = await import("./request-changes");
 
 const personId = "64b7f0c2a1b2c3d4e5f60718";
@@ -54,7 +54,7 @@ const reads: [string, () => Promise<unknown>][] = [
   ["managerQueue", () => managerQueue(hr)],
   ["hrQueue", () => hrQueue(hr)],
   ["hrQueue, stranded only", () => hrQueue(hr, { strandedOnly: true })],
-  ["requestForDecision", () => requestForDecision(hr, requestId)],
+  ["openRequestAnswers", () => openRequestAnswers(hr, requestId)],
 ];
 /** The draft reads, which go through the request service and its own connection instead. */
 const draftReads: [string, () => Promise<unknown>][] = [

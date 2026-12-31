@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 // hoisted above the imports.
 vi.mock("server-only", () => ({}));
 
-import { requestForDecision } from "@/lib/data/access/approvals";
+import { openRequestAnswers } from "@/lib/data/access/approvals";
 import { formLinkFor } from "@/lib/data/access/forms";
 import { collections } from "@/lib/data/internal/collections";
 import type { Db, Document } from "@/lib/data/internal/connection";
@@ -237,7 +237,7 @@ describe("the access reads the other plan checks leave out are served by an inde
     const id = await requestOf(service, root, await addReport(), managerFirst);
     const caps = await capsFor(sessionFor(boss.authUserId));
     const plans = await plansOf(app, async () => {
-      expect(await requestForDecision(caps, id)).not.toBeNull();
+      expect(await openRequestAnswers(caps, id)).not.toBeNull();
     });
     expectIndexed(plans, 4);
   });

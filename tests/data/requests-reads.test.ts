@@ -13,7 +13,7 @@ import {
   managerQueue,
   managerStepScanLimit,
   queuePageSize,
-  requestForDecision,
+  openRequestAnswers,
 } from "@/lib/data/access/approvals";
 import { getMyRequest, listMyRequests, myRequestsPageSize } from "@/lib/data/access/requests";
 import { getDatabase } from "@/lib/data/internal/client";
@@ -589,7 +589,7 @@ describe("the decision reads", () => {
 
   it("offers HR every action but skip on a leaver's request at the HR step", async () => {
     // The service lets HR decide it; requesterLeft is the page's warning.
-    expect(await requestForDecision(d.hr, leftAtHrId)).toMatchObject({
+    expect(await openRequestAnswers(d.hr, leftAtHrId)).toMatchObject({
       stepKind: "hr",
       requesterLeft: true,
       needsManager: false,
@@ -611,7 +611,7 @@ describe("the decision reads", () => {
 
   it("offers HR the close, never the skip, for a leaver's request, whatever their manager", async () => {
     for (const id of [leftAtManagerId, leftAloneId]) {
-      expect(await requestForDecision(d.hr, id)).toMatchObject({
+      expect(await openRequestAnswers(d.hr, id)).toMatchObject({
         requesterLeft: true,
         needsManager: false,
         may: { approve: false, reject: false, skip: false, close: true },
@@ -622,22 +622,22 @@ describe("the decision reads", () => {
   });
 
   it("keeps the HR step from the HR member who decided the manager step", async () => {
-    expect(await requestForDecision(d.hr, decidedByHrId)).toMatchObject({
+    expect(await openRequestAnswers(d.hr, decidedByHrId)).toMatchObject({
       stepKind: "hr",
       may: { approve: false, reject: false, skip: false, close: true },
     });
-    expect(await requestForDecision(d.otherHr, decidedByHrId)).toMatchObject({
+    expect(await openRequestAnswers(d.otherHr, decidedByHrId)).toMatchObject({
       may: { approve: true, reject: true, skip: false, close: true },
     });
   });
 
   it("opens a request for its manager and HR, and answers anyone else as a missing one", async () => {
     const id = (await managerQueue(d.manager)).requests[0]!.id;
-    expect(await requestForDecision(d.manager, id)).toMatchObject({
+    expect(await openRequestAnswers(d.manager, id)).toMatchObject({
       may: { approve: true, reject: true, skip: false, close: false },
       requesterPersonId: null,
     });
-    expect(await requestForDecision(d.hr, id)).toMatchObject({
+    expect(await openRequestAnswers(d.hr, id)).toMatchObject({
       may: { approve: false, reject: false, skip: false, close: true },
     });
     for (const [viewer, target] of [
@@ -647,18 +647,18 @@ describe("the decision reads", () => {
       [d.manager, strandedId],
       [d.manager, { $ne: null }],
     ] as const) {
-      expect(await requestForDecision(viewer, target)).toBeNull();
+      expect(await openRequestAnswers(viewer, target)).toBeNull();
     }
   });
 
   it("lets HR read their own request but act on it in no way", async () => {
-    expect(await requestForDecision(d.hr, hrOwnId)).toMatchObject({
+    expect(await openRequestAnswers(d.hr, hrOwnId)).toMatchObject({
       may: { approve: false, reject: false, skip: false, close: false },
     });
   });
 
   it("offers HR the skip only for a manager step that waits on nobody", async () => {
-    expect(await requestForDecision(d.hr, strandedId)).toMatchObject({
+    expect(await openRequestAnswers(d.hr, strandedId)).toMatchObject({
       needsManager: true,
       may: { approve: false, reject: false, skip: true, close: true },
     });
@@ -707,11 +707,11 @@ describe("the decision reads", () => {
 
   it("keeps the HR step from the HR member who skipped the manager step, and offers it to another", async () => {
     const id = await atHrStepAfter("skipped", d.hr, start - 400_000);
-    expect(await requestForDecision(d.hr, id)).toMatchObject({
+    expect(await openRequestAnswers(d.hr, id)).toMatchObject({
       stepKind: "hr",
       may: { approve: false, reject: false, skip: false, close: true },
     });
-    expect(await requestForDecision(d.otherHr, id)).toMatchObject({
+    expect(await openRequestAnswers(d.otherHr, id)).toMatchObject({
       stepKind: "hr",
       may: { approve: true, reject: true, skip: false, close: true },
     });
@@ -767,13 +767,13 @@ describe("the decision reads", () => {
       { _id: hrDecision, requestId: id, note: "The budget for this is closed." },
     ] as never[]);
 
-    const managerView = await requestForDecision(d.manager, id);
+    const managerView = await openRequestAnswers(d.manager, id);
     expect(managerView?.decisions).toMatchObject([
       { stepKind: "manager", outcome: "approved", note: "Fine by me." },
       { stepKind: "hr", outcome: "rejected", note: null },
     ]);
     expect(JSON.stringify(managerView)).not.toContain("budget");
-    expect((await requestForDecision(d.hr, id))?.decisions).toMatchObject([
+    expect((await openRequestAnswers(d.hr, id))?.decisions).toMatchObject([
       { note: "Fine by me." },
       { note: "The budget for this is closed." },
     ]);
@@ -806,8 +806,8 @@ describe("the decision reads", () => {
     });
     const caps = await capsFor(sessionFor(boss.authUserId));
     expect((await managerQueue(caps)).requests.map((request) => request.id)).toEqual([listed]);
-    expect(await requestForDecision(caps, listed)).not.toBeNull();
-    expect(await requestForDecision(caps, hidden)).toBeNull();
+    expect(await openRequestAnswers(caps, listed)).not.toBeNull();
+    expect(await openRequestAnswers(caps, hidden)).toBeNull();
   });
 });
 
@@ -860,7 +860,7 @@ describe("every read is served by an index", () => {
     [
       "a request opened by HR",
       11,
-      async () => requestForDecision(v.hr, (await listMyRequests(v.employee)).requests[0]!.id),
+      async () => openRequestAnswers(v.hr, (await listMyRequests(v.employee)).requests[0]!.id),
     ],
   ] as const)("%s", async (_, reads, read) => {
     expectIndexed(await plansOf(read), reads);

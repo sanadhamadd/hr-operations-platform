@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { RequestForDecision } from "@/lib/data/access/approvals";
+import type { OpenedRequest } from "@/lib/data/access/approvals";
 
 vi.mock("server-only", () => ({}));
 // The data layer's outage, which the real orUnavailable checks for; nothing else counts as one.
@@ -11,7 +11,7 @@ vi.mock("@/lib/data/internal/policy", () => outage);
 const mocks = vi.hoisted(() => ({
   requireHrAccess: vi.fn(),
   hrQueue: vi.fn(),
-  requestForDecision: vi.fn(),
+  openRequestAnswers: vi.fn(),
 }));
 
 class NotFound extends Error {}
@@ -27,7 +27,7 @@ vi.mock("@/lib/data/access/request-changes", () => ({
 }));
 vi.mock("@/lib/data/access/approvals", () => ({
   hrQueue: mocks.hrQueue,
-  requestForDecision: mocks.requestForDecision,
+  openRequestAnswers: mocks.openRequestAnswers,
 }));
 vi.mock("./actions", () => ({
   decideHrStepAction: vi.fn(),
@@ -49,7 +49,7 @@ const id = "6f1c2a8e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
 const caps = { authUserId: "hr-member", isHr: true, role: "hr" };
 const name = { given: "Sam", family: "Rivera" };
 
-const request = (overrides: Partial<RequestForDecision> = {}): RequestForDecision => ({
+const request = (overrides: Partial<OpenedRequest> = {}): OpenedRequest => ({
   id,
   formTitle: "Leave request",
   form: { slug: "leave-request", number: 1 },
@@ -80,11 +80,13 @@ const request = (overrides: Partial<RequestForDecision> = {}): RequestForDecisio
   needsManager: false,
   requesterLeft: false,
   may: { approve: true, reject: true, skip: false, close: true },
+  answersHidden: null,
+  waitingOnViewer: false,
   ...overrides,
 });
 
-const render = async (value: RequestForDecision | null) => {
-  mocks.requestForDecision.mockResolvedValue(value);
+const render = async (value: OpenedRequest | null) => {
+  mocks.openRequestAnswers.mockResolvedValue(value);
   return renderToStaticMarkup(await RequestPage({ params: Promise.resolve({ id }) } as never));
 };
 /** A code entered `ago` seconds before now. */
@@ -138,7 +140,7 @@ describe("HR's queue", () => {
 
 describe("a request opened by HR", () => {
   it("says the records can't be reached in an outage; not found only when the read finds none", async () => {
-    mocks.requestForDecision.mockRejectedValue(new outage.DataUnavailable());
+    mocks.openRequestAnswers.mockRejectedValue(new outage.DataUnavailable());
     const html = renderToStaticMarkup(
       await RequestPage({ params: Promise.resolve({ id }) } as never),
     );
@@ -147,7 +149,7 @@ describe("a request opened by HR", () => {
     await expect(render(null)).rejects.toBeInstanceOf(NotFound);
     // Only an outage reads as one: a bug is thrown on, at the page and the queue.
     const bug = new TypeError("x is undefined");
-    mocks.requestForDecision.mockRejectedValue(bug);
+    mocks.openRequestAnswers.mockRejectedValue(bug);
     await expect(RequestPage({ params: Promise.resolve({ id }) } as never)).rejects.toBe(bug);
     mocks.hrQueue.mockRejectedValue(bug);
     await expect(QueuePage({ searchParams: Promise.resolve({}) } as never)).rejects.toBe(bug);
@@ -231,6 +233,57 @@ describe("a request opened by HR", () => {
       request({ may: { approve: false, reject: false, skip: false, close: false } }),
     );
     expect(forms(html)).toEqual([]);
+  });
+
+  it("hides the answers while access recording is down, offering close but no decision", async () => {
+    expect(await render(request())).not.toContain(
+      "The answers and notes are hidden because access recording is down",
+    );
+    const html = await render(
+      request({
+        answers: null,
+        answersHidden: "recording_down",
+        may: { approve: false, reject: false, skip: false, close: true },
+      }),
+    );
+    expect(html).toContain("The answers and notes are hidden because access recording is down");
+    expect(html).toContain("The answers are hidden while access recording is down.");
+    expect(html).not.toContain("no longer kept");
+    expect(html).toContain(
+      "Approve and reject are unavailable until recording is back; skip and close still work.",
+    );
+    expect(forms(html)).toEqual(["close"]);
+  });
+
+  it("says nothing of deciding on an ended request while access recording is down", async () => {
+    const html = await render(
+      request({
+        state: "approved",
+        stepIndex: null,
+        stepKind: null,
+        answers: null,
+        answersHidden: "recording_down",
+        may: { approve: false, reject: false, skip: false, close: false },
+      }),
+    );
+    expect(html).toContain("The answers and notes are hidden because access recording is down");
+    expect(html).not.toContain("Approve and reject are unavailable");
+    expect(forms(html)).toEqual([]);
+  });
+
+  it("still offers the skip on a manager step while access recording is down", async () => {
+    const html = await render(
+      request({
+        stepIndex: 0,
+        stepKind: "manager",
+        needsManager: true,
+        answers: null,
+        answersHidden: "recording_down",
+        may: { approve: false, reject: false, skip: true, close: true },
+      }),
+    );
+    expect(html).toContain("The answers and notes are hidden because access recording is down");
+    expect(forms(html)).toEqual(["skip", "close"]);
   });
 
   it("shows the address-change notice for that form only", async () => {

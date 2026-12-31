@@ -1,5 +1,7 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import { ObjectId, type Document } from "mongodb";
 
 import type { Answers, Field } from "@/lib/forms/fields";
@@ -8,6 +10,7 @@ import { getDatabase } from "../internal/client";
 import { collections } from "../internal/collections";
 import { formLimits } from "../internal/migrations/0023-forms-and-requests";
 import { assertCapabilities, readAccessData, type Capabilities } from "../internal/policy";
+import { accessLog, failureName } from "../internal/privileged/access-log";
 import { readTimeLimitMs } from "./read-limits";
 import type { MyDecision, RequestState, StepKind, StepState } from "./requests";
 
@@ -96,6 +99,25 @@ export type RequestForDecision = {
    */
   may: { approve: boolean; reject: boolean; skip: boolean; close: boolean };
 };
+
+/**
+ * A request opened for a decision, with its opening recorded. While the access log can't record
+ * it, the answers are withheld (null) and answersHidden says why, apart from a request with no
+ * answers; approve and reject are not offered, since a decision reads the answers. Skip and close
+ * read none, and stay as they were.
+ */
+export type OpenedRequest = RequestForDecision & {
+  answersHidden: "recording_down" | null;
+  /**
+   * The request waits on the viewer as the requester's manager. Kept apart from may.approve,
+   * which is off while the answers are hidden, so the manager's page still knows whose it is.
+   */
+  waitingOnViewer: boolean;
+};
+
+/** The line logged when answers are withheld: fixed words, never an id or an error's text. */
+export const answersHiddenLine =
+  "Access recording failed: a request's answers were withheld because the opening could not be logged.";
 
 /** Requests on one page of a queue. */
 export const queuePageSize = 50;
@@ -389,11 +411,17 @@ export async function hrQueue(
  * One request opened for a decision, or null when the viewer may not read it: an id that is not a
  * UUID, a missing request, and one that is neither waiting on nor decided by the viewer as the
  * requester's manager, for anyone outside HR. The requester opens their own with getMyRequest.
+ * With it, the requester's person, whom the opening is recorded about. Not exported: the decision
+ * pages read a request only through openRequestAnswers, which records the opening.
  */
-export async function requestForDecision(
+async function readForDecision(
   caps: Capabilities,
   id: unknown,
-): Promise<RequestForDecision | null> {
+): Promise<{
+  request: RequestForDecision;
+  subjectPersonId: string;
+  waitingOnViewer: boolean;
+} | null> {
   assertCapabilities(caps);
   if (typeof id !== "string" || !uuidPattern.test(id)) return null;
   const managesReports = caps.role === "manager" || caps.role === "hr";
@@ -525,7 +553,7 @@ export async function requestForDecision(
     (row.currentKind === "manager"
       ? waitingOnViewer
       : row.currentKind === "hr" && caps.isHr && !decidedManagerStep);
-  return {
+  const request: RequestForDecision = {
     id: String(row._id),
     formTitle: String(version?.title ?? ""),
     form: { slug: String(form?.slug ?? ""), number: Number(version?.number ?? 0) },
@@ -567,6 +595,79 @@ export async function requestForDecision(
       close: pending && !own && caps.isHr,
     },
   };
+  return { request, subjectPersonId: String(row.requesterPersonId), waitingOnViewer };
+}
+
+/**
+ * Writes the entry for one reading of a request's answers, about the requester; false, with one
+ * fixed line and the failure's name logged, when it can't be written in time. The only place this
+ * module records: a viewer reaches it only after readForDecision has let them read the request.
+ */
+async function recordRequestOpening(
+  caps: Capabilities,
+  { request, subjectPersonId }: { request: RequestForDecision; subjectPersonId: string },
+  requestId: string,
+): Promise<boolean> {
+  try {
+    await accessLog().recordAccess(
+      { personId: caps.personId, authUserId: caps.authUserId, role: caps.role },
+      "request",
+      request.id,
+      subjectPersonId,
+      { requestId },
+    );
+    return true;
+  } catch (error) {
+    // The fixed line, and the failure's name alone: never its message, an id or the answers.
+    console.error(answersHiddenLine, failureName(error));
+    return false;
+  }
+}
+
+/**
+ * The read behind both decision pages, the manager's and HR's: the request as a decider may see
+ * it, with the opening recorded in the access log about the requester. It fails closed: when the
+ * entry can't be written, the answers and every decision's note or reason are withheld (who
+ * decided, the outcome and the date stay), approve and reject aren't offered, and answersHidden
+ * tells the page to say so. Null, recording nothing, when the viewer may not read the request.
+ */
+export async function openRequestAnswers(
+  caps: Capabilities,
+  id: unknown,
+): Promise<OpenedRequest | null> {
+  const read = await readForDecision(caps, id);
+  if (!read) return null;
+  const { request, waitingOnViewer } = read;
+  if (await recordRequestOpening(caps, read, randomUUID())) {
+    return { ...request, answersHidden: null, waitingOnViewer };
+  }
+  return {
+    ...request,
+    waitingOnViewer,
+    answers: null,
+    decisions: request.decisions.map((decision) => ({ ...decision, note: null })),
+    answersHidden: "recording_down",
+    may: { ...request.may, approve: false, reject: false },
+  };
+}
+
+/** How a decision's own reading of the answers went; never the answers themselves. */
+export type DecisionRead = { opening: "recorded" | "hidden" | "not_visible" };
+
+/**
+ * Before a decision: records that the decider reads the request's answers, under the decision's
+ * own request id, only when they may read the request at all, by the same rule as the decision
+ * pages. "hidden" when the entry can't be written, and the decision is then refused; "not_visible"
+ * records nothing and tells nothing, and the service refuses the decision as it would anyway.
+ */
+export async function recordDecisionRead(
+  caps: Capabilities,
+  id: unknown,
+  { requestId }: { requestId: string },
+): Promise<DecisionRead> {
+  const read = await readForDecision(caps, id);
+  if (!read) return { opening: "not_visible" };
+  return { opening: (await recordRequestOpening(caps, read, requestId)) ? "recorded" : "hidden" };
 }
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

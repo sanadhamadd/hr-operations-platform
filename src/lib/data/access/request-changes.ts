@@ -22,6 +22,7 @@ import {
   type WithdrawBinding,
 } from "../internal/privileged/request-service";
 import { actingUserFor } from "./acting-user";
+import { recordDecisionRead } from "./approvals";
 
 /*
  * A member's own drafts, through the request service: reading them, and saving, discarding and
@@ -31,7 +32,11 @@ import { actingUserFor } from "./acting-user";
  * connection.
  */
 
-export type RequestChangeRefusalCode = RequestServiceError["code"] | "unavailable";
+export type RequestChangeRefusalCode =
+  | RequestServiceError["code"]
+  | "unavailable"
+  /** A decision reads the answers, and the access log couldn't record that: nothing was written. */
+  | "answers_hidden";
 
 /** A change the service or the data layer refused; the action maps the code to its words. */
 export class RequestChangeRefused extends Error {
@@ -135,6 +140,24 @@ export const requestFreshChanges = Object.freeze({
 });
 
 /**
+ * Refuses a decision whose reading of the answers can't be recorded, with answers_hidden and
+ * nothing written, as the decision page withholds them. The reading is recorded only when the
+ * decider may read the request; otherwise nothing is recorded or said here, and the service
+ * refuses the decision as before.
+ */
+async function refuseUnrecorded(caps: Capabilities, binding: DecisionBinding, httpId: string) {
+  const { opening } = await change(() =>
+    recordDecisionRead(caps, binding.requestId, { requestId: httpId }),
+  );
+  if (opening === "hidden") {
+    throw new RequestChangeRefused(
+      "answers_hidden",
+      "The decision was not made: reading the answers could not be recorded.",
+    );
+  }
+}
+
+/**
  * A manager approves or rejects the manager step of a request from someone they manage now. A
  * manager who is an HR member needs a recent code for it, as for their HR step; anyone else passes
  * null, and has no second factor to give.
@@ -150,6 +173,7 @@ export async function decideManagerStep(
   // Set here alone, after the check above: the service asks for a code when the role it reads is
   // HR and this is false, so a member made HR since the session was read is not let through.
   const checked = { ...options, freshCodeChecked: caps.isHr };
+  await refuseUnrecorded(caps, binding, options.requestId);
   return change(() => requestService().decideManagerStep(user, binding, checked));
 }
 
@@ -165,6 +189,7 @@ export async function decideHrStep(
   if (!caps.isHr) {
     throw new RequestChangeRefused("not_authorized", "Only HR members decide the HR step.");
   }
+  await refuseUnrecorded(caps, binding, options.requestId);
   return change(() => requestService().decideHrStep(user, binding, options));
 }
 
