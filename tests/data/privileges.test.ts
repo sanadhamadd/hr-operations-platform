@@ -274,16 +274,22 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("formVersions", ["find", "insert"]),
       on("forms", ["find", "insert", "update"]),
     ],
-    // Dates answers and notes for the TTL and removes leftover drafts; inserts nothing.
+    // Dates answers and notes for the TTL, removes leftover drafts and passed outbox events, and
+    // records the newest event time removed; inserts only that record.
     hrRetention: [
       on("memberships", ["find"]),
+      on("notifierState", ["find"]),
       on("people", ["find"]),
+      on("questionEvents", ["find", "remove"]),
       on("requestAnswers", ["find", "update"]),
       on("requestDecisions", ["find"]),
       on("requestDrafts", ["find", "remove"]),
+      on("requestEvents", ["find", "remove"]),
       on("requestNotes", ["find", "update"]),
       on("requestRecords", ["find"]),
       on("requests", ["find"]),
+      on("retentionState", ["insert", "update"]),
+      on("suggestionEvents", ["find", "remove"]),
     ],
     // Follows the three outboxes and inserts notices; reads recipients and the retention record;
     // writes only notices and its own state. No answers, notes, words, suggestions or read marks.

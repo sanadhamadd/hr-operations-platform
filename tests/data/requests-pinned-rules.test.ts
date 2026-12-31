@@ -176,6 +176,7 @@ describe("the outbox (decision 10)", () => {
       "src/lib/data/internal/notifier/recipients.ts",
       "src/lib/data/internal/privileged/request-service.ts",
       "src/lib/data/internal/privileged/transaction.ts",
+      "src/lib/data/internal/retention.ts",
       "src/lib/data/internal/security/roles.ts",
     ]);
     const read = (path: string) => readFileSync(join(root, path), "utf8");

@@ -201,10 +201,12 @@ export const formPublisherRole: RoleSpec = {
 
 /**
  * The retention command, run from the command line: it dates the answers and notes of ended
- * requests, and a leaver's, so the TTL index deletes them, and removes leftover drafts. It reads
- * requests, their outlines and decisions, people and memberships to decide which. Its code writes
- * only the expiry date; the database can't limit an update to one field, so a test holds that. It
- * inserts nothing and cannot touch a decision, an outline or a request.
+ * requests, and a leaver's, so the TTL index deletes them, removes leftover drafts, and removes
+ * outbox events the notifier has passed or that are past their ceiling. It reads requests, their
+ * outlines and decisions, people, memberships and the notifier's places to decide which. Its code
+ * writes only the expiry date, and in retentionState only the newest event time it removed; the
+ * database can't limit an update to one field, so a test holds that. It inserts only its own
+ * retentionState documents, and cannot touch a decision, an outline, a request or a notice.
  */
 export const retentionRole: RoleSpec = {
   name: "hrRetention",
@@ -217,6 +219,12 @@ export const retentionRole: RoleSpec = {
     { collection: collections.requestDecisions, actions: ["find"] },
     { collection: collections.people, actions: ["find"] },
     { collection: collections.memberships, actions: ["find"] },
+    { collection: collections.notifierState, actions: ["find"] },
+    { collection: collections.requestEvents, actions: ["find", "remove"] },
+    { collection: collections.questionEvents, actions: ["find", "remove"] },
+    { collection: collections.suggestionEvents, actions: ["find", "remove"] },
+    // Raises removedUpTo with an upsert on its id, which needs insert and update but no find.
+    { collection: collections.retentionState, actions: ["insert", "update"] },
   ],
 };
 

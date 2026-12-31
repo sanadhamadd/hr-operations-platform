@@ -126,7 +126,12 @@ describe("a retention run stopped by a read that runs out of time, at each read 
     ) as { find: (...args: unknown[]) => { toArray: () => Promise<unknown> } };
     const find = prototype.find;
     const run = (now: Date, print: (line: string) => void = () => {}) =>
-      runRetentionCommand(retention.client, db.name, { apply: true, now, print });
+      runRetentionCommand(retention.client, db.name, {
+        apply: true,
+        now,
+        serverTime: async () => now,
+        print,
+      });
     try {
       // How many reads a clean run makes.
       await undated();
@@ -140,8 +145,9 @@ describe("a retention run stopped by a read that runs out of time, at each read 
       });
       expect(await run(firstRun)).toBe(true);
       counting.mockRestore();
-      // The leavers, the requests pages, each request's decisions and the leavers' accounts.
-      expect(reads).toBe(9);
+      // The leavers, the requests pages, each request's decisions and the leavers' accounts; then
+      // the notifier's places and one page for each of the three outboxes, empty here.
+      expect(reads).toBe(13);
 
       for (let nth = 1; nth <= reads; nth += 1) {
         await undated();
