@@ -167,6 +167,16 @@ export type ContentTx = {
   questions: Pick<Handle, "findMany">;
   questionTexts: Pick<Handle, "findMany">;
   questionEvents: Pick<Handle, "insertOne">;
+  /**
+   * For deciding an FAQ suggestion: the outline is read and updated (the decision), its words
+   * only updated (HR's note; the decision never reads the suggester's words), a withdrawal only
+   * read, and the suggester appended to the suggestion outbox. Nothing about a suggestion is
+   * inserted or removed here.
+   */
+  faqSuggestions: Pick<Handle, "findOne" | "updateOne">;
+  faqSuggestionTexts: Pick<Handle, "updateOne">;
+  faqSuggestionWithdrawals: Pick<Handle, "findOne">;
+  suggestionEvents: Pick<Handle, "insertOne">;
 };
 
 /**
@@ -434,6 +444,17 @@ export function contentContext(
     questions: Object.freeze({ findMany: handle(collections.questions).findMany }),
     questionTexts: Object.freeze({ findMany: handle(collections.questionTexts).findMany }),
     questionEvents: Object.freeze({ insertOne: handle(collections.questionEvents).insertOne }),
+    faqSuggestions: (() => {
+      const outlines = handle(collections.faqSuggestions);
+      return Object.freeze({ findOne: outlines.findOne, updateOne: outlines.updateOne });
+    })(),
+    faqSuggestionTexts: Object.freeze({
+      updateOne: handle(collections.faqSuggestionTexts).updateOne,
+    }),
+    faqSuggestionWithdrawals: Object.freeze({
+      findOne: handle(collections.faqSuggestionWithdrawals).findOne,
+    }),
+    suggestionEvents: Object.freeze({ insertOne: handle(collections.suggestionEvents).insertOne }),
   });
 }
 

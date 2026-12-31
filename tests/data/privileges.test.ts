@@ -223,7 +223,7 @@ function expectedPrivileges(database: string): Record<string, RoleInfo["privileg
       on("questionEvents", ["insert"]),
       // Deciding an FAQ suggestion: record the decision and HR's note; a withdrawal refuses it.
       on("faqSuggestions", ["find", "update"]),
-      on("faqSuggestionTexts", ["find", "update"]),
+      on("faqSuggestionTexts", ["update"]),
       on("faqSuggestionWithdrawals", ["find"]),
       on("suggestionEvents", ["insert"]),
     ],
