@@ -1404,6 +1404,30 @@ export const matrix: Entry[] = [
       colleague: allow(["marked"], (result) => (result as { marked: number }).marked === 1),
     },
   },
+  // HR's opening of a person's record, recorded in the access log; nobody else opens one.
+  {
+    module: "people",
+    fn: "openPersonRecord",
+    case: "the employee's record, opened and recorded",
+    call: (fn, caps, world) => fn(caps as never, world.employeeId as never),
+    expect: (() => {
+      const opened = allow(["person", "recordingDown"], (result) => {
+        const { person, recordingDown } = result as { person: object; recordingDown: unknown };
+        return (
+          JSON.stringify(Object.keys(person).sort()) === JSON.stringify(full) &&
+          recordingDown === false
+        );
+      });
+      return { ...everyone(refused), ...unresolved, hr: opened, peopleHr: opened };
+    })(),
+  },
+  {
+    module: "people",
+    fn: "openPersonRecord",
+    case: "a person with no record",
+    call: (fn, caps, world) => fn(caps as never, world.missingPersonId as never),
+    expect: { ...everyone(refused), ...unresolved, hr: hidden, peopleHr: hidden },
+  },
 ];
 
 // Copyright (c) 2026 Sanad Hamad. All rights reserved. See LICENSE.

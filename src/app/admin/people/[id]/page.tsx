@@ -8,11 +8,12 @@ import styles from "@/components/people/people.module.css";
 import { ReadUnavailable } from "@/components/ui/read-unavailable";
 import { requireHrAccess } from "@/lib/auth/session";
 import { listDepartments, listLocations } from "@/lib/data/access/org";
-import { getPerson } from "@/lib/data/access/people";
+import { getPerson, openPersonRecord } from "@/lib/data/access/people";
 import { orUnavailable, unavailable } from "@/lib/data/access/unavailable";
 
 import { firstValue, orgNames } from "../shared";
 import { blockedReason } from "./edit/shared";
+import { RecordingDown } from "./recording-down";
 
 export const metadata: Metadata = { title: "Person" };
 export const dynamic = "force-dynamic";
@@ -24,9 +25,10 @@ export default async function PersonPage({
   const { capabilities } = await requireHrAccess();
   const { id } = await params;
   const saved = firstValue((await searchParams).saved) === "1";
-  const person = await orUnavailable(getPerson(capabilities, id));
-  if (person === unavailable) return <ReadUnavailable title="Person" />;
-  if (!person) notFound();
+  const opened = await orUnavailable(openPersonRecord(capabilities, id));
+  if (opened === unavailable) return <ReadUnavailable title="Person" />;
+  if (!opened) notFound();
+  const { person, recordingDown } = opened;
   const read = await orUnavailable(
     Promise.all([
       person.managerId ? getPerson(capabilities, person.managerId) : null,
@@ -43,6 +45,7 @@ export default async function PersonPage({
 
   return (
     <>
+      <RecordingDown shown={recordingDown} />
       {saved ? <p role="status">Saved.</p> : null}
       <PersonHeader
         person={person}
