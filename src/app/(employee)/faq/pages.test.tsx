@@ -24,6 +24,9 @@ vi.mock("@/lib/data/internal/policy", () => outage);
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound, redirect: mocks.redirect }));
 vi.mock("@/lib/auth/session", () => ({ requireEmployeeAccess: mocks.requireEmployeeAccess }));
 vi.mock("@/lib/data/access/faqs", () => ({ listFaqs: mocks.listFaqs, getFaq: mocks.getFaq }));
+// The FAQ page's suggest form posts here; the action itself is tested in its own file.
+const suggestAction = vi.hoisted(() => vi.fn());
+vi.mock("./[id]/actions", () => ({ suggestChangeAction: suggestAction }));
 vi.mock("@/lib/data/access/policies", () => ({
   listPublishedPolicies: mocks.listPublishedPolicies,
   getPublishedPolicy: mocks.getPublishedPolicy,
@@ -107,6 +110,17 @@ describe("one FAQ's page", () => {
     const plain = renderToStaticMarkup(await entry(faqId));
     expect(plain).not.toContain("/forms/");
     expect(plain).not.toContain("Fill in the form");
+  });
+
+  it("offers a member, a manager too, a way to suggest a change, and HR none", async () => {
+    for (const role of ["employee", "manager"]) {
+      mocks.requireEmployeeAccess.mockResolvedValue({ capabilities: { role, isHr: false } });
+      const html = renderToStaticMarkup(await entry(faqId));
+      expect(html, role).toContain(">Suggest a change</h2>");
+      expect(html, role).toContain(`name="faqId" value="${faqId}"`);
+    }
+    mocks.requireEmployeeAccess.mockResolvedValue({ capabilities: { role: "hr", isHr: true } });
+    expect(renderToStaticMarkup(await entry(faqId))).not.toContain("Suggest a change");
   });
 
   it("is not found when the viewer may not read it", async () => {

@@ -23,7 +23,9 @@ import { describe, expect, it } from "vitest";
  *   allows, whatever its name: the change checks it again at run time;
  * - an action under src/app checks the post's origin in its first statement and awaits
  *   requireHrAction in its second, before it reads anything else; an action of the employee portal
- *   (src/app/(employee)) awaits requireEmployeeAccess there instead.
+ *   (src/app/(employee)) awaits requireEmployeeAccess there instead, or, for an action named in
+ *   responseGateActions alone, authorizeApiRequest("employee") (the same decision, without a
+ *   redirect), whose refusal it must return in its very next statement.
  * The import boundary (src/lib/data/import-boundary.test.ts) still decides which data modules a
  * file may import at all.
  */
@@ -86,6 +88,9 @@ export const freshActionPrefixes = [
  * need no recent code. A new action is added here or matches a prefix above; otherwise it fails.
  */
 export const plainActionNames: readonly string[] = [
+  // A member's own suggestion: it changes no FAQ until HR decides.
+  "suggestChangeAction",
+  "withdrawSuggestionAction",
   "createPersonAction",
   "updateDetailsAction",
   "updateOrganisationAction",
@@ -353,6 +358,82 @@ function askedWindow(node: ts.Node, windows: Map<string, number>): number | null
   return null;
 }
 
+/**
+ * Employee-portal actions that ask the session through authorizeApiRequest("employee") instead of
+ * requireEmployeeAccess: the same decision, answered rather than redirected, so a long form keeps
+ * what was typed when the session has ended. Each returns the refusal in its next statement,
+ * without touching its arguments, so before the form is read; every other employee action
+ * redirects as before. Each entry names the file and the action together, so the same name in
+ * another file is not let through.
+ */
+export const responseGateActions: readonly string[] = [
+  "src/app/(employee)/faq/[id]/actions.ts#suggestChangeAction",
+];
+
+/** The names of a function's parameters, when `node` is a function. */
+function parameterNames(node: ts.Node | undefined): Set<string> {
+  const names = new Set<string>();
+  if (
+    node &&
+    (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node))
+  ) {
+    for (const parameter of node.parameters) {
+      if (ts.isIdentifier(parameter.name)) names.add(parameter.name.text);
+    }
+  }
+  return names;
+}
+
+/** Whether `node` mentions any of `names`. */
+function mentions(node: ts.Node, names: Set<string>): boolean {
+  if (ts.isIdentifier(node) && names.has(node.text)) return true;
+  return ts.forEachChild(node, (child) => mentions(child, names) || undefined) ?? false;
+}
+
+/**
+ * Whether `second` and `third` are `const x = await authorizeApiRequest("employee")` followed by
+ * `if (x.response) return ...`, whose return mentions none of the action's parameters: the refusal
+ * returned before the form is read or anything else happens.
+ */
+function returnsEmployeeRefusal(
+  second: ts.Statement,
+  third: ts.Statement | undefined,
+  parameters: Set<string>,
+): boolean {
+  if (!ts.isVariableStatement(second)) return false;
+  const [declaration, ...others] = second.declarationList.declarations;
+  if (!declaration || others.length > 0 || !ts.isIdentifier(declaration.name)) return false;
+  const init = declaration.initializer;
+  if (
+    !init ||
+    !ts.isAwaitExpression(init) ||
+    !ts.isCallExpression(init.expression) ||
+    !ts.isIdentifier(init.expression.expression) ||
+    init.expression.expression.text !== "authorizeApiRequest" ||
+    init.expression.arguments.length !== 1 ||
+    !ts.isStringLiteral(init.expression.arguments[0]!) ||
+    (init.expression.arguments[0] as ts.StringLiteral).text !== "employee"
+  ) {
+    return false;
+  }
+  if (!third || !ts.isIfStatement(third) || third.elseStatement) return false;
+  const test = third.expression;
+  const then = third.thenStatement;
+  const returned = ts.isReturnStatement(then)
+    ? then
+    : ts.isBlock(then) && then.statements.length === 1 && ts.isReturnStatement(then.statements[0]!)
+      ? then.statements[0]
+      : undefined;
+  return (
+    returned !== undefined &&
+    !mentions(returned, parameters) &&
+    ts.isPropertyAccessExpression(test) &&
+    ts.isIdentifier(test.expression) &&
+    test.expression.text === declaration.name.text &&
+    test.name.text === "response"
+  );
+}
+
 /** The session check an action under src/app must await second: the employee portal's, or HR's. */
 /** The authenticator setup page's actions serve a member with no factor yet, through their own gate. */
 const enrolActions = "src/app/auth/enrol/";
@@ -394,6 +475,7 @@ export function actionViolations(
   source: string,
   plain: readonly string[] = plainActionNames,
   windows: Map<string, number> = freshWindows,
+  responseGates: readonly string[] = responseGateActions,
 ): string[] {
   const sf = parse(file, source);
   const action = isServerActionFile(sf);
@@ -454,7 +536,12 @@ export function actionViolations(
       }
       if (file.startsWith("src/app/")) {
         const statements = bodyStatements(body);
-        const [first, second] = statements ?? [];
+        const [first, second, third] = statements ?? [];
+        const answered =
+          file.startsWith("src/app/(employee)/") &&
+          responseGates.includes(`${file}#${name}`) &&
+          second !== undefined &&
+          returnsEmployeeRefusal(second, third, parameterNames(body));
         if (
           !statements ||
           !first ||
@@ -462,7 +549,7 @@ export function actionViolations(
           !awaitsCall(first, "sameOriginAction") ||
           !second ||
           !ts.isVariableStatement(second) ||
-          !awaitsCall(second, sessionGateFor(file))
+          !(answered || awaitsCall(second, sessionGateFor(file)))
         ) {
           found.push(`${file}: ${name} does not check the origin, then the session, first`);
         }
@@ -709,6 +796,72 @@ describe("the action scan (fixtures)", () => {
         `${file}: askAction does not check the origin, then the session, first`,
       ]);
     }
+  });
+
+  it("lets only a named employee action answer its session refusal, returned at once", () => {
+    const employeeFile = "src/app/(employee)/faq/[id]/actions.ts";
+    const action = (gate: string, check: string) =>
+      actions(
+        "export async function sendAction(_p: unknown, form: FormData) {\n" +
+          "  if (!(await sameOriginAction())) return refused;\n" +
+          `  const gate = await ${gate};\n` +
+          check +
+          '  return send(gate.viewer.capabilities, form.get("x"));\n}\n',
+      );
+    const answered = action('authorizeApiRequest("employee")', "  if (gate.response) return no;\n");
+    const violation = [
+      `${employeeFile}: sendAction does not check the origin, then the session, first`,
+    ];
+    const scan = (file: string, source: string, gates = [`${employeeFile}#sendAction`]) =>
+      actionViolations(file, source, ["sendAction"], freshWindows, gates);
+    expect(scan(employeeFile, answered)).toEqual([]);
+    expect(
+      scan(
+        employeeFile,
+        action('authorizeApiRequest("employee")', "  if (gate.response) {\n    return no;\n  }\n"),
+      ),
+    ).toEqual([]);
+    // Not named, named for another file, outside the employee portal, HR's decision, or a
+    // refusal ignored or read late.
+    expect(scan(employeeFile, answered, [])).toEqual(violation);
+    expect(scan(employeeFile, answered, ["sendAction"])).toEqual(violation);
+    const otherFile = "src/app/(employee)/questions/actions.ts";
+    expect(scan(otherFile, answered)).toEqual([
+      `${otherFile}: sendAction does not check the origin, then the session, first`,
+    ]);
+    expect(scan("src/app/admin/x/actions.ts", answered)).toEqual([
+      "src/app/admin/x/actions.ts: sendAction does not check the origin, then the session, first",
+    ]);
+    for (const source of [
+      action('authorizeApiRequest("hr")', "  if (gate.response) return no;\n"),
+      action("authorizeApiRequest(area)", "  if (gate.response) return no;\n"),
+      action('authorizeApiRequest("employee")', ""),
+      action('authorizeApiRequest("employee")', "  if (gate.viewer) return no;\n"),
+      action('authorizeApiRequest("employee")', "  if (gate.response) log(gate);\n"),
+      action(
+        'authorizeApiRequest("employee")',
+        '  if (gate.response) { form.get("x"); return no; }\n',
+      ),
+      action('authorizeApiRequest("employee")', "  if (gate.response) return no;\n  else go();\n"),
+      action(
+        'authorizeApiRequest("employee")',
+        '  if (gate.response) return refuse(form.get("x"));\n',
+      ),
+      action(
+        'authorizeApiRequest("employee")',
+        "  if (gate.response) {\n    return refuse(_p);\n  }\n",
+      ),
+      action(
+        'authorizeApiRequest("employee")',
+        '  const x = form.get("x");\n  if (gate.response) return no;\n',
+      ),
+    ]) {
+      expect(scan(employeeFile, source), source).toEqual(violation);
+    }
+    // Only the suggestion form answers this way; every other employee action still redirects.
+    expect(responseGateActions).toEqual([
+      "src/app/(employee)/faq/[id]/actions.ts#suggestChangeAction",
+    ]);
   });
 
   it.each([
